@@ -1,5 +1,12 @@
 # Cambios del kit estudio
 
+## 0.6 — 2026-11-27
+
+### Qué cambia
+
+- **Las capturas ya no se frenan.** Claude puede instalar el navegador que
+  las hace (`npx playwright install`) y comprobar su versión.
+
 ## 0.5 — 2026-11-27
 
 ### Qué tienes que hacer

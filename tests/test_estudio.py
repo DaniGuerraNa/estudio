@@ -515,6 +515,7 @@ class TestPermisos(unittest.TestCase):
     def test_sin_python3_venv_puede_crear_el_entorno_con_uv(self):
         permitidos = estudio.ajustes_claude()["permissions"]["allow"]
         self.assertIn("Bash(uv venv:*)", permitidos)
+        self.assertIn("Bash(npx playwright install:*)", permitidos)
         self.assertIn("Bash(uv pip install:*)", permitidos)
         self.assertIn("uv venv", estudio.reglas_del_estudio(estudio.Proyecto(Path(tempfile.mkdtemp()))))
 

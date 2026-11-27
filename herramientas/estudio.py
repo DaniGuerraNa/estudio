@@ -44,7 +44,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-VERSION = "0.5"
+VERSION = "0.6"
 ESTE = Path(__file__).resolve()
 KIT = ESTE.parent.parent
 ESTATICOS = ESTE.parent / "estudio"
@@ -104,6 +104,8 @@ PERMITIDOS = [
     "Bash(docker compose up:*)", "Bash(docker compose build:*)", "Bash(docker compose logs:*)", "Bash(docker compose ps:*)",
     # Las capturas a 390 y 1200 px de cada iteración: sólo la orden que fotografía.
     "Bash(npx playwright screenshot:*)",
+    # Y el navegador que las hace: sin él la primera iteración se frenaba (27-nov).
+    "Bash(npx playwright install:*)", "Bash(npx playwright --version)",
     # Un proyecto Python con su entorno y uno de Node: lo normal de empezar.
     # Sin ellas Claude se frenaba al preparar el proyecto y pedía editar
     # .claude/settings.json, que quien construye no sabe tocar (27-nov).
