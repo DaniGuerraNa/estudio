@@ -1,5 +1,18 @@
 # Cambios del kit estudio
 
+## 0.2 — 2026-11-27
+
+### Qué tienes que hacer
+
+- Nada. Si ya lo tenías funcionando, sigue igual.
+
+### Qué cambia
+
+- `install.sh` encuentra Claude Code aunque sólo esté en el PATH. Antes
+  buscaba con `command -v -a`, que no existe en bash: fallaba sin decir nada
+  y sólo miraba tres carpetas fijas, así que en una máquina con Claude en
+  otro sitio decía que no estaba.
+
 ## 0.1 — 2026-11-26
 
 Primera versión.
