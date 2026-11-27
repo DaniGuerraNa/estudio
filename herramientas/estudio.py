@@ -44,7 +44,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-VERSION = "0.4"
+VERSION = "0.5"
 ESTE = Path(__file__).resolve()
 KIT = ESTE.parent.parent
 ESTATICOS = ESTE.parent / "estudio"
@@ -110,6 +110,9 @@ PERMITIDOS = [
     "Bash(python3 -m venv:*)", "Bash(.venv/bin/pip install:*)", "Bash(.venv/bin/python manage.py:*)",
     "Bash(.venv/bin/python -m pytest:*)", "Bash(.venv/bin/pytest:*)",
     "Bash(npm install:*)", "Bash(npm ci:*)", "Bash(npm run:*)", "Bash(npm test:*)",
+    # Sin `python3-venv` (Ubuntu no lo trae y pide contraseña de administrador),
+    # uv crea el entorno igual y sin ella (27-nov).
+    "Bash(uv venv:*)", "Bash(uv pip install:*)", "Bash(uv pip sync:*)",
 ]
 #: Lo que se puede conceder con «Permitir» va en una sola orden: con un
 #: encadenado o una redirección, la orden peligrosa iría escondida dentro.
@@ -701,6 +704,8 @@ Sus respuestas te llegan como mensajes y quedan en estudio/respuestas.jsonl.
 
 Sigue la skill `estudio` (si no está en el proyecto, léela en {KIT}/skills/estudio/SKILL.md) y las reglas de {KIT}/metodo/. Publicar y borrar los decide ella: no lo hagas sin su sí.
 
+Usa siempre la orden del estudio tal como va arriba: si recuerdas otra ruta de antes, es de una versión vieja. Para el entorno de Python, si `python3 -m venv` falla porque falta python3-venv o ensurepip, usa `uv venv` y `uv pip install`, que no piden contraseña: nunca le pidas sudo ni la contraseña de administrador.
+
 Si una orden te sale sin permiso, no le pidas que edite .claude/settings.json ni nada de la computadora: el estudio le enseña la orden con un botón «Permitir», y si lo pulsa te llega un mensaje para que lo intentes otra vez. Dile en una línea qué orden es y para qué sirve, y espera."""
 
 
@@ -1170,10 +1175,29 @@ node_modules/
 """
 
 
+def rutas_del_estudio() -> list[Path]:
+    """La orden del estudio de esta versión y de las demás instaladas al lado.
+
+    Al actualizar el kit la ruta cambia (`…/estudio/0.4/…`), y Claude seguía
+    usando la de antes, que recordaba de la conversación: se quedaba sin
+    poder dejar tarjetas (27-nov). Las otras versiones son el mismo kit."""
+    rutas = [ESTE]
+    try:
+        for otra in sorted(KIT.parent.glob("*/herramientas/estudio.py")):
+            if otra.resolve() != ESTE and otra.is_file():
+                rutas.append(otra.resolve())
+    except OSError:
+        pass
+    return rutas
+
+
 def ajustes_claude() -> dict:
     """Los permisos de base del proyecto: los de su settings.json."""
-    cli = " ".join(orden_estudio())
-    propios = [f"Bash(python3 {ESTE}:*)"] + ([f"Bash({cli}:*)"] if cli != f"python3 {ESTE}" else [])
+    interpretes = []
+    for i in ("python3", sys.executable or "python3", "/usr/bin/python3"):
+        if i not in interpretes:
+            interpretes.append(i)
+    propios = [f"Bash({i} {r}:*)" for r in rutas_del_estudio() for i in interpretes]
     return {"permissions": {"allow": PERMITIDOS + propios, "deny": list(PROHIBIDOS)}}
 
 
