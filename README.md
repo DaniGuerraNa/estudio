@@ -1,0 +1,180 @@
+# Estudio — construir una aplicación con Claude, en visual
+
+Para que alguien que **no es desarrolladora** construya una aplicación con
+Claude Code en iteraciones muy visuales, con reglas que mantienen el proyecto
+pequeño, entendible y en un solo servidor.
+
+## Qué aporta
+
+Guía a Claude para construir una aplicación en visual, con la persona que la
+encarga revisando y aprobando cada paso desde una web local.
+
+Tres piezas:
+
+- **Reglas** (`metodo/`): una aplicación, un VPS, Docker Compose, nada
+  distribuido sin su sí; lenguaje llano y siempre una recomendada; y cinco
+  estándares mínimos (git por iteración, pruebas, migraciones, secretos fuera,
+  copia de la base).
+- **Skills** (`skills/`): `estudio` (cómo hablarle por el estudio: tarjetas,
+  páginas y componentes), `iterar-en-visual` (definir → maqueta clicable →
+  construir con capturas a 390 y 1200 px → cierre), `elegir-tecnologia` y
+  `publicar-en-vps`.
+- **El estudio** (`herramientas/estudio.py`): una web en `127.0.0.1:8795`
+  donde ella habla con Claude, abre las páginas que él dibuja (diagramas,
+  maquetas de teléfono y computadora, decisiones con medidores) y contesta.
+  Sale del prototipo aprobado; sólo usa la librería estándar de Python 3.10+.
+
+## Cómo se usa
+
+```bash
+bash install.sh                 # servicio de usuario de systemd en el 8795
+# o, sin servicio:
+python3 herramientas/estudio.py servir [--puerto 8795]
+```
+
+Después, en `http://127.0.0.1:8795/`: «Proyecto nuevo» (crea la carpeta con
+git, `CLAUDE.md`, permisos, `.gitignore`, las skills y `estudio/`) o «Añadir
+proyecto» (una carpeta que ya existe; sólo se le añade `estudio/`). Lo mismo
+por línea de órdenes:
+
+```bash
+python3 herramientas/estudio.py nuevo ~/proyectos/mi-app --nombre "Mi app"
+python3 herramientas/estudio.py registrar ~/proyectos/otra [--nombre …]
+python3 herramientas/estudio.py lista
+```
+
+Con el hub, el kit se aplica como cualquier otro (`aplica el kit estudio`) y
+el hub enlaza el estudio como herramienta opcional: sólo le pregunta
+`GET /api/salud` y `GET /api/proyectos` (sin rutas ni conversación). **El
+estudio funciona sin el hub.**
+
+Variables: `ESTUDIO_PUERTO` (8795), `ESTUDIO_HOME` (registro de proyectos,
+`~/.local/share/estudio/`), `ESTUDIO_CLAUDE` (qué `claude` lanzar; si no, el
+del `PATH`), `ESTUDIO_USO` (dónde leer el uso semanal; por omisión
+`~/.claude/ultimo-uso.json`).
+
+## Cómo funciona por dentro
+
+- **Un turno = un proceso** `claude -p --output-format stream-json --verbose
+  --model opus [--resume <sesión>] --permission-mode acceptEdits
+  --append-system-prompt <reglas del estudio> --settings <permisos>`, con el
+  mensaje por stdin y el proyecto como carpeta de trabajo. Uno a la vez por
+  proyecto; lo que ella manda mientras tanto espera en la cola (en disco) y va
+  junto en el turno siguiente.
+- **Todo en `<proyecto>/estudio/`**: `estado.json` (escritura atómica con
+  `fsync` y renombrado), `conversacion.jsonl` y `respuestas.jsonl` (sólo se
+  añaden líneas, con `fsync`), `paginas/` (lo que dibuja Claude, con
+  `indice.json` para el menú) y `capturas/`. Un `flock` por proyecto para que
+  el servicio y la orden `tarjeta` no se pisen.
+- **Si se va la luz** a mitad de turno: al volver, el estudio dice «Se
+  interrumpió: la PC se apagó o el estudio se reinició», ofrece «Retomar»
+  (`--resume` con «continúa donde te quedaste») y atiende la cola. Un turno
+  huérfano se reconoce por una marca en su entorno (`/proc/<pid>/environ`) y
+  se para; un pid reutilizado por otro programa no se toca.
+- **Las páginas** se sirven encerradas (`sandbox="allow-scripts"` sin
+  `allow-same-origin`, CSP que no deja pedir nada), con `componentes.css` y
+  `componentes.js` incrustados. Hablan con el estudio por `postMessage`; el
+  estudio comprueba que el mensaje viene de su marco y hace el POST.
+- **Seguridad**: sólo `127.0.0.1`. Todo POST comprueba `Origin` (si viene) y
+  `Host`; todo GET, `Host` (contra DNS rebinding). Nada de lo que llega va a
+  una shell (listas de argumentos). El id del proyecto y el nombre de cada
+  página se validan con una expresión cerrada y se resuelven dentro de su
+  carpeta.
+
+## Lo medido (26-nov, Claude Code 2.1.322)
+
+- **`--model opus`** → `init.model = claude-opus-5-5` con el `claude` de npm
+  global (2.1.322). Ojo: el `/usr/bin/claude` de la misma máquina (2.1.112)
+  resuelve `opus` a `claude-opus-4-7`. Por eso `install.sh` elige el `claude`
+  más reciente que encuentra y lo fija en `ESTUDIO_CLAUDE`, y el estudio
+  enseña el modelo que dice `init`, no el alias.
+- **Una prueba real, por el estudio, con haiku** («responde sólo: listo»):
+  eventos `init` → `assistant` → `rate_limit_event` → `result`; el chat quedó
+  `trabajando` → «listo» → «Te toca»; `modelo_real = claude-haiku-5-5`,
+  ventana de 1 000 000 tokens (de `modelUsage.contextWindow`), memoria 3 %.
+- **`/compact` en modo `-p` sí compacta**: por stdin con `--resume`, emite
+  `compact_boundary` con `trigger: manual`, de 27 197 a 8 242 tokens, misma
+  sesión. «Compactar ahora» manda eso y marca el corte; el plan B (resumen y
+  sesión nueva) está escrito detrás de `COMPACT_EN_P` por si una versión
+  futura dejara de hacerlo.
+- **El uso semanal sí viene en la salida** con 2.1.322:
+  `rate_limit_event.rate_limit_info.unifiedWindows.seven_day.utilization`
+  (0,69 = el 69 % de la barra de estado). Con 2.1.112 no venía. El estudio
+  usa la medida más reciente entre ésa y `~/.claude/ultimo-uso.json`, y dice
+  de cuándo es; si no hay ninguna, «No disponible en este equipo».
+- **`CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`** existe en el binario de 2.1.322 (y en
+  el `cli.js` de 2.1.112): «Compactar sola al 50 %» la pasa a 50.
+
+## Pruebas
+
+```bash
+python3 -m unittest discover -s tests     # 25 pruebas, ~8 s, con un claude falso
+python tests/navegador.py [carpeta]       # con Playwright: 1440, 1280 y 390 px
+```
+
+El servidor se arranca de verdad en un puerto libre, con `tests/claude_falso.py`
+(emite el `stream-json` medido). Cubren: turno completo (texto, rótulo que se
+actualiza sin repetirse, memoria, sesión), `--resume` en el segundo turno,
+matar el servidor a mitad de turno (aviso, turno huérfano parado, cola
+atendida y «Retomar»), avisos de `permission_denials` e `is_error`,
+autocompactar, la sugerencia de compactar una sola vez, tarjetas con opciones
+que vuelven como mensaje, alfileres que esperan, Origin/Host ajenos → 403,
+páginas con `../` → 404, la orden `tarjeta` esperando al cerrojo, escritura
+atómica, una línea cortada por un apagón, `nuevo` y el inicio sin modelo.
+
+## Estado
+
+**Sin consumidores medidos todavía.** Probado con el `claude` falso, en
+navegador y con una sola llamada real (haiku). Falta lo que pide el método de
+kits antes de publicar: aplicarlo a un proyecto real con la deriva vista en
+verde y en rojo, la sala limpia, y `publicacion.revisar` sobre el kit.
+
+## Decisiones tomadas al construirlo (sin poder preguntar)
+
+Dentro del diseño aprobado; cada una se puede deshacer.
+
+1. **La orden del estudio va con su ruta absoluta** en las instrucciones de
+   Claude, y los permisos (`allow` de esa orden, `deny` de lo prohibido) van
+   también en cada turno con `--settings`, no sólo en el `settings.json` del
+   proyecto: un proyecto añadido (no creado por el estudio) no lo tiene, y el
+   permiso se concede por el texto literal de la orden.
+2. **La orden encuentra su proyecto sola** (`--proyecto`, o
+   `$ESTUDIO_PROYECTO`, o subiendo desde la carpeta actual hasta
+   `estudio/estado.json`).
+3. **Lo que ella manda mientras Claude trabaja va junto** en el turno
+   siguiente: un turno, no tres.
+4. **Las notas de alfiler no despiertan a Claude**: se guardan y viajan con lo
+   siguiente que mande, para no gastar un turno por nota. El estudio lo dice
+   («Nota apuntada: va con lo próximo que mandes»).
+5. **Las respuestas rápidas del inicio** («No sé cuál elegir», «¿Qué pasa
+   después?», «Explícamelo más simple») las contesta el estudio sin modelo,
+   como las dos preguntas del inicio.
+6. **«Retomar» se ofrece hasta que ella hace algo**: pulsarlo o mandar un
+   mensaje nuevo. La cola que quedó de antes del corte se atiende igual, pero
+   no lo quita.
+7. **Una tarjeta se da por contestada** si ella contesta en el chat o, si
+   llevaba a una página, si después aprueba, elige o escribe en el «¿Así es?»
+   de esa página.
+8. **Orden `iteracion`** (no estaba en el diseño): Claude dice en qué etapa va
+   la iteración y, si quiere, la dirección de la app de prueba. Así «Iteración
+   en curso» y «A mano» salen de un dato y no de un número inventado; el
+   anillo dice «2/4» (etapa de cuatro), no un porcentaje.
+9. **Capturas servidas por el estudio** (`estudio/capturas/`, citadas como
+   `../capturas/x.png`) además de `data:`: meter capturas de 1200 px en base64
+   dentro del HTML sería pesado.
+10. **Se versionan las páginas y las respuestas**, no la conversación ni el
+    estado: `nuevo` deja `estudio/conversacion.jsonl` y `estado.json` en
+    `.gitignore`, para que un `git push` futuro no publique el chat.
+11. **`nuevo` copia las skills al proyecto** (como haría el hub al aplicar el
+    kit), para que funcione sin el hub, y hace un primer commit si git tiene
+    usuario configurado.
+12. **Textos neutros**: la bienvenida del prototipo decía «juntas»; el kit no
+    sabe quién lo usará, así que dice «paso a paso».
+
+## Versiones
+
+`major.minor`. **Un tag publicado no se mueve**: si hay que corregir algo, se
+publica la siguiente.
+
+- `major` — rompe: quien lo use tiene que migrar. Dilo en el `CHANGELOG`.
+- `minor` — añade o corrige sin romper.

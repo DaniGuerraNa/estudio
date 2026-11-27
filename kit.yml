@@ -1,0 +1,111 @@
+# El manifiesto de este kit. Es su contrato: lo que el hub lee para saber qué
+# aporta, qué necesita y qué escribe.
+#
+# 🔴 Dos reglas, aprendidas pagando:
+#
+#   1. Una plantilla que nombra el proyecto que la originó no es una plantilla,
+#      es una copia. Aquí no aparece ninguna aplicación concreta: el ejemplo
+#      de las skills es genérico y la tecnología se elige por proyecto.
+#   2. Un kit no se da por bueno hasta verlo acertar Y verlo fallar. Ver README.
+
+id: estudio
+nombre: Estudio — construir una aplicación con Claude, en visual
+version: "0.1"
+descripcion: >
+  Para que alguien que no es desarrolladora construya una aplicación con
+  Claude Code en iteraciones muy visuales: reglas de alcance (una aplicación,
+  un solo VPS, Docker Compose, nada distribuido sin su sí), estándares
+  mínimos, skills para iterar, elegir la tecnología y publicar, y el estudio,
+  una web local donde habla con Claude y revisa, elige y aprueba.
+
+# ── Lo que este kit ofrece ───────────────────────────────────────────────────
+expone:
+  - id: estudio#mostrar-maquetas
+    tipo: script
+    ruta: herramientas/estudio.py
+  - id: estudio#recoger-respuestas
+    tipo: script
+    ruta: herramientas/estudio.py
+  - id: aplicacion#iterar-en-visual
+    tipo: skill
+    ruta: skills/iterar-en-visual/SKILL.md
+  - id: aplicacion#elegir-tecnologia
+    tipo: skill
+    ruta: skills/elegir-tecnologia/SKILL.md
+  - id: despliegue#publicar-en-vps
+    tipo: skill
+    ruta: skills/publicar-en-vps/SKILL.md
+  - id: aplicacion#reglas-de-alcance
+    tipo: documento
+    ruta: metodo/reglas-de-alcance.md
+  - id: aplicacion#estandares-minimos
+    tipo: documento
+    ruta: metodo/estandares-minimos.md
+
+consume: []
+
+requiere:
+  # python3 (3.10 o más) corre el estudio, sólo con la librería estándar.
+  # git, para el proyecto. docker sólo hace falta al publicar.
+  binarios: [claude, python3, git]
+
+# ── Qué escribe en el consumidor ─────────────────────────────────────────────
+#
+#   copia         · el CLAUDE.md del proyecto: es suyo, y se rellena con la
+#                   tecnología elegida y las decisiones.
+#   materializado · las skills: Claude Code las busca en .claude/skills/.
+#   apuntador     · las reglas: se leen del kit, una sola verdad.
+aplica:
+  - origen: plantillas/CLAUDE.md
+    destino: CLAUDE.md
+    modo: copia
+    parametros: [NOMBRE, KIT_RUTA]
+
+  - origen: skills/estudio/SKILL.md
+    destino: .claude/skills/estudio/SKILL.md
+    modo: materializado
+  - origen: skills/iterar-en-visual/SKILL.md
+    destino: .claude/skills/iterar-en-visual/SKILL.md
+    modo: materializado
+  - origen: skills/elegir-tecnologia/SKILL.md
+    destino: .claude/skills/elegir-tecnologia/SKILL.md
+    modo: materializado
+  - origen: skills/publicar-en-vps/SKILL.md
+    destino: .claude/skills/publicar-en-vps/SKILL.md
+    modo: materializado
+
+  - origen: metodo/reglas-de-alcance.md
+    destino: .claude/hub/estudio/reglas-de-alcance.md
+    modo: apuntador
+  - origen: metodo/estandares-minimos.md
+    destino: .claude/hub/estudio/estandares-minimos.md
+    modo: apuntador
+
+# El estudio es un servicio de máquina (uno para todos los proyectos). El hub
+# nunca lo instala por su cuenta: sólo dice que existe.
+instalar: install.sh
+
+# ── Cómo se mantiene ─────────────────────────────────────────────────────────
+mantenimiento:
+  verificar: tests/test_estudio.py
+  notas: |
+    Lo que hay que vigilar, por orden de probabilidad de romperse:
+
+    1. 🔴 **El formato de `claude -p --output-format stream-json`.** El
+       estudio lo lee evento a evento (init, assistant, result,
+       rate_limit_event, compact_boundary). Medido con Claude Code 2.1.322 el
+       26-nov. Al subir de versión: una llamada mínima con haiku por el
+       estudio (README, «Medir con el claude de verdad») y comparar.
+    2. **`/compact` en modo `-p`.** Hoy compacta (`COMPACT_EN_P = True` en
+       estudio.py). Si deja de hacerlo, se pone a False y se usa el plan B
+       (resumen y sesión nueva), que ya está escrito.
+    3. **`CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`.** Comprobado que existe en 2.1.112
+       y 2.1.322. Si desaparece, «Compactar sola al 50 %» deja de hacer nada
+       sin avisar: comprobarlo con `grep` en el binario.
+    4. **El uso semanal.** Sale de `rate_limit_event.unifiedWindows` (2.1.322)
+       o de `~/.claude/ultimo-uso.json`; si no hay ninguno, no se enseña cifra.
+    5. Que las skills y el `--append-system-prompt` digan lo mismo de la orden
+       `tarjeta`.
+
+    Para darlo por bueno: `python3 -m unittest discover -s tests`, y
+    `python tests/navegador.py` con Playwright, a 1440, 1280 y 390 px.

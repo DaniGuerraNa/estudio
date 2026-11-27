@@ -1,0 +1,23 @@
+# El estudio como servicio de usuario de systemd. Lo escribe install.sh
+# sustituyendo @KIT@, @PUERTO@ y @CLAUDE@.
+#
+# Uno por máquina: atiende a todos los proyectos registrados.
+[Unit]
+Description=Estudio: hablar con Claude y revisar en visual
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/env python3 @KIT@/herramientas/estudio.py servir --puerto @PUERTO@
+# systemd no trae el PATH de una terminal: sin ~/.local/bin (y donde npm
+# deja `claude`), los turnos no encontrarían a Claude ni a sus herramientas.
+Environment=PATH=%h/.local/bin:%h/.npm-global/bin:/usr/local/bin:/usr/bin:/bin
+Environment=ESTUDIO_CLAUDE=@CLAUDE@
+Environment=PYTHONUNBUFFERED=1
+# Si muere, vuelve: al arrancar repinta todo desde estudio/ de cada proyecto
+# y ofrece «Retomar» el turno que se cortó.
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target

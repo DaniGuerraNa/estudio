@@ -1,0 +1,455 @@
+"""Pruebas del estudio. Corren con `python3 -m unittest discover tests` (o
+pytest, si está). El servidor se arranca de verdad, en un puerto libre y con
+un `claude` falso: lo que se prueba es lo que verá quien lo use, no un doble.
+"""
+import fcntl
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+from unittest import mock
+
+RAIZ = Path(__file__).resolve().parent.parent
+ESTUDIO = RAIZ / "herramientas" / "estudio.py"
+FALSO = Path(__file__).resolve().parent / "claude_falso.py"
+sys.path.insert(0, str(RAIZ / "herramientas"))
+import estudio  # noqa: E402
+
+
+def puerto_libre() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def esperar(condicion, segundos=15.0, cada=0.1):
+    fin = time.time() + segundos
+    while time.time() < fin:
+        valor = condicion()
+        if valor:
+            return valor
+        time.sleep(cada)
+    raise AssertionError("no pasó a tiempo")
+
+
+class Servidor:
+    """El servicio de verdad, como proceso aparte, con su HOME propio."""
+
+    def __init__(self, base: Path):
+        self.base = base
+        self.puerto = puerto_libre()
+        self.log = base / "falso.jsonl"
+        self.proc = None
+
+    def entorno(self):
+        e = dict(os.environ)
+        e.update(ESTUDIO_HOME=str(self.base / "home"), ESTUDIO_CLAUDE=str(FALSO), FALSO_LOG=str(self.log),
+                 ESTUDIO_USO=str(self.base / "uso.json"))
+        e.pop("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", None)
+        return e
+
+    def arrancar(self):
+        self.proc = subprocess.Popen([sys.executable, str(ESTUDIO), "servir", "--puerto", str(self.puerto)],
+                                     env=self.entorno(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        esperar(lambda: self._vivo())
+        return self
+
+    def _vivo(self):
+        try:
+            return self.get("/api/salud")[0] == 200
+        except OSError:
+            return False
+
+    def matar(self):
+        if self.proc and self.proc.poll() is None:
+            self.proc.kill()  # SIGKILL: un apagón, no un cierre ordenado
+            self.proc.wait()
+
+    def orden(self, *args):
+        return subprocess.run([sys.executable, str(ESTUDIO), *args], env=self.entorno(), capture_output=True, text=True)
+
+    def peticion(self, metodo, ruta, datos=None, cabeceras=None):
+        h = {"Host": f"127.0.0.1:{self.puerto}"}
+        h.update(cabeceras or {})
+        cuerpo = None
+        if datos is not None:
+            cuerpo = json.dumps(datos).encode()
+            h["Content-Type"] = "application/json"
+        req = urllib.request.Request(f"http://127.0.0.1:{self.puerto}{ruta}", data=cuerpo, headers=h, method=metodo)
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return r.status, r.read()
+        except urllib.error.HTTPError as err:
+            return err.code, err.read()
+
+    def get(self, ruta, cabeceras=None):
+        return self.peticion("GET", ruta, cabeceras=cabeceras)
+
+    def post(self, ruta, datos, cabeceras=None):
+        c = {"Origin": f"http://127.0.0.1:{self.puerto}"}
+        c.update(cabeceras or {})
+        return self.peticion("POST", ruta, datos, c)
+
+    def json(self, ruta):
+        codigo, cuerpo = self.get(ruta)
+        assert codigo == 200, (codigo, cuerpo)
+        return json.loads(cuerpo)
+
+    def llamadas(self):
+        if not self.log.exists():
+            return []
+        return [json.loads(x) for x in self.log.read_text().splitlines() if x.strip()]
+
+
+class ConServidor(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="estudio-prueba-"))
+        self.srv = Servidor(self.tmp)
+        r = self.srv.orden("nuevo", str(self.tmp / "app"), "--nombre", "App de prueba")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.pid = r.stdout.strip()
+        self.proyecto = estudio.Proyecto(self.tmp / "app")
+        self.srv.arrancar()
+
+    def tearDown(self):
+        self.srv.matar()
+        # Un turno falso que siguiera vivo (el de LENTO) se mata por su pid.
+        e = self.proyecto.leer_estado()
+        if e.get("turno") and e["turno"].get("pid"):
+            try:
+                os.killpg(int(e["turno"]["pid"]), signal.SIGKILL)
+            except OSError:
+                pass
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def api(self, nombre):
+        return f"/p/{self.pid}/api/{nombre}"
+
+    def estado(self):
+        return self.srv.json(self.api("estado"))
+
+    def eventos(self):
+        return self.srv.json(self.api("eventos") + "?desde=0")
+
+    def mandar(self, texto):
+        codigo, cuerpo = self.srv.post(self.api("mensaje"), {"texto": texto})
+        self.assertEqual(codigo, 200, cuerpo)
+
+    def esperar_fin_de_turno(self, llamadas=1):
+        esperar(lambda: len(self.srv.llamadas()) >= llamadas and not self.estado()["trabajando"]
+                and not self.estado()["en_cola"])
+
+
+class TestTurnos(ConServidor):
+    def test_un_turno_completo_deja_texto_trabajando_ctx_y_session_id(self):
+        self.mandar("Quiero una app de pedidos")
+        self.esperar_fin_de_turno()
+        evs = self.eventos()
+        tipos = [(e["quien"], e["tipo"]) for e in evs]
+        self.assertIn(("claude", "trabajando"), tipos)
+        self.assertTrue(any(e["tipo"] == "texto" and e["quien"] == "claude" and "Listo" in e["texto"] for e in evs))
+        trabajando = [e["texto"] for e in evs if e["tipo"] == "trabajando"]
+        # El rótulo se actualiza, no se repite por cada herramienta igual.
+        self.assertEqual(trabajando, ["Pensando", "Escribiendo app/models.py"])
+        self.assertFalse(any("borrador" in json.dumps(e, ensure_ascii=False) for e in evs), "el thinking no se enseña")
+        self.assertEqual(evs[-1]["tipo"], "esperando")
+        e = self.proyecto.leer_estado()
+        self.assertTrue(e["session_id"])
+        self.assertEqual(e["ctx"]["pct"], round(61206 / 200000 * 100))
+        self.assertEqual(e["modelo_real"], "claude-opus-5-5")
+        self.assertEqual(self.estado()["modelo_nombre"], "Opus 5.5")
+        # Sin archivo de uso, la cifra es la que trajo el turno, y no otra.
+        self.assertEqual(self.estado()["uso"]["pct"], 42.0)
+        self.assertEqual(self.estado()["uso_sesion"], 0.0)
+        # El mensaje fue por stdin, con el modelo por alias, y sin --resume la primera vez.
+        llamada = self.srv.llamadas()[0]
+        self.assertIn("Quiero una app de pedidos", llamada["stdin"])
+        self.assertEqual(llamada["args"][llamada["args"].index("--model") + 1], "opus")
+        self.assertNotIn("--resume", llamada["args"])
+        self.assertEqual(Path(llamada["cwd"]).resolve(), (self.tmp / "app").resolve())
+
+    def test_el_segundo_turno_usa_resume(self):
+        self.mandar("primero")
+        self.esperar_fin_de_turno(1)
+        sid = self.proyecto.leer_estado()["session_id"]
+        self.mandar("segundo")
+        self.esperar_fin_de_turno(2)
+        args = self.srv.llamadas()[1]["args"]
+        self.assertEqual(args[args.index("--resume") + 1], sid)
+
+    def test_el_primer_mensaje_lleva_lo_que_se_eligio_al_empezar(self):
+        evs = self.eventos()
+        tipo = next(e for e in evs if e.get("clave") == "tipo")
+        self.assertEqual(self.srv.post(self.api("respuesta"), {"tarjeta": tipo["n"], "accion": "elige", "texto": "ambas"})[0], 200)
+        quien = next(e for e in self.eventos() if e.get("clave") == "quien")
+        self.srv.post(self.api("respuesta"), {"tarjeta": quien["n"], "accion": "elige", "texto": "Clientes o público, Sólo tú"})
+        # El inicio no gasta modelo: hasta aquí, ninguna llamada a claude.
+        time.sleep(0.5)
+        self.assertEqual(self.srv.llamadas(), [])
+        self.assertEqual(self.estado()["tipo_info"]["maqueta"][1], "Maqueta: teléfono y computadora")
+        self.mandar("Una app para tomar pedidos")
+        self.esperar_fin_de_turno()
+        stdin = self.srv.llamadas()[0]["stdin"]
+        self.assertIn("Web y teléfono", stdin)
+        self.assertIn("Clientes o público, Sólo tú", stdin)
+        self.assertEqual(self.estado()["momento"], "trabajo")
+
+    def test_las_rapidas_del_inicio_no_lanzan_a_claude(self):
+        self.mandar("¿Qué pasa después?")
+        time.sleep(0.5)
+        self.assertEqual(self.srv.llamadas(), [])
+        self.assertIn("Así seguimos", self.eventos()[-1]["texto"])
+
+    def test_permission_denials_da_un_aviso_en_llano(self):
+        self.mandar("haz PERMISO")
+        self.esperar_fin_de_turno()
+        avisos = [e["texto"] for e in self.eventos() if e["tipo"] == "aviso"]
+        self.assertTrue(any("git push origin main" in a and "no tiene permiso" in a for a in avisos), avisos)
+
+    def test_is_error_da_un_aviso(self):
+        self.mandar("haz ERROR")
+        self.esperar_fin_de_turno()
+        self.assertTrue(any(e["tipo"] == "aviso" and "Fallo simulado" in e["texto"] for e in self.eventos()))
+
+    def test_autocompactar_pasa_la_variable_y_apagado_no(self):
+        self.mandar("uno")
+        self.esperar_fin_de_turno(1)
+        self.assertEqual(self.srv.llamadas()[0]["autocompact"], "50")
+        self.srv.post(self.api("ajustes"), {"autocompactar": False})
+        self.mandar("dos")
+        self.esperar_fin_de_turno(2)
+        self.assertIsNone(self.srv.llamadas()[1]["autocompact"])
+
+    def test_sin_autocompactar_al_50_sugiere_una_vez(self):
+        self.srv.post(self.api("ajustes"), {"autocompactar": False})
+        # El falso deja la memoria al 31 %: se baja el umbral para no tener
+        # que inflar el falso hasta el 50 %. Lo que se prueba es «una vez».
+        self.proyecto.cambiar(lambda e: e.update(aviso_compactar=30))
+        self.mandar("uno")
+        self.esperar_fin_de_turno(1)
+        sugerencias = [e for e in self.eventos() if e.get("clase") == "compactar"]
+        self.assertEqual(len(sugerencias), 1)
+        self.assertEqual(self.estado()["compactar_pendiente"], sugerencias[0]["n"])
+        self.mandar("dos")
+        self.esperar_fin_de_turno(2)
+        self.assertEqual(len([e for e in self.eventos() if e.get("clase") == "compactar"]), 1, "no se repite")
+
+    def test_la_tarjeta_de_claude_llega_y_su_eleccion_vuelve_como_mensaje(self):
+        self.mandar("deja una TARJETA")
+        self.esperar_fin_de_turno(1)
+        t = next(e for e in self.eventos() if e["tipo"] == "decide")
+        self.assertEqual([o["titulo"] for o in t["opciones"]], ["Efectivo", "Tarjeta"])
+        self.assertEqual([p["n"] for p in self.estado()["pendientes"]], [t["n"]])
+        self.assertEqual(self.srv.post(self.api("respuesta"), {"tarjeta": t["n"], "accion": "elige", "texto": "Efectivo"})[0], 200)
+        self.esperar_fin_de_turno(2)
+        self.assertEqual(self.estado()["pendientes"], [])
+        self.assertIn("Efectivo", self.srv.llamadas()[1]["stdin"])
+        r = self.proyecto.respuestas()[-1]
+        self.assertEqual((r["tarjeta"], r["accion"], r["texto"]), (t["n"], "elige", "Efectivo"))
+
+    def test_los_alfileres_esperan_a_lo_proximo_que_mande(self):
+        (self.proyecto.paginas / "maqueta.html").write_text("<p>hola</p>")
+        self.srv.post(self.api("respuesta"), {"pagina": "maqueta", "accion": "comenta", "texto": "más grande",
+                                               "elemento": "punto 1 · buscar (40 %, 30 %)"})
+        time.sleep(0.6)
+        self.assertEqual(self.srv.llamadas(), [])
+        self.assertEqual(self.estado()["retenidos"], 1)
+        self.mandar("ya está")
+        self.esperar_fin_de_turno(1)
+        stdin = self.srv.llamadas()[0]["stdin"]
+        self.assertIn("más grande", stdin)
+        self.assertIn("ya está", stdin)
+
+
+class TestApagones(ConServidor):
+    def test_matar_el_servidor_a_mitad_deja_aviso_y_retomar_funciona(self):
+        self.mandar("primero")
+        self.esperar_fin_de_turno(1)
+        self.mandar("algo LENTO")
+        esperar(lambda: self.estado()["rotulo"] == "Escribiendo app/models.py")
+        self.mandar("lo que mandé mientras trabajaba")
+        self.assertEqual(self.estado()["en_cola"], 1)
+        huerfano = self.proyecto.leer_estado()["turno"]["pid"]
+        self.srv.matar()
+        # El turno sigue vivo, huérfano: el estudio tiene que reconocerlo y pararlo.
+        self.assertTrue(estudio.proceso_es_nuestro(huerfano, self.proyecto.leer_estado()["turno"]["marca"]))
+        self.srv.arrancar()
+        esperar(lambda: any("Se interrumpió" in (e.get("texto") or "") for e in self.eventos()))
+        esperar(lambda: not Path(f"/proc/{huerfano}").exists() or b"zombie" in Path(f"/proc/{huerfano}/status").read_bytes().lower())
+        # La cola sigue y se atiende sola.
+        self.esperar_fin_de_turno(3)
+        self.assertIn("lo que mandé mientras trabajaba", self.srv.llamadas()[2]["stdin"])
+        self.assertTrue(self.estado()["interrumpido"])
+        # «Retomar» manda «continúa…» con la sesión de antes.
+        sid = self.proyecto.leer_estado()["session_id"]
+        self.assertEqual(self.srv.post(self.api("retomar"), {})[0], 200)
+        self.esperar_fin_de_turno(4)
+        ultima = self.srv.llamadas()[3]
+        self.assertEqual(ultima["stdin"], "continúa donde te quedaste")
+        self.assertEqual(ultima["args"][ultima["args"].index("--resume") + 1], sid)
+        self.assertFalse(self.estado()["interrumpido"])
+
+    def test_reabrir_repinta_todo_desde_los_archivos(self):
+        self.mandar("hola")
+        self.esperar_fin_de_turno()
+        antes = self.eventos()
+        self.srv.matar()
+        self.srv.arrancar()
+        self.assertEqual(self.eventos(), antes)
+
+
+class TestSeguridad(ConServidor):
+    def test_un_post_con_origin_ajeno_da_403(self):
+        codigo, _ = self.srv.post(self.api("mensaje"), {"texto": "x"}, {"Origin": "http://otra.web"})
+        self.assertEqual(codigo, 403)
+        codigo, _ = self.srv.post(self.api("mensaje"), {"texto": "x"}, {"Origin": "null"})
+        self.assertEqual(codigo, 403, "la página encerrada no puede postear por su cuenta")
+        self.assertEqual(self.srv.llamadas(), [])
+
+    def test_un_host_ajeno_da_403_tambien_en_get(self):
+        codigo, _ = self.srv.get(self.api("eventos"), {"Host": "malo.ejemplo:%d" % self.srv.puerto})
+        self.assertEqual(codigo, 403)
+
+    def test_una_pagina_con_puntos_da_404(self):
+        (self.tmp / "app" / "secreto.html").write_text("no")
+        for ruta in ("../secreto.html", "..%2Fsecreto.html", "..%2F..%2Fsecreto.html", "%2e%2e/secreto.html", "a/../../secreto.html"):
+            codigo, _ = self.srv.get(f"/p/{self.pid}/paginas/{ruta}")
+            self.assertEqual(codigo, 404, ruta)
+
+    def test_un_id_raro_da_404(self):
+        self.assertEqual(self.srv.get("/p/..%2F/api/estado")[0], 404)
+        self.assertEqual(self.srv.get("/p/NO_VALE/api/estado")[0], 404)
+
+    def test_la_pagina_sale_encerrada_y_con_sus_componentes_dentro(self):
+        (self.proyecto.paginas / "definicion.html").write_text("<!doctype html><html><head><title>x</title></head><body><p>hola</p></body></html>")
+        req = urllib.request.Request(f"http://127.0.0.1:{self.srv.puerto}/p/{self.pid}/paginas/definicion.html")
+        with urllib.request.urlopen(req) as r:
+            csp = r.headers["Content-Security-Policy"]
+            cuerpo = r.read().decode()
+        self.assertIn("sandbox allow-scripts;", csp)
+        self.assertNotIn("allow-same-origin", csp)
+        self.assertIn("--app-fondo", cuerpo)            # componentes.css dentro
+        self.assertIn("window.ESTUDIO_PAGINA", cuerpo)   # y componentes.js
+        self.assertLess(cuerpo.index("<style>"), cuerpo.index("</head>"))
+
+    def test_salud_y_proyectos_no_dan_rutas_ni_conversacion(self):
+        self.mandar("mi idea secreta")
+        self.esperar_fin_de_turno()
+        self.assertEqual(self.srv.json("/api/salud"), {"vivo": True, "version": "0.1"})
+        lista = self.srv.json("/api/proyectos")
+        self.assertEqual(lista, [{"id": self.pid, "nombre": "App de prueba", "momento": "trabajo", "esperando": 0, "trabajando": False}])
+        crudo = self.srv.get("/api/proyectos")[1].decode()
+        self.assertNotIn(str(self.tmp), crudo)
+        self.assertNotIn("secreta", crudo)
+
+
+class TestUso(unittest.TestCase):
+    def test_sin_ninguna_medida_no_hay_numero(self):
+        with mock.patch.dict(os.environ, {"ESTUDIO_USO": "/no/existe.json"}):
+            self.assertIsNone(estudio.mejor_uso({}))
+
+    def test_gana_la_medida_mas_reciente(self):
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            (tmp / "uso.json").write_text(json.dumps({"registrado_en": "2026-11-26T19:06:00-06:00",
+                                                      "rate_limits": {"seven_day": {"used_percentage": 60, "resets_at": 1}}}))
+            with mock.patch.dict(os.environ, {"ESTUDIO_USO": str(tmp / "uso.json")}):
+                self.assertEqual(estudio.mejor_uso({})["pct"], 60.0)
+                visto = {"pct": 61.0, "reinicia": 1, "medido": "2026-11-26T19:30:00-06:00"}
+                self.assertEqual(estudio.mejor_uso({"uso_visto": visto})["pct"], 61.0)
+        finally:
+            shutil.rmtree(tmp)
+
+
+class TestDisco(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="estudio-disco-"))
+        self.p = estudio.Proyecto(self.tmp)
+        self.p.preparar("Prueba")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_la_orden_tarjeta_espera_al_cerrojo(self):
+        with open(self.p.dir / ".cerrojo", "a") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            proc = subprocess.Popen([sys.executable, str(ESTUDIO), "tarjeta", "--proyecto", str(self.tmp), "--tipo", "revisa",
+                                     "--titulo", "Mira", "--texto", "esto"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            time.sleep(0.8)
+            self.assertIsNone(proc.poll(), "escribió sin el cerrojo")
+            fcntl.flock(f, fcntl.LOCK_UN)
+        _, err = proc.communicate(timeout=10)
+        self.assertEqual(proc.returncode, 0, err)
+        ultimo = self.p.eventos()[-1]
+        self.assertEqual((ultimo["tipo"], ultimo["titulo"]), ("revisa", "Mira"))
+        self.assertEqual(ultimo["n"], len(self.p.eventos()))
+
+    def test_estado_se_escribe_atomico(self):
+        self.p.cambiar(lambda e: e.update(tipo="web"))
+        antes = self.p.ruta_estado.read_text()
+        with mock.patch("os.replace", side_effect=OSError("apagón")):
+            with self.assertRaises(OSError):
+                self.p.cambiar(lambda e: e.update(tipo="movil"))
+        self.assertEqual(self.p.ruta_estado.read_text(), antes)
+        self.assertEqual(self.p.leer_estado()["tipo"], "web")
+        with mock.patch("os.fsync") as fsync:
+            self.p.cambiar(lambda e: e.update(tipo="interna"))
+        self.assertTrue(fsync.called, "sin fsync, el renombrado puede adelantarse a los datos")
+
+    def test_una_linea_cortada_por_un_apagon_no_rompe_la_conversacion(self):
+        with open(self.p.ruta_conversacion, "ab") as f:
+            f.write(b'{"n": 99, "t": "a medi')
+        ev = self.p.evento("tu", "texto", texto="sigo")
+        nums = [e["n"] for e in self.p.eventos()]
+        self.assertEqual(nums[-1], ev["n"])
+        self.assertEqual(nums, sorted(nums))
+
+    def test_la_orden_pagina_exige_que_exista_y_ordena_el_indice(self):
+        r = subprocess.run([sys.executable, str(ESTUDIO), "pagina", "--proyecto", str(self.tmp), "--id", "falta", "--titulo", "x"],
+                           capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)
+        (self.p.paginas / "definicion.html").write_text("<p>x</p>")
+        r = subprocess.run([sys.executable, str(ESTUDIO), "pagina", "--proyecto", str(self.tmp), "--id", "definicion",
+                            "--titulo", "Qué vamos a hacer", "--icono", "🧩", "--grupo", "El proyecto"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.p.indice(), [{"id": "definicion", "titulo": "Qué vamos a hacer", "icono": "🧩", "grupo": "El proyecto", "pendiente": False}])
+
+
+class TestNuevo(unittest.TestCase):
+    def test_nuevo_deja_el_proyecto_listo(self):
+        tmp = Path(tempfile.mkdtemp(prefix="estudio-nuevo-"))
+        try:
+            env = dict(os.environ, ESTUDIO_HOME=str(tmp / "home"))
+            r = subprocess.run([sys.executable, str(ESTUDIO), "nuevo", str(tmp / "mi-app"), "--nombre", "Mi app"],
+                               env=env, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            app = tmp / "mi-app"
+            self.assertTrue((app / ".git").is_dir())
+            claude_md = (app / "CLAUDE.md").read_text()
+            self.assertIn("Mi app", claude_md)
+            self.assertIn(str(RAIZ), claude_md)
+            self.assertNotIn("@", claude_md.replace("@anthropic", ""))
+            ajustes = json.loads((app / ".claude/settings.json").read_text())
+            self.assertIn("Bash(git push:*)", ajustes["permissions"]["deny"])
+            self.assertIn("Bash(docker compose down -v:*)", ajustes["permissions"]["deny"])
+            self.assertTrue((app / ".claude/skills/estudio/SKILL.md").exists())
+            self.assertIn(".env", (app / ".gitignore").read_text().splitlines())
+            self.assertTrue((app / "estudio/estado.json").exists())
+            self.assertEqual(json.loads((tmp / "home/proyectos.json").read_text())["proyectos"]["mi-app"]["nombre"], "Mi app")
+            r = subprocess.run([sys.executable, str(ESTUDIO), "nuevo", str(app), "--nombre", "Otra"], env=env, capture_output=True, text=True)
+            self.assertNotEqual(r.returncode, 0, "no pisa una carpeta con cosas")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

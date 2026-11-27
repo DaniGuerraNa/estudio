@@ -1,0 +1,1507 @@
+#!/usr/bin/env python3
+"""El estudio: una web local donde quien no es desarrolladora habla con Claude
+Code y revisa, elige y aprueba lo que él construye.
+
+Un solo servicio por máquina atiende a varios proyectos. Todo lo de cada
+proyecto vive en `<proyecto>/estudio/` —estado, conversación, respuestas y
+páginas— para que el proyecto se entienda sin el estudio y el estudio se
+pueda reiniciar sin perder nada.
+
+Sólo librería estándar a propósito: quien lo instala no tiene por qué saber
+qué es un entorno virtual, y el día que algo falle tiene que poder arrancarlo
+con `python3 estudio.py servir` y nada más.
+
+Órdenes:
+    estudio.py servir [--puerto 8795]
+    estudio.py nuevo <carpeta> --nombre "Mi app"
+    estudio.py registrar <ruta> [--nombre …]
+    estudio.py lista
+    estudio.py tarjeta  --tipo revisa|decide|elige --titulo … --texto … [...]   (la usa Claude)
+    estudio.py pagina   --id … --titulo … [--icono …] [--grupo …]               (la usa Claude)
+    estudio.py iteracion --titulo … --etapa definir|maqueta|construir|cierre      (la usa Claude)
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import fcntl
+import html
+import json
+import os
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+import unicodedata
+import uuid
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlsplit
+
+VERSION = "0.1"
+ESTE = Path(__file__).resolve()
+KIT = ESTE.parent.parent
+ESTATICOS = ESTE.parent / "estudio"
+PUERTO_POR_OMISION = 8795
+
+# El id acaba en una URL y en el registro; la ruta de una página, en el disco.
+# Con una forma tan cerrada no hay nada que escapar ni que normalizar.
+ID_VALIDO = re.compile(r"^[a-z0-9][a-z0-9-]{0,47}$")
+PAGINA_VALIDA = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
+CAPTURA_VALIDA = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}\.(png|jpe?g|webp)$")
+TIPOS_IMAGEN = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "image/webp"}
+ACCIONES = ("elige", "aprueba", "comenta")
+TIPOS_TARJETA = ("revisa", "decide", "elige")
+ETAPAS = ("definir", "maqueta", "construir", "cierre")
+LARGO_MAXIMO = 8000
+
+# Lo que el estudio sabe preguntar sin gastar modelo (el inicio). El texto sale
+# del prototipo aprobado; `se` y `maqueta` cambian cómo se llama el estudio.
+TIPOS = {
+    "web": {"nombre": "Página web", "se": "en la computadora", "maqueta": ["🖥️", "Maqueta en computadora"],
+            "d": "Una web que se abre en el navegador. En el teléfono también se ve, pero no se instala."},
+    "movil": {"nombre": "App para el teléfono", "se": "en el teléfono", "maqueta": ["📱", "Maqueta en el teléfono"],
+              "d": "Se instala en el teléfono desde la web, sin pasar por las tiendas de apps (eso, si hace falta, después)."},
+    "ambas": {"nombre": "Web y teléfono", "se": "en el teléfono y en la computadora", "maqueta": ["📱", "Maqueta: teléfono y computadora"],
+              "d": "Una sola app con la misma información: en la computadora se ve amplia y en el teléfono se instala."},
+    "interna": {"nombre": "Herramienta interna", "se": "como un panel de datos", "maqueta": ["📊", "Maqueta del panel"],
+                "d": "Un panel para ti o tu equipo: tablas, filtros, reportes. Sin pantallas para el público."},
+}
+QUIENES = ["Clientes o público", "Personas que trabajan contigo", "Sólo tú", "Otra empresa"]
+
+# Respuestas rápidas del inicio: se contestan aquí, sin lanzar a Claude, porque
+# son sobre el propio estudio y no sobre su idea.
+RAPIDAS_INICIO = {
+    "No sé cuál elegir": "Sin problema. Si la van a usar personas de fuera desde su celular y tú la manejas desde la computadora, lo más común es «Web y teléfono». Si es sólo para ti o tu equipo, «Herramienta interna». Puedes contarme en una frase para qué es y te recomiendo una.",
+    "Explícamelo más simple": "Dicho fácil: tú me cuentas qué quieres, yo te lo dibujo, tú lo apruebas o lo corriges, y sólo entonces lo construyo. Cada cosa que tengas que mirar te espera aquí, con un botón que te lleva a ella.",
+    "¿Qué pasa después?": "Así seguimos: 1) me cuentas la idea, 2) te la dibujo (quién la usa, el recorrido y qué se guarda) para que la apruebes, 3) eliges con qué se construye, con mi recomendación, y 4) te enseño una maqueta que puedes tocar antes de escribir código. Cada paso te espera aquí.",
+}
+
+# Medido el 26-nov con Claude Code 2.1.322 y haiku: `/compact` por stdin en
+# modo `-p` con `--resume` SÍ compacta (emite `compact_boundary` con
+# `trigger: manual`, bajó de 27 197 a 8 242 tokens, y la sesión sigue siendo
+# la misma). Si una versión futura dejara de hacerlo, poner esto
+# a False activa el plan B: pedir un resumen y empezar una sesión nueva con él.
+COMPACT_EN_P = True
+RESUMEN_PARA_COMPACTAR = "Resume en 10 líneas lo decidido hasta ahora y lo que falta."
+
+# Lo que nunca se le deja hacer sin ella, pase lo que pase en el proyecto:
+# publicar y borrar son decisión suya (reglas de alcance).
+PERMITIDOS = [
+    "Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git add:*)", "Bash(git commit:*)",
+    "Bash(python3:*)", "Bash(uv:*)", "Bash(pytest:*)", "Bash(ls:*)", "Bash(mkdir:*)",
+    "Bash(npx playwright:*)", "Bash(docker compose:*)",
+]
+PROHIBIDOS = [
+    "Bash(rm -rf:*)", "Bash(sudo:*)", "Bash(git push:*)", "Bash(git reset --hard:*)",
+    "Bash(docker compose down -v:*)", "Bash(docker compose down --volumes:*)",
+]
+
+
+# ── utilidades de disco: nada puede quedar a medias tras un apagón ──────────
+
+def ahora() -> str:
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def escribir_atomico(ruta: Path, texto: str) -> None:
+    """Escribe aparte, pasa a disco y renombra.
+
+    Un corte en cualquier punto deja el archivo viejo entero o el nuevo
+    entero, nunca uno a medias: `os.replace` es atómico en el mismo sistema
+    de archivos, y el `fsync` del directorio hace que el renombrado también
+    sobreviva al apagón.
+    """
+    tmp = ruta.with_name(f".{ruta.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(texto)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, ruta)
+    try:
+        fd = os.open(ruta.parent, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass  # algunos sistemas de archivos no dejan sincronizar un directorio
+
+
+def anadir_linea(ruta: Path, objeto: dict) -> None:
+    """Añade una línea JSON y la pasa a disco.
+
+    Si un apagón dejó la última línea cortada, se empieza en una nueva: esa
+    línea rota se pierde, pero no se lleva por delante a la siguiente.
+    """
+    linea = json.dumps(objeto, ensure_ascii=False) + "\n"
+    with open(ruta, "a+b") as f:
+        f.seek(0, os.SEEK_END)
+        if f.tell() > 0:
+            f.seek(-1, os.SEEK_END)
+            if f.read(1) != b"\n":
+                linea = "\n" + linea
+        f.write(linea.encode("utf-8"))
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def leer_lineas(ruta: Path) -> list[dict]:
+    if not ruta.exists():
+        return []
+    salida = []
+    with open(ruta, encoding="utf-8", errors="replace") as f:
+        for linea in f:
+            linea = linea.strip()
+            if not linea:
+                continue
+            try:
+                salida.append(json.loads(linea))
+            except json.JSONDecodeError:
+                continue  # la línea que cortó un apagón
+    return salida
+
+
+def leer_json(ruta: Path, por_omision):
+    try:
+        return json.loads(ruta.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return por_omision
+
+
+def a_id(texto: str) -> str:
+    plano = unicodedata.normalize("NFKD", texto).encode("ascii", "ignore").decode().lower()
+    plano = re.sub(r"[^a-z0-9]+", "-", plano).strip("-")[:40].strip("-")
+    return plano or "proyecto"
+
+
+# ── el registro de proyectos (uno por máquina) ─────────────────────────────
+
+def home() -> Path:
+    propia = os.environ.get("ESTUDIO_HOME")
+    return Path(propia).expanduser() if propia else Path.home() / ".local/share/estudio"
+
+
+@contextlib.contextmanager
+def cerrojo_de(ruta: Path):
+    """`flock` exclusivo sobre `ruta`, reentrante dentro del mismo hilo.
+
+    Reentrante porque añadir un evento dentro de un cambio de estado volvería
+    a pedirlo, y dos `open` del mismo proceso sí se bloquean entre sí con
+    `flock`: sin esto el servicio se quedaría esperándose a sí mismo.
+    """
+    tenidos = _CERROJOS.__dict__.setdefault("tenidos", {})
+    clave = str(ruta)
+    if tenidos.get(clave):
+        tenidos[clave] += 1
+        try:
+            yield
+        finally:
+            tenidos[clave] -= 1
+        return
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    with open(ruta, "a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        tenidos[clave] = 1
+        try:
+            yield
+        finally:
+            tenidos[clave] = 0
+            fcntl.flock(f, fcntl.LOCK_UN)
+
+
+_CERROJOS = threading.local()
+
+
+def registro() -> dict:
+    return leer_json(home() / "proyectos.json", {}).get("proyectos", {})
+
+
+def guardar_en_registro(pid: str, ruta: Path, nombre: str) -> None:
+    base = home()
+    base.mkdir(parents=True, exist_ok=True)
+    with cerrojo_de(base / ".cerrojo"):
+        datos = leer_json(base / "proyectos.json", {})
+        datos.setdefault("proyectos", {})[pid] = {"ruta": str(ruta), "nombre": nombre}
+        escribir_atomico(base / "proyectos.json", json.dumps(datos, ensure_ascii=False, indent=2))
+
+
+def registrar(ruta: str | Path, nombre: str | None = None) -> str:
+    ruta = Path(ruta).expanduser().resolve()
+    if not ruta.is_dir():
+        raise ValueError(f"No existe la carpeta {ruta}")
+    for pid, datos in registro().items():
+        if Path(datos["ruta"]) == ruta:
+            return pid  # ya estaba: registrar dos veces no duplica
+    nombre = (nombre or ruta.name).strip()[:80] or ruta.name
+    base_id, existentes = a_id(nombre), registro()
+    pid, i = base_id, 2
+    while pid in existentes:
+        pid, i = f"{base_id[:44]}-{i}", i + 1
+    proyecto = Proyecto(ruta)
+    proyecto.preparar(nombre)
+    guardar_en_registro(pid, ruta, nombre)
+    return pid
+
+
+def proyecto_por_id(pid: str) -> "Proyecto | None":
+    if not ID_VALIDO.match(pid or ""):
+        return None
+    datos = registro().get(pid)
+    if not datos or not Path(datos["ruta"]).is_dir():
+        return None
+    return Proyecto(Path(datos["ruta"]), pid=pid, nombre=datos.get("nombre"))
+
+
+# ── un proyecto y su carpeta estudio/ ──────────────────────────────────────
+
+ESTADO_BASE = {
+    "nombre": None,
+    "session_id": None,
+    "modelo": "opus",             # el alias sigue a la versión más reciente de Opus
+    "autocompactar": True,
+    "tipo": None,
+    "quien": None,
+    "momento": "inicio",          # inicio | trabajo
+    "cola": [],                   # lo que ella mandó y aún no fue a Claude
+    "turno": None,                # {pid, desde, mensaje_id, marca, texto} o null
+    "uso_al_empezar": None,
+    "ctx": None,                  # {pct, tokens, ventana}
+    "interrumpido": None,
+    "aviso_compactar": 50,        # al llegar aquí, se sugiere compactar (si no es automático)
+    "compactar_pendiente": None,  # n del evento con la sugerencia aún sin contestar
+    "iteracion": None,            # {titulo, etapa, enlace}
+    "modelo_real": None,
+    "version_claude": None,
+    "limite": None,
+    "uso_visto": None,            # el uso semanal que trajo el último turno, si lo trae
+}
+
+
+class Proyecto:
+    def __init__(self, ruta: Path, pid: str | None = None, nombre: str | None = None):
+        self.ruta = Path(ruta).resolve()
+        self.id = pid
+        self._nombre = nombre
+        self.dir = self.ruta / "estudio"
+        self.paginas = self.dir / "paginas"
+
+    # rutas
+    @property
+    def ruta_estado(self): return self.dir / "estado.json"
+    @property
+    def ruta_conversacion(self): return self.dir / "conversacion.jsonl"
+    @property
+    def ruta_respuestas(self): return self.dir / "respuestas.jsonl"
+    @property
+    def ruta_indice(self): return self.paginas / "indice.json"
+
+    def cerrojo(self):
+        return cerrojo_de(self.dir / ".cerrojo")
+
+    def preparar(self, nombre: str | None = None) -> None:
+        """Crea `estudio/` si falta y siembra el inicio. Repetirlo no cambia nada."""
+        self.paginas.mkdir(parents=True, exist_ok=True)
+        (self.dir / "capturas").mkdir(exist_ok=True)
+        with self.cerrojo():
+            if not self.ruta_estado.exists():
+                e = dict(ESTADO_BASE, nombre=nombre or self.ruta.name)
+                escribir_atomico(self.ruta_estado, json.dumps(e, ensure_ascii=False, indent=2))
+            if not self.ruta_indice.exists():
+                escribir_atomico(self.ruta_indice, "[]\n")
+            if not self.ruta_conversacion.exists() or not self.eventos():
+                sembrar_inicio(self)
+
+    @property
+    def nombre(self) -> str:
+        return self.leer_estado().get("nombre") or self._nombre or self.ruta.name
+
+    # estado
+    def leer_estado(self) -> dict:
+        e = dict(ESTADO_BASE)
+        e["cola"] = []
+        e.update(leer_json(self.ruta_estado, {}))
+        return e
+
+    def guardar_estado(self, e: dict) -> None:
+        escribir_atomico(self.ruta_estado, json.dumps(e, ensure_ascii=False, indent=2))
+
+    def cambiar(self, cambio) -> dict:
+        with self.cerrojo():
+            e = self.leer_estado()
+            cambio(e)
+            self.guardar_estado(e)
+            return e
+
+    # conversación
+    def eventos(self, desde: int = 0) -> list[dict]:
+        return [ev for ev in leer_lineas(self.ruta_conversacion) if ev.get("n", 0) > desde]
+
+    def _ultimo_n(self) -> int:
+        # Se lee sólo la cola del archivo: la conversación crece y esto corre
+        # en cada evento. Si el final está roto, se recorre entero.
+        ruta = self.ruta_conversacion
+        if not ruta.exists():
+            return 0
+        with open(ruta, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            tam = f.tell()
+            f.seek(max(0, tam - 65536))
+            trozo = f.read().decode("utf-8", errors="replace")
+        for linea in reversed(trozo.splitlines()):
+            try:
+                return int(json.loads(linea)["n"])
+            except (ValueError, KeyError, TypeError, json.JSONDecodeError):
+                continue
+        return max((ev.get("n", 0) for ev in self.eventos()), default=0)
+
+    def evento(self, quien: str, tipo: str, **campos) -> dict:
+        with self.cerrojo():
+            ev = {"n": self._ultimo_n() + 1, "t": ahora(), "quien": quien, "tipo": tipo}
+            ev.update({k: v for k, v in campos.items() if v is not None})
+            anadir_linea(self.ruta_conversacion, ev)
+            return ev
+
+    # respuestas e índice
+    def respuestas(self) -> list[dict]:
+        return leer_lineas(self.ruta_respuestas)
+
+    def indice(self) -> list[dict]:
+        datos = leer_json(self.ruta_indice, [])
+        return [p for p in datos if isinstance(p, dict) and PAGINA_VALIDA.match(str(p.get("id", "")))]
+
+    def ruta_pagina(self, nombre: str) -> Path | None:
+        """La página `nombre` (con o sin `.html`) si está dentro de `paginas/`.
+
+        Se valida la forma y además se resuelve y se comprueba que cae dentro:
+        un enlace simbólico que apunte fuera se queda fuera.
+        """
+        nombre = unquote(nombre)
+        if nombre.endswith(".html"):
+            nombre = nombre[:-5]
+        if not PAGINA_VALIDA.match(nombre):
+            return None
+        base = self.paginas.resolve()
+        try:
+            destino = (base / f"{nombre}.html").resolve()
+        except (OSError, RuntimeError, ValueError):
+            return None
+        if base not in destino.parents or not destino.is_file():
+            return None
+        return destino
+
+    def ruta_captura(self, nombre: str) -> Path | None:
+        """Una captura de `estudio/capturas/`, con la misma cautela que las páginas."""
+        nombre = unquote(nombre)
+        if not CAPTURA_VALIDA.match(nombre):
+            return None
+        base = (self.dir / "capturas").resolve()
+        try:
+            destino = (base / nombre).resolve()
+        except (OSError, RuntimeError, ValueError):
+            return None
+        if base not in destino.parents or not destino.is_file():
+            return None
+        return destino
+
+
+def sembrar_inicio(p: Proyecto) -> None:
+    """La bienvenida y la primera pregunta. Las escribe el estudio, no el modelo."""
+    p.evento("claude", "texto", origen="estudio",
+             texto="Hola 👋 Soy Claude. Vamos a construir tu idea paso a paso. Antes de avanzar siempre te enseño lo que hice, y nada sigue sin tu sí.")
+    p.evento("claude", "texto", origen="estudio", texto="Empecemos por lo básico:")
+    p.evento("claude", "elige", origen="estudio", clave="tipo", que="Elige · para empezar",
+             titulo="¿Qué quieres construir?",
+             opciones=[{"id": k, "titulo": v["nombre"], "texto": v["d"], "dibujo": k} for k, v in TIPOS.items()])
+    p.evento("sistema", "esperando", texto="elige qué quieres construir.")
+
+
+# ── lo que se calcula para la interfaz ─────────────────────────────────────
+
+def resolucion(eventos: list[dict], respuestas: list[dict]) -> tuple[list[int], dict]:
+    """Qué tarjetas siguen esperando y qué se contestó a cada una.
+
+    Una tarjeta se da por resuelta si una respuesta la nombra, o si llevaba a
+    una página y después de ella hubo una respuesta en esa página (aprobar,
+    elegir o el texto del bloque «¿Así es?»). Los alfileres no resuelven: son
+    notas sueltas, no la respuesta a lo que se pidió.
+    """
+    respondidas: dict[int, str] = {}
+    for r in respuestas:
+        if r.get("tarjeta"):
+            respondidas[int(r["tarjeta"])] = r.get("texto", "")
+    pendientes = []
+    for ev in eventos:
+        if ev.get("tipo") not in TIPOS_TARJETA:
+            continue
+        n = ev["n"]
+        if n in respondidas:
+            continue
+        pagina = ev.get("pagina")
+        if pagina and any(r.get("pagina") == pagina and r.get("tras", 0) >= n
+                          and (r.get("accion") in ("aprueba", "elige") or r.get("elemento") == "responder")
+                          for r in respuestas):
+            respondidas[n] = "visto en la página"
+            continue
+        if ev.get("tipo") in ("revisa", "decide"):
+            pendientes.append(n)
+    return pendientes, respondidas
+
+
+def leer_uso() -> dict | None:
+    """El uso semanal, sólo si alguien lo midió en este equipo.
+
+    La salida de `claude -p` no trae el porcentaje (medido: el
+    `rate_limit_event` sólo dice el estado y cuándo se reinicia). Si la barra
+    de estado lo dejó escrito, se usa diciendo de cuándo es; si no, no hay
+    número: uno inventado se aprende a ignorar.
+    """
+    ruta = Path(os.environ.get("ESTUDIO_USO") or Path.home() / ".claude/ultimo-uso.json")
+    try:
+        d = json.loads(ruta.read_text(encoding="utf-8"))
+        sd = d["rate_limits"]["seven_day"]
+        return {"pct": float(sd["used_percentage"]), "reinicia": sd.get("resets_at"), "medido": d.get("registrado_en")}
+    except (OSError, KeyError, TypeError, ValueError):
+        return None
+
+
+def mejor_uso(e: dict) -> dict | None:
+    """La medida más reciente del uso semanal: la del archivo o la que trajo el último turno."""
+    medidas = [m for m in (leer_uso(), e.get("uso_visto")) if m and m.get("pct") is not None]
+    if not medidas:
+        return None
+    return max(medidas, key=lambda m: _momento(m.get("medido")))
+
+
+def _momento(texto: str | None) -> float:
+    try:
+        return datetime.fromisoformat(str(texto)).timestamp()
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def nombre_modelo(mid: str | None) -> str | None:
+    m = re.match(r"claude-(opus|sonnet|haiku)-(\d+)(?:-(\d{1,2}))?(?:-|$|\[)", mid or "")
+    if not m:
+        return mid
+    return f"{m.group(1).capitalize()} {m.group(2)}" + (f".{m.group(3)}" if m.group(3) else "")
+
+
+def vista_estado(p: Proyecto) -> dict:
+    """Lo que la interfaz pinta, en una sola respuesta. Sin rutas del disco."""
+    e = p.leer_estado()
+    eventos = p.eventos()
+    respuestas = p.respuestas()
+    pendientes, respondidas = resolucion(eventos, respuestas)
+    por_n = {ev["n"]: ev for ev in eventos}
+    indice = p.indice()
+    titulos = {pg["id"]: pg.get("titulo", pg["id"]) for pg in indice}
+    decidido = {}
+    for r in respuestas:
+        if r.get("accion") in ("elige", "aprueba") and r.get("clave") not in ("tipo", "quien"):
+            if r.get("tarjeta") and r["tarjeta"] in por_n:
+                etiqueta = por_n[r["tarjeta"]].get("titulo", "")
+            else:
+                etiqueta = r.get("elemento") if r.get("elemento") not in (None, "", "responder") else titulos.get(r.get("pagina"), r.get("pagina") or "")
+            decidido[etiqueta] = "✓ aprobado" if r["accion"] == "aprueba" else r.get("texto", "")
+    uso, inicio = mejor_uso(e), e.get("uso_al_empezar")
+    sesion = None
+    if uso and inicio and uso.get("reinicia") == inicio.get("reinicia"):
+        sesion = max(0.0, round(uso["pct"] - inicio["pct"], 1))
+    turno = e.get("turno")
+    return {
+        "id": p.id, "nombre": p.nombre, "version": VERSION,
+        "momento": e["momento"], "tipo": e["tipo"], "tipo_info": TIPOS.get(e["tipo"] or ""), "quien": e["quien"],
+        "trabajando": bool(turno), "rotulo": (turno or {}).get("rotulo"),
+        "en_cola": sum(1 for m in e["cola"] if not m.get("retener") and not m.get("especial")),
+        "retenidos": sum(1 for m in e["cola"] if m.get("retener")),
+        "interrumpido": bool(e.get("interrumpido")) and not turno,
+        "ctx": e.get("ctx"), "autocompactar": e["autocompactar"], "compactar_pendiente": e.get("compactar_pendiente"),
+        "modelo": e["modelo"], "modelo_real": e.get("modelo_real"), "modelo_nombre": nombre_modelo(e.get("modelo_real")),
+        "version_claude": e.get("version_claude"),
+        "uso": uso, "uso_sesion": sesion,
+        "iteracion": e.get("iteracion"), "indice": indice,
+        "pendientes": [{"n": n, "tipo": por_n[n]["tipo"], "titulo": por_n[n].get("titulo", ""),
+                        "pagina": por_n[n].get("pagina"), "foco": por_n[n].get("foco")} for n in pendientes],
+        "respondidas": respondidas,
+        "decidido": [{"que": k, "valor": v} for k, v in decidido.items() if k][-8:],
+        "n_respuestas": len(respuestas), "ultimo_n": eventos[-1]["n"] if eventos else 0,
+    }
+
+
+# ── lo que ella manda ──────────────────────────────────────────────────────
+
+def mandar_mensaje(p: Proyecto, texto: str, tarjeta: int | None = None) -> dict:
+    texto = (texto or "").strip()[:LARGO_MAXIMO]
+    if not texto:
+        raise ValueError("El mensaje está vacío")
+    e = p.leer_estado()
+    # En el inicio, las respuestas rápidas las contesta el estudio: son sobre
+    # cómo se trabaja aquí, no sobre su idea, y el inicio no gasta modelo.
+    if e["momento"] == "inicio" and texto in RAPIDAS_INICIO and tarjeta is None:
+        ev = p.evento("tu", "texto", texto=texto)
+        p.evento("claude", "texto", origen="estudio", texto=RAPIDAS_INICIO[texto])
+        return ev
+    para_claude = texto
+    if tarjeta:
+        original = next((x for x in p.eventos(tarjeta - 1) if x["n"] == tarjeta), None)
+        if original:
+            para_claude = f"[Contesta a tu tarjeta «{original.get('titulo', '')}» (n.º {tarjeta})] {texto}"
+            anadir_respuesta(p, {"tarjeta": tarjeta, "accion": "comenta", "texto": texto, "pagina": original.get("pagina")})
+    ev = p.evento("tu", "texto", texto=texto)
+    encolar(p, {"id": ev["n"], "texto": para_claude})
+    return ev
+
+
+def anadir_respuesta(p: Proyecto, r: dict) -> dict:
+    with p.cerrojo():
+        r = {"t": ahora(), "tras": p._ultimo_n(), **{k: v for k, v in r.items() if v is not None}}
+        anadir_linea(p.ruta_respuestas, r)
+    return r
+
+
+def responder(p: Proyecto, datos: dict) -> dict:
+    """Lo que contesta en una página o en una tarjeta del chat.
+
+    Va a `respuestas.jsonl` (lo que Claude lee), sale en la conversación como
+    mensaje suyo y entra en la cola. Los alfileres sueltos se guardan pero no
+    despiertan a Claude: viajan con lo próximo que mande, para no lanzar un
+    turno (y gastar uso) por cada nota.
+    """
+    accion = datos.get("accion")
+    if accion not in ACCIONES:
+        raise ValueError("Acción desconocida")
+    texto = str(datos.get("texto") or "").strip()[:LARGO_MAXIMO]
+    elemento = str(datos.get("elemento") or "").strip()[:200] or None
+    tarjeta = datos.get("tarjeta")
+    pagina = datos.get("pagina")
+    if pagina is not None and not PAGINA_VALIDA.match(str(pagina)):
+        raise ValueError("Página no válida")
+    if tarjeta is not None:
+        tarjeta = int(tarjeta)
+        original = next((x for x in p.eventos(tarjeta - 1) if x["n"] == tarjeta), None)
+        if not original or original.get("tipo") not in TIPOS_TARJETA:
+            raise ValueError("Esa tarjeta no existe")
+        if tarjeta in resolucion(p.eventos(), p.respuestas())[1]:
+            raise ValueError("Esa tarjeta ya está contestada")
+        if original.get("clave") in ("tipo", "quien"):
+            return responder_inicio(p, original, texto)
+        pagina = pagina or original.get("pagina")
+    if not texto:
+        raise ValueError("La respuesta está vacía")
+    r = anadir_respuesta(p, {"pagina": pagina, "elemento": elemento, "accion": accion, "texto": texto, "tarjeta": tarjeta})
+    titulos = {pg["id"]: pg.get("titulo", pg["id"]) for pg in p.indice()}
+    donde = titulos.get(pagina, pagina) if pagina else None
+    ev = p.evento("tu", "texto", texto=texto, donde=donde)
+    if tarjeta:
+        cabeza = f"[Contesta a tu tarjeta «{original.get('titulo', '')}» (n.º {tarjeta}) · {accion}]"
+    else:
+        cabeza = f"[Respuesta en la página «{donde}» ({pagina}) · {accion}" + (f" · {elemento}" if elemento else "") + "]"
+    retener = accion == "comenta" and bool(elemento and re.match(r"^punto \d+", elemento))
+    encolar(p, {"id": ev["n"], "texto": f"{cabeza} {texto}\n(Queda en estudio/respuestas.jsonl.)", "retener": retener})
+    return r
+
+
+def responder_inicio(p: Proyecto, tarjeta: dict, texto: str) -> dict:
+    """Las dos preguntas del inicio: cambian el estudio, no lanzan a Claude."""
+    if tarjeta["clave"] == "tipo":
+        if texto not in TIPOS:
+            raise ValueError("Tipo desconocido")
+        tp = TIPOS[texto]
+        p.cambiar(lambda e: e.update(tipo=texto))
+        r = anadir_respuesta(p, {"tarjeta": tarjeta["n"], "clave": "tipo", "accion": "elige", "texto": texto})
+        p.evento("tu", "texto", texto=tp["nombre"])
+        p.evento("claude", "texto", origen="estudio", texto="¡Bien! " + tp["d"])
+        p.evento("claude", "texto", origen="estudio",
+                 texto=f"Ya ajusté tu estudio: las maquetas se verán {tp['se']}. Ahora, ¿quién la va a usar? Marca todas las que apliquen.")
+        p.evento("claude", "elige", origen="estudio", clave="quien", que="Elige · varias", titulo="¿Quién la va a usar?",
+                 opciones=[{"id": q, "titulo": q} for q in QUIENES], varias=True)
+        p.evento("sistema", "esperando", texto="marca quién la va a usar.")
+        return r
+    elegidos = [q for q in (x.strip() for x in re.split(r"[|,]", texto)) if q in QUIENES]
+    if not elegidos:
+        raise ValueError("Marca al menos una")
+    p.cambiar(lambda e: e.update(quien=elegidos))
+    r = anadir_respuesta(p, {"tarjeta": tarjeta["n"], "clave": "quien", "accion": "elige", "texto": ", ".join(elegidos)})
+    p.evento("tu", "texto", texto=", ".join(elegidos))
+    p.evento("claude", "texto", origen="estudio",
+             texto="Perfecto. Ahora cuéntame con tus palabras qué tiene que poder hacer cada uno, como se lo contarías a alguien. Con eso te dibujo quién la usa, el recorrido paso a paso y qué se guarda.")
+    p.evento("sistema", "esperando", texto="cuéntame tu idea con tus palabras, aquí abajo.")
+    return r
+
+
+def encolar(p: Proyecto, mensaje: dict) -> None:
+    def poner(e):
+        e["cola"].append(mensaje)
+        # Un mensaje nuevo suyo ya es seguir: «Retomar» deja de hacer falta.
+        # Lo que quedó en cola de antes del corte no cuenta: eso no lo decidió
+        # después de ver que se había cortado.
+        if not mensaje.get("retener") and not mensaje.get("especial"):
+            e["interrumpido"] = None
+    p.cambiar(poner)
+    if not mensaje.get("retener"):
+        ATENDEDOR.despertar(p)
+
+
+# ── hablar con Claude Code ─────────────────────────────────────────────────
+
+def binario_claude() -> str:
+    return os.environ.get("ESTUDIO_CLAUDE") or shutil.which("claude") or "claude"
+
+
+def orden_estudio() -> list[str]:
+    return [sys.executable or "python3", str(ESTE)]
+
+
+def reglas_del_estudio(p: Proyecto) -> str:
+    """El `--append-system-prompt`: cómo se le habla por el estudio.
+
+    Lleva la orden con su ruta absoluta y no sólo `$ESTUDIO_CLI`, porque el
+    permiso se concede por el texto literal de la orden.
+    """
+    cli = " ".join(shlex.quote(x) for x in orden_estudio())
+    return f"""Hablas con quien construye esta aplicación a través del «estudio», una web local. No ve la terminal: cada texto tuyo le llega como un mensaje de chat. Escribe corto, en español llano, explica cada término técnico la primera vez y da siempre una opción recomendada.
+
+Para pedirle que revise, decida o elija algo, usa la orden del estudio (también en $ESTUDIO_CLI):
+  {cli} tarjeta --tipo revisa|decide|elige --titulo "…" --texto "…" [--pagina <id>] [--foco "<selector>"] [--boton "Revisar →"] [--opcion "…"]...
+Las páginas visuales las escribes en estudio/paginas/<id>.html con los componentes del estudio y las das de alta con:
+  {cli} pagina --id <id> --titulo "…" --icono "🧩" --grupo "…"
+La etapa de la iteración en curso: {cli} iteracion --titulo "1 · …" --etapa definir|maqueta|construir|cierre
+Sus respuestas te llegan como mensajes y quedan en estudio/respuestas.jsonl.
+
+Sigue la skill `estudio` (si no está en el proyecto, léela en {KIT}/skills/estudio/SKILL.md) y las reglas de {KIT}/metodo/. Publicar y borrar los decide ella: no lo hagas sin su sí."""
+
+
+def rotulo(nombre: str, entrada: dict, raiz: Path) -> str:
+    """Lo que está haciendo, dicho para quien no ve la terminal."""
+    ruta = entrada.get("file_path") or entrada.get("notebook_path") or entrada.get("path")
+    rel = None
+    if ruta:
+        try:
+            rel = str(Path(ruta).resolve().relative_to(raiz))
+        except (ValueError, OSError):
+            rel = Path(ruta).name
+    if nombre in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
+        return f"Escribiendo {rel}" if rel else "Escribiendo"
+    if nombre == "Read":
+        return f"Leyendo {rel}" if rel else "Leyendo"
+    if nombre in ("Grep", "Glob", "LS"):
+        return "Buscando en el proyecto"
+    if nombre == "Bash":
+        cmd = str(entrada.get("command", ""))
+        if str(ESTE) in cmd or "ESTUDIO_CLI" in cmd:
+            return "Dejándote algo en el estudio"
+        if "playwright" in cmd:
+            return "Haciendo capturas"
+        if "pytest" in cmd or " test" in cmd:
+            return "Probando"
+        return "Ejecutando una orden"
+    if nombre in ("WebFetch", "WebSearch"):
+        return "Buscando en internet"
+    if nombre in ("Task", "Agent"):
+        return "Pidiendo ayuda a otro agente"
+    if nombre in ("TodoWrite", "TaskCreate", "TaskUpdate"):
+        return "Ordenando lo que falta"
+    return "Trabajando"
+
+
+def aviso_de_permiso(d: dict) -> str:
+    herramienta = d.get("tool_name", "algo")
+    entrada = d.get("tool_input") or {}
+    if herramienta == "Bash":
+        que = f"ejecutar «{str(entrada.get('command', ''))[:120]}»"
+    elif entrada.get("file_path"):
+        que = f"cambiar {Path(str(entrada['file_path'])).name}"
+    else:
+        que = f"usar {herramienta}"
+    return (f"Claude quería {que} y no tiene permiso; publicar y borrar los decides tú. "
+            "Si hace falta, te lo pedirá aquí con una tarjeta.")
+
+
+def proceso_es_nuestro(pid: int, marca: str) -> bool:
+    """Si `pid` vive y es un turno lanzado por el estudio.
+
+    No basta con que el pid exista: tras un reinicio el número pudo pasar a
+    otro programa. La marca va en el entorno del turno y se lee de /proc.
+    """
+    try:
+        datos = Path(f"/proc/{pid}/environ").read_bytes()
+    except OSError:
+        return False
+    return f"ESTUDIO_TURNO={marca}".encode() in datos.split(b"\0")
+
+
+class Atendedor:
+    """Un hilo por proyecto que atiende su cola, un turno a la vez.
+
+    La cola vive en `estado.json`, no en memoria: si el servicio muere, lo
+    que ella mandó sigue ahí y se atiende al volver.
+    """
+
+    def __init__(self):
+        self._hilos: dict[str, threading.Thread] = {}
+        self._procesos: dict[str, subprocess.Popen] = {}
+        self._cerrojo = threading.Lock()
+
+    def despertar(self, p: Proyecto) -> None:
+        clave = str(p.ruta)
+        with self._cerrojo:
+            hilo = self._hilos.get(clave)
+            if hilo and hilo.is_alive():
+                return
+            hilo = threading.Thread(target=self._bucle, args=(p,), daemon=True, name=f"turnos-{p.id}")
+            self._hilos[clave] = hilo
+            hilo.start()
+
+    def parar_todo(self) -> None:
+        for proc in list(self._procesos.values()):
+            with contextlib.suppress(OSError):
+                os.killpg(proc.pid, signal.SIGTERM)
+
+    def _bucle(self, p: Proyecto) -> None:
+        # Como el snapshotter del hub: un turno malo no puede dejar sordo al
+        # proyecto. Cada vuelta va en su try, y la siguiente se intenta igual.
+        while True:
+            try:
+                lote = self._tomar(p)
+                if lote is None:
+                    return
+                self._turno(p, *lote)
+            except Exception as exc:  # noqa: BLE001 — se dice en voz alta, no se traga
+                with contextlib.suppress(Exception):
+                    p.cambiar(lambda e: e.update(turno=None))
+                    p.evento("sistema", "aviso", texto=f"El estudio tuvo un fallo al hablar con Claude: {exc}")
+                time.sleep(1)
+
+    def _tomar(self, p: Proyecto):
+        """Saca de la cola lo que va en el próximo turno, o None si no hay nada."""
+        tomado = {}
+
+        def sacar(e):
+            cola = e["cola"]
+            if not cola:
+                return
+            if cola[0].get("especial"):
+                lote = [cola[0]]
+            elif any(not m.get("retener") and not m.get("especial") for m in cola):
+                # Lo que mandó mientras él trabajaba va junto: un turno, no tres.
+                hasta = next((i for i, m in enumerate(cola) if m.get("especial")), len(cola))
+                lote = cola[:hasta]
+            else:
+                return  # sólo alfileres: esperan a lo próximo que mande
+            e["cola"] = cola[len(lote):]
+            texto = "\n\n".join(m["texto"] for m in lote)
+            if not lote[0].get("especial") and e["momento"] == "inicio":
+                texto = contexto_inicial(e) + texto
+                e["momento"] = "trabajo"
+            marca = uuid.uuid4().hex
+            e["turno"] = {"pid": None, "desde": ahora(), "mensaje_id": lote[0].get("id"), "marca": marca,
+                          "texto": texto, "especial": lote[0].get("especial"), "rotulo": "Pensando"}
+            if not e.get("session_id"):
+                e["uso_al_empezar"] = mejor_uso(e)
+            tomado.update(texto=texto, especial=lote[0].get("especial"), marca=marca)
+
+        p.cambiar(sacar)
+        if not tomado:
+            return None
+        return tomado["texto"], tomado["especial"], tomado["marca"]
+
+    def _turno(self, p: Proyecto, texto: str, especial: str | None, marca: str) -> None:
+        e = p.leer_estado()
+        cli = orden_estudio()
+        args = [binario_claude(), "-p", "--output-format", "stream-json", "--verbose", "--model", e["modelo"]]
+        if e.get("session_id"):
+            args += ["--resume", e["session_id"]]
+        args += ["--permission-mode", "acceptEdits",
+                 "--append-system-prompt", reglas_del_estudio(p),
+                 # Los permisos van también en cada turno, no sólo en el
+                 # settings.json del proyecto: un proyecto registrado (no
+                 # creado aquí) no lo tiene, y la orden del estudio tiene que
+                 # funcionar igual.
+                 "--settings", json.dumps({"permissions": {
+                     "allow": [f"Bash({' '.join(cli)}:*)", f"Bash(python3 {ESTE}:*)"], "deny": PROHIBIDOS}})]
+        entorno = dict(os.environ)
+        entorno["PATH"] = os.pathsep.join([str(Path.home() / ".local/bin"), entorno.get("PATH", "/usr/bin:/bin")])
+        entorno["ESTUDIO_CLI"] = " ".join(shlex.quote(x) for x in cli)
+        entorno["ESTUDIO_PROYECTO"] = str(p.ruta)
+        entorno["ESTUDIO_TURNO"] = marca
+        if e["autocompactar"]:
+            entorno["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"] = "50"
+        else:
+            entorno.pop("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", None)
+
+        turno_n = p._ultimo_n() + 1
+        p.evento("claude", "trabajando", turno=marca,
+                 texto="Compactando la conversación" if especial == "compactar" else "Pensando")
+        proc = subprocess.Popen(args, cwd=p.ruta, env=entorno, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, start_new_session=True)
+        self._procesos[str(p.ruta)] = proc
+        p.cambiar(lambda e: e["turno"] and e["turno"].update(pid=proc.pid))
+        errores: list[bytes] = []
+        hilo_err = threading.Thread(target=lambda: errores.extend(proc.stderr), daemon=True)
+        hilo_err.start()
+        try:
+            # El mensaje va por stdin: como argumento, un texto que empiece
+            # por «-» se leería como opción, y sin stdin `claude -p` se queja.
+            proc.stdin.write(texto.encode("utf-8"))
+            proc.stdin.close()
+        except BrokenPipeError:
+            pass
+
+        estado = {"rotulo": "Pensando", "tokens": None, "resultado": None, "textos": []}
+        for linea in proc.stdout:
+            try:
+                d = json.loads(linea)
+            except json.JSONDecodeError:
+                continue
+            with contextlib.suppress(Exception):
+                self._evento_claude(p, d, marca, estado, especial)
+        proc.wait()
+        hilo_err.join(timeout=2)
+        self._procesos.pop(str(p.ruta), None)
+
+        if estado["resultado"] is None and proc.returncode not in (0, -signal.SIGTERM, -signal.SIGKILL):
+            cola_err = b"".join(errores).decode("utf-8", errors="replace").strip()[-400:]
+            p.evento("sistema", "aviso", texto=f"Claude se detuvo sin terminar (código {proc.returncode}). {cola_err}".strip())
+        if proc.returncode in (-signal.SIGTERM, -signal.SIGKILL) and estado["resultado"] is None:
+            return  # nos paran: el turno queda apuntado y al volver se ofrece «Retomar»
+
+        if especial == "compactar":
+            self._tras_compactar(p, estado, turno_n)
+
+        e = p.cambiar(lambda e: e.update(turno=None))
+        self._sugerir_compactar(p, e)
+        if not any(not m.get("retener") for m in e["cola"]):
+            pend = resolucion(p.eventos(), p.respuestas())[0]
+            p.evento("sistema", "esperando",
+                     texto="revisa lo que te dejé, o escríbeme aquí abajo." if pend else "contéstale a Claude aquí abajo.")
+
+    def _evento_claude(self, p: Proyecto, d: dict, marca: str, estado: dict, especial: str | None) -> None:
+        tipo = d.get("type")
+        if tipo == "system" and d.get("subtype") == "init":
+            def poner(e):
+                e["session_id"] = d.get("session_id") or e.get("session_id")
+                e["modelo_real"] = d.get("model")
+                e["version_claude"] = d.get("claude_code_version")
+            p.cambiar(poner)
+        elif tipo == "system" and d.get("subtype") == "compact_boundary":
+            # Compactó solo (o porque se lo pedimos): se marca el corte.
+            auto = (d.get("compact_metadata") or {}).get("trigger") == "auto"
+            p.evento("sistema", "corte", texto="🗜️ Conversación compactada" + (" (llegó al 50 %)" if auto else ""))
+            # Medido: trae `post_tokens`, lo que ocupa tras compactar. Si no
+            # viniera, mejor «—» que el número de antes, que ya no es verdad.
+            despues = (d.get("compact_metadata") or {}).get("post_tokens")
+
+            def tras(e):
+                e.update(aviso_compactar=50, compactar_pendiente=None)
+                v = (e.get("ctx") or {}).get("ventana") or 200000
+                e["ctx"] = {"pct": round(int(despues) / v * 100), "tokens": int(despues), "ventana": v} if despues else None
+            p.cambiar(tras)
+        elif tipo == "rate_limit_event":
+            info = d.get("rate_limit_info") or {}
+            # Medido con 2.1.322: `unifiedWindows.seven_day.utilization` trae
+            # el uso semanal (0,69 = el 69 % que da la barra de estado). Con
+            # 2.1.112 no venía; si no viene, sólo queda el archivo.
+            semana = ((info.get("unifiedWindows") or {}).get("seven_day") or {})
+
+            def poner_limite(e):
+                e["limite"] = {"estado": info.get("status"), "reinicia": info.get("resetsAt"), "tipo": info.get("rateLimitType")}
+                if isinstance(semana.get("utilization"), (int, float)):
+                    e["uso_visto"] = {"pct": round(semana["utilization"] * 100, 1), "reinicia": semana.get("resetsAt"), "medido": ahora()}
+                    if not e.get("uso_al_empezar"):
+                        e["uso_al_empezar"] = e["uso_visto"]
+            p.cambiar(poner_limite)
+            if info.get("status") == "rejected":
+                cuando = datetime.fromtimestamp(info["resetsAt"]).strftime("%d/%m %H:%M") if info.get("resetsAt") else "más tarde"
+                p.evento("sistema", "aviso", texto=f"Se llegó al límite de uso de Claude. Vuelve a estar disponible el {cuando}.")
+        elif tipo == "assistant":
+            mensaje = d.get("message") or {}
+            for parte in mensaje.get("content") or []:
+                if parte.get("type") == "text" and parte.get("text", "").strip():
+                    if especial == "compactar" and not COMPACT_EN_P:
+                        estado["textos"].append(parte["text"].strip())
+                    else:
+                        p.evento("claude", "texto", texto=parte["text"].strip())
+                elif parte.get("type") == "tool_use":
+                    r = rotulo(parte.get("name", ""), parte.get("input") or {}, p.ruta)
+                    if r != estado["rotulo"]:
+                        estado["rotulo"] = r
+                        p.evento("claude", "trabajando", turno=marca, texto=r)
+                        p.cambiar(lambda e: e["turno"] and e["turno"].update(rotulo=r))
+                # `thinking` no se enseña: es su borrador, no lo que le dice.
+            uso = mensaje.get("usage") or {}
+            if uso:
+                estado["tokens"] = sum(int(uso.get(k) or 0) for k in
+                                       ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+                self._poner_ctx(p, estado["tokens"], None)
+        elif tipo == "result":
+            estado["resultado"] = d
+            ventana = None
+            for datos in (d.get("modelUsage") or {}).values():
+                ventana = max(ventana or 0, int(datos.get("contextWindow") or 0)) or None
+            if estado["tokens"] is not None:
+                self._poner_ctx(p, estado["tokens"], ventana)
+            if d.get("session_id"):
+                p.cambiar(lambda e: e.update(session_id=d["session_id"]))
+            for negado in d.get("permission_denials") or []:
+                p.evento("sistema", "aviso", texto=aviso_de_permiso(negado))
+            if d.get("is_error"):
+                p.evento("sistema", "aviso", texto=f"Claude no pudo terminar: {str(d.get('result') or d.get('subtype') or '')[:600]}")
+
+    def _poner_ctx(self, p: Proyecto, tokens: int, ventana: int | None) -> None:
+        def poner(e):
+            v = ventana or (e.get("ctx") or {}).get("ventana") or 200000
+            e["ctx"] = {"pct": round(tokens / v * 100), "tokens": tokens, "ventana": v}
+        p.cambiar(poner)
+
+    def _tras_compactar(self, p: Proyecto, estado: dict, turno_n: int) -> None:
+        if COMPACT_EN_P:
+            # El corte lo marca `compact_boundary`; si no llegó, se dice igual.
+            if not any(ev.get("tipo") == "corte" for ev in p.eventos(turno_n)):
+                p.evento("sistema", "corte", texto="🗜️ Conversación compactada")
+            return
+        resumen = "\n".join(estado["textos"]).strip()
+        p.evento("sistema", "corte", texto="🗜️ Conversación compactada", resumen=resumen or None)
+        # Plan B: sesión nueva que empieza sabiendo lo decidido.
+        p.cambiar(lambda e: e.update(session_id=None, ctx=None, aviso_compactar=50, compactar_pendiente=None))
+        if resumen:
+            p.cambiar(lambda e: e["cola"].insert(0, {"id": None, "especial": "tras-compactar",
+                                                     "texto": "Esto es lo que recuerdas de la conversación anterior:\n" + resumen +
+                                                              "\n\nSigue desde aquí; no hace falta que contestes nada largo."}))
+
+    def _sugerir_compactar(self, p: Proyecto, e: dict) -> None:
+        ctx = (e.get("ctx") or {}).get("pct")
+        if e["autocompactar"] or ctx is None or ctx < e.get("aviso_compactar", 50):
+            return
+        ev = p.evento("sistema", "aviso", clase="compactar", titulo="Te recomiendo compactar la conversación",
+                      texto="Ya ocupa la mitad de mi memoria de trabajo. Guardo un resumen de lo decidido y sigo más ágil; nada de lo que está en el proyecto se pierde.")
+        # Una vez: la próxima, al 60 %.
+        p.cambiar(lambda e: e.update(aviso_compactar=max(60, (ctx // 10 + 1) * 10), compactar_pendiente=ev["n"]))
+
+
+ATENDEDOR = Atendedor()
+
+
+def contexto_inicial(e: dict) -> str:
+    partes = []
+    if e.get("tipo") in TIPOS:
+        tp = TIPOS[e["tipo"]]
+        partes.append(f"quiere construir: {tp['nombre']} ({tp['d']})")
+    if e.get("quien"):
+        partes.append("la usarán: " + ", ".join(e["quien"]))
+    if not partes:
+        return ""
+    return ("[Contexto del estudio: lo eligió al empezar, en el propio estudio. " + "; ".join(partes) +
+            ". Este es su primer mensaje; sigue la skill `iterar-en-visual` desde «definir».]\n\n")
+
+
+def compactar(p: Proyecto) -> None:
+    texto = "/compact" if COMPACT_EN_P else RESUMEN_PARA_COMPACTAR
+    p.cambiar(lambda e: e.update(compactar_pendiente=None))
+    p.evento("sistema", "texto", texto="Compactando la conversación…")
+    encolar(p, {"id": None, "especial": "compactar", "texto": texto})
+
+
+def retomar(p: Proyecto) -> None:
+    e = p.leer_estado()
+    previo = e.get("interrumpido") or {}
+    # Con sesión, Claude ya tiene el mensaje: basta con que siga. Sin ella (se
+    # cortó antes de arrancar), se le manda otra vez lo que no llegó a leer.
+    texto = "continúa donde te quedaste" if e.get("session_id") else (previo.get("texto") or "continúa donde te quedaste")
+    p.cambiar(lambda e: e.update(interrumpido=None))
+    p.evento("sistema", "texto", texto="Retomando donde se quedó…")
+    encolar(p, {"id": None, "especial": "retomar", "texto": texto})
+
+
+def revisar_al_arrancar(p: Proyecto) -> None:
+    """Si el servicio murió con un turno en marcha, se dice y se ofrece retomar."""
+    e = p.leer_estado()
+    turno = e.get("turno")
+    if turno:
+        pid, marca = turno.get("pid"), turno.get("marca", "")
+        if pid and proceso_es_nuestro(int(pid), marca):
+            # Un turno huérfano escribe a una tubería que ya nadie lee.
+            with contextlib.suppress(OSError):
+                os.killpg(int(pid), signal.SIGTERM)
+        p.cambiar(lambda e: e.update(turno=None, interrumpido={"mensaje_id": turno.get("mensaje_id"),
+                                                                "texto": turno.get("texto"), "desde": turno.get("desde")}))
+        p.evento("sistema", "aviso", retomar=True, texto="Se interrumpió: la PC se apagó o el estudio se reinició.")
+    if any(not m.get("retener") for m in p.leer_estado()["cola"]):
+        ATENDEDOR.despertar(p)
+
+
+# ── crear un proyecto ──────────────────────────────────────────────────────
+
+GITIGNORE = """# Secretos: nunca en el repositorio (estandares-minimos).
+.env
+.env.*
+!.env.ejemplo
+
+# Bases de datos y copias: se respaldan aparte, no se versionan.
+*.db
+*.sqlite3
+respaldos/
+
+# Lo del estudio que es conversación o estado de la máquina. Las páginas y
+# las respuestas sí se versionan: son las decisiones del proyecto.
+estudio/estado.json
+estudio/conversacion.jsonl
+estudio/.cerrojo
+estudio/.*.tmp
+
+__pycache__/
+node_modules/
+.venv/
+"""
+
+
+def ajustes_claude() -> dict:
+    return {"permissions": {"allow": PERMITIDOS + [f"Bash(python3 {ESTE}:*)"], "deny": PROHIBIDOS}}
+
+
+def crear_proyecto(carpeta: str | Path, nombre: str) -> str:
+    nombre = (nombre or "").strip()[:80]
+    if not nombre:
+        raise ValueError("Ponle un nombre al proyecto")
+    ruta = Path(carpeta).expanduser().resolve()
+    if ruta.exists() and (not ruta.is_dir() or any(ruta.iterdir())):
+        raise ValueError(f"La carpeta {ruta} ya existe y no está vacía; para usarla, «Añadir proyecto».")
+    ruta.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q", "-b", "main", str(ruta)], check=False, capture_output=True)
+    plantilla = (KIT / "plantillas/CLAUDE.md").read_text(encoding="utf-8")
+    (ruta / "CLAUDE.md").write_text(plantilla.replace("@NOMBRE@", nombre).replace("@KIT_RUTA@", str(KIT)), encoding="utf-8")
+    (ruta / ".claude").mkdir(exist_ok=True)
+    (ruta / ".claude/settings.json").write_text(json.dumps(ajustes_claude(), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    # Sin el hub nadie materializa las skills: se copian aquí, como haría él.
+    for skill in ("estudio", "iterar-en-visual", "elegir-tecnologia", "publicar-en-vps"):
+        origen = KIT / "skills" / skill / "SKILL.md"
+        if origen.exists():
+            (ruta / ".claude/skills" / skill).mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(origen, ruta / ".claude/skills" / skill / "SKILL.md")
+    (ruta / ".gitignore").write_text(GITIGNORE, encoding="utf-8")
+    pid = registrar(ruta, nombre)
+    subprocess.run(["git", "-C", str(ruta), "add", "-A"], check=False, capture_output=True)
+    subprocess.run(["git", "-C", str(ruta), "commit", "-q", "-m", "Proyecto nuevo desde el estudio"],
+                   check=False, capture_output=True)  # sin user.email configurado, se queda sin commit y no pasa nada
+    return pid
+
+
+# ── el servidor web ─────────────────────────────────────────────────────────
+
+# 🔴 Ni `allow-same-origin` (le devolvería el origen del estudio y con él
+# todos sus POST), ni `allow-forms`, ni `allow-popups`. Las imágenes, en
+# línea o las capturas que sirve el propio estudio.
+CSP_PAGINA = ("sandbox allow-scripts; default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
+              "img-src data: {padres}; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors {padres}")
+CSP_UI = ("default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; "
+          "frame-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+ESTATICOS_PERMITIDOS = {"ui.css": "text/css", "ui.js": "text/javascript",
+                        "componentes.css": "text/css", "componentes.js": "text/javascript"}
+
+
+def incrustar(pagina_html: str, pagina_id: str) -> str:
+    """Mete `componentes.css` y `componentes.js` dentro de la página.
+
+    La página corre en un origen opaco (sandbox sin allow-same-origin): para
+    ella el estudio es otro sitio y la CSP no la deja pedir nada. Así que sus
+    componentes viajan dentro, como hace el hub con sus maquetas.
+    """
+    css = (ESTATICOS / "componentes.css").read_text(encoding="utf-8")
+    js = (ESTATICOS / "componentes.js").read_text(encoding="utf-8")
+    cabeza = (f'<meta name="viewport" content="width=device-width, initial-scale=1">'
+              f"<style>{css}</style>")
+    js = js.replace("</script", "<\\/script")  # que el guion no cierre su propia etiqueta
+    pie = (f"<script>window.ESTUDIO_PAGINA = {json.dumps(pagina_id)};</script>"
+           f"<script>{js}</script>")
+    if re.search(r"</head\s*>", pagina_html, re.I):
+        pagina_html = re.sub(r"</head\s*>", lambda m: cabeza + m.group(0), pagina_html, count=1, flags=re.I)
+    else:
+        pagina_html = cabeza + pagina_html
+    if re.search(r"</body\s*>", pagina_html, re.I):
+        partes = re.split(r"(</body\s*>)", pagina_html, flags=re.I)
+        # El último </body>, no uno que aparezca dentro de un texto antes.
+        i = len(partes) - 2
+        partes[i] = pie + partes[i]
+        return "".join(partes)
+    return pagina_html + pie
+
+
+class Manejador(BaseHTTPRequestHandler):
+    server_version = f"estudio/{VERSION}"
+    puerto = PUERTO_POR_OMISION
+
+    def log_message(self, formato, *args):  # el diario de systemd no necesita cada sondeo
+        if os.environ.get("ESTUDIO_DIARIO"):
+            super().log_message(formato, *args)
+
+    # respuestas
+    def _enviar(self, codigo: int, cuerpo: bytes, tipo: str, extra: dict | None = None):
+        self.send_response(codigo)
+        self.send_header("Content-Type", tipo)
+        self.send_header("Content-Length", str(len(cuerpo)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Cache-Control", "no-store")
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(cuerpo)
+
+    def _json(self, datos, codigo: int = 200):
+        self._enviar(codigo, json.dumps(datos, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
+
+    def _error(self, codigo: int, texto: str):
+        self._json({"error": texto}, codigo)
+
+    def _redirigir(self, destino: str):
+        self.send_response(303)
+        self.send_header("Location", destino)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    # seguridad
+    def _hosts(self) -> set[str]:
+        return {f"127.0.0.1:{self.puerto}", f"localhost:{self.puerto}"}
+
+    def _host_valido(self) -> bool:
+        # También en los GET: con un nombre ajeno apuntando a 127.0.0.1 (DNS
+        # rebinding) otra web podría leer la conversación.
+        return self.headers.get("Host", "") in self._hosts()
+
+    def _origen_valido(self) -> bool:
+        origen = self.headers.get("Origin")
+        return origen is None or origen in {f"http://{h}" for h in self._hosts()}
+
+    def _cuerpo(self) -> dict:
+        largo = int(self.headers.get("Content-Length") or 0)
+        if largo > 1_000_000:
+            raise ValueError("Demasiado grande")
+        crudo = self.rfile.read(largo) if largo else b""
+        tipo = self.headers.get("Content-Type", "")
+        if "application/json" in tipo:
+            return json.loads(crudo or b"{}")
+        return {k: v[0] for k, v in parse_qs(crudo.decode("utf-8")).items()}
+
+    # rutas
+    def do_GET(self):
+        if not self._host_valido():
+            return self._error(403, "Nombre de host no admitido")
+        try:
+            self._get()
+        except Exception as exc:  # noqa: BLE001
+            self._error(500, f"Fallo interno: {exc}")
+
+    def do_POST(self):
+        if not self._host_valido() or not self._origen_valido():
+            return self._error(403, "Origen no admitido")
+        try:
+            self._post()
+        except (ValueError, json.JSONDecodeError) as exc:
+            self._error(400, str(exc))
+        except Exception as exc:  # noqa: BLE001
+            self._error(500, f"Fallo interno: {exc}")
+
+    def _get(self):
+        url = urlsplit(self.path)
+        ruta = url.path
+        if ruta == "/":
+            return self._enviar(200, pagina_inicio(parse_qs(url.query).get("error", [""])[0]).encode(),
+                                "text/html; charset=utf-8", {"Content-Security-Policy": CSP_UI})
+        if ruta == "/api/salud":
+            return self._json({"vivo": True, "version": VERSION})
+        if ruta == "/api/proyectos":
+            return self._json(resumen_proyectos())
+        if ruta.startswith("/static/"):
+            nombre = ruta[len("/static/"):]
+            if nombre not in ESTATICOS_PERMITIDOS:
+                return self._error(404, "No existe")
+            return self._enviar(200, (ESTATICOS / nombre).read_bytes(), ESTATICOS_PERMITIDOS[nombre] + "; charset=utf-8")
+        m = re.match(r"^/p/([^/]+)(/.*)?$", ruta)
+        if not m:
+            return self._error(404, "No existe")
+        p = proyecto_por_id(m.group(1))
+        if not p:
+            return self._error(404, "No existe ese proyecto")
+        resto = m.group(2) or ""
+        if resto == "":
+            return self._redirigir(f"/p/{p.id}/")
+        if resto == "/":
+            plantilla = (ESTATICOS / "ui.html").read_text(encoding="utf-8")
+            cuerpo = plantilla.replace("@PROYECTO@", html.escape(p.id)).replace("@NOMBRE@", html.escape(p.nombre))
+            return self._enviar(200, cuerpo.encode(), "text/html; charset=utf-8", {"Content-Security-Policy": CSP_UI})
+        if resto == "/api/estado":
+            return self._json(vista_estado(p))
+        if resto == "/api/eventos":
+            try:
+                desde = int(parse_qs(url.query).get("desde", ["0"])[0])
+            except ValueError:
+                desde = 0
+            return self._json(p.eventos(desde))
+        if resto == "/api/respuestas":
+            return self._json(p.respuestas())
+        if resto.startswith("/paginas/"):
+            archivo = p.ruta_pagina(resto[len("/paginas/"):])
+            if not archivo:
+                return self._error(404, "No existe esa página")
+            pid = archivo.stem
+            padres = " ".join(f"http://{h}" for h in self._hosts())
+            return self._enviar(200, incrustar(archivo.read_text(encoding="utf-8", errors="replace"), pid).encode(),
+                                "text/html; charset=utf-8", {"Content-Security-Policy": CSP_PAGINA.format(padres=padres)})
+        if resto.startswith("/capturas/"):
+            archivo = p.ruta_captura(resto[len("/capturas/"):])
+            if not archivo:
+                return self._error(404, "No existe esa captura")
+            return self._enviar(200, archivo.read_bytes(), TIPOS_IMAGEN[archivo.suffix[1:].lower()])
+        return self._error(404, "No existe")
+
+    def _post(self):
+        ruta = urlsplit(self.path).path
+        datos = self._cuerpo()
+        if ruta == "/proyectos/registrar":
+            try:
+                pid = registrar(datos.get("ruta", ""), datos.get("nombre") or None)
+            except ValueError as exc:
+                return self._redirigir("/?error=" + _cod(str(exc)))
+            revisar_al_arrancar(proyecto_por_id(pid))
+            return self._redirigir(f"/p/{pid}/")
+        if ruta == "/proyectos/nuevo":
+            try:
+                pid = crear_proyecto(datos.get("carpeta", ""), datos.get("nombre", ""))
+            except (ValueError, OSError) as exc:
+                return self._redirigir("/?error=" + _cod(str(exc)))
+            return self._redirigir(f"/p/{pid}/")
+        m = re.match(r"^/p/([^/]+)/api/([a-z]+)$", ruta)
+        p = proyecto_por_id(m.group(1)) if m else None
+        if not p:
+            return self._error(404, "No existe")
+        accion = m.group(2)
+        if accion == "mensaje":
+            tarjeta = datos.get("tarjeta")
+            ev = mandar_mensaje(p, str(datos.get("texto", "")), int(tarjeta) if tarjeta else None)
+            return self._json({"ok": True, "n": ev["n"]})
+        if accion == "respuesta":
+            responder(p, datos)
+            return self._json({"ok": True})
+        if accion == "retomar":
+            retomar(p)
+            return self._json({"ok": True})
+        if accion == "compactar":
+            if datos.get("mas_tarde"):
+                p.cambiar(lambda e: e.update(compactar_pendiente=None))
+            else:
+                compactar(p)
+            return self._json({"ok": True})
+        if accion == "ajustes":
+            if "autocompactar" in datos:
+                valor = datos["autocompactar"] in (True, "true", "1", 1)
+                p.cambiar(lambda e: e.update(autocompactar=valor))
+            return self._json({"ok": True})
+        return self._error(404, "No existe")
+
+
+def _cod(texto: str) -> str:
+    from urllib.parse import quote
+    return quote(texto[:300])
+
+
+def resumen_proyectos() -> list[dict]:
+    """Lo que el hub pregunta: sin rutas ni nada de la conversación."""
+    salida = []
+    for pid in registro():
+        p = proyecto_por_id(pid)
+        if not p:
+            continue
+        e = p.leer_estado()
+        pendientes = resolucion(p.eventos(), p.respuestas())[0]
+        salida.append({"id": pid, "nombre": p.nombre, "momento": e["momento"],
+                       "esperando": len(pendientes), "trabajando": bool(e.get("turno"))})
+    return salida
+
+
+def pagina_inicio(error: str = "") -> str:
+    filas = []
+    for pr in resumen_proyectos():
+        estado = "trabajando" if pr["trabajando"] else (f"{pr['esperando']} te esperan" if pr["esperando"] else
+                                                       ("al empezar" if pr["momento"] == "inicio" else "al día"))
+        clase = "acento" if pr["trabajando"] else ("toca" if pr["esperando"] else "gris")
+        filas.append(f'<a class="proyecto" href="/p/{html.escape(pr["id"])}/"><span class="logo">{html.escape(iniciales(pr["nombre"]))}</span>'
+                     f'<span class="t">{html.escape(pr["nombre"])}</span><span class="pildora {clase}">{html.escape(estado)}</span></a>')
+    lista = "".join(filas) or '<div class="vacio">Todavía no hay proyectos. Crea uno nuevo o añade una carpeta que ya tengas.</div>'
+    aviso = f'<p class="error">{html.escape(error)}</p>' if error else ""
+    return f"""<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Estudio</title><link rel="stylesheet" href="/static/ui.css"></head>
+<body class="portada"><header class="cabeza"><div class="logo">✦</div><div><div class="nombre">Estudio</div><div class="sub">Tus proyectos con Claude</div></div></header>
+<main class="portada-dentro">{aviso}
+<h2>Proyectos</h2><div class="proyectos">{lista}</div>
+<div class="rejilla r2" style="margin-top:22px">
+<form class="tarjeta" method="post" action="/proyectos/nuevo"><h3>Proyecto nuevo</h3><p class="sub chico">Crea la carpeta, la prepara para trabajar con Claude y la abre aquí.</p>
+<label>Nombre<input name="nombre" required maxlength="80" placeholder="Pedidos"></label>
+<label>Carpeta<input name="carpeta" required placeholder="~/proyectos/pedidos"></label>
+<button class="cta">Crear proyecto</button></form>
+<form class="tarjeta" method="post" action="/proyectos/registrar"><h3>Añadir proyecto</h3><p class="sub chico">Una carpeta que ya existe. No se cambia nada en ella salvo crear <code>estudio/</code>.</p>
+<label>Ruta<input name="ruta" required placeholder="~/proyectos/mi-app"></label>
+<label>Nombre (opcional)<input name="nombre" maxlength="80"></label>
+<button class="boton">Añadir</button></form>
+</div></main></body></html>"""
+
+
+def iniciales(nombre: str) -> str:
+    palabras = [w for w in re.split(r"\s+", nombre) if w]
+    return ("".join(w[0] for w in palabras[:2]) or "✦").upper()
+
+
+def servir(puerto: int) -> None:
+    Manejador.puerto = puerto
+    for pid in registro():
+        p = proyecto_por_id(pid)
+        if p:
+            with contextlib.suppress(Exception):
+                p.preparar()
+                revisar_al_arrancar(p)
+    # 🔴 Sólo 127.0.0.1: desde aquí se lanza Claude Code con permisos de
+    # escritura en el proyecto. Abrirlo a la red sería dar eso a cualquiera.
+    servidor = ThreadingHTTPServer(("127.0.0.1", puerto), Manejador)
+    servidor.daemon_threads = True
+
+    def parar(*_):
+        ATENDEDOR.parar_todo()
+        threading.Thread(target=servidor.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGTERM, parar)
+    print(f"Estudio en http://127.0.0.1:{puerto}/", flush=True)
+    try:
+        servidor.serve_forever()
+    except KeyboardInterrupt:
+        ATENDEDOR.parar_todo()
+
+
+# ── la línea de órdenes ─────────────────────────────────────────────────────
+
+def proyecto_desde(ruta: str | None) -> Proyecto:
+    """El proyecto de `--proyecto`, de `ESTUDIO_PROYECTO` o el que contiene la carpeta actual."""
+    candidata = ruta or os.environ.get("ESTUDIO_PROYECTO")
+    if candidata:
+        base = Path(candidata).expanduser().resolve()
+    else:
+        base = Path.cwd().resolve()
+        for d in [base, *base.parents]:
+            if (d / "estudio/estado.json").exists():
+                base = d
+                break
+    if not (base / "estudio/estado.json").exists():
+        raise SystemExit(f"No encuentro estudio/estado.json en {base}. ¿Es un proyecto del estudio?")
+    return Proyecto(base)
+
+
+def orden_tarjeta(a) -> None:
+    p = proyecto_desde(a.proyecto)
+    if a.pagina:
+        if not PAGINA_VALIDA.match(a.pagina):
+            raise SystemExit("--pagina: sólo minúsculas, números y guiones, sin .html")
+        if not (p.paginas / f"{a.pagina}.html").exists():
+            raise SystemExit(f"No existe estudio/paginas/{a.pagina}.html: escríbela antes de mandarla a revisar.")
+    if a.tipo == "elige" and len(a.opcion or []) < 2:
+        raise SystemExit("Una tarjeta «elige» necesita al menos dos --opcion")
+    que = {"revisa": "Revisa", "decide": "Decide", "elige": "Elige"}[a.tipo]
+    ev = p.evento("claude", a.tipo, titulo=a.titulo, texto=a.texto, pagina=a.pagina, foco=a.foco,
+                  boton=a.boton or ("Revisar →" if a.tipo == "revisa" else "Decidir →") if a.pagina else None,
+                  que=a.que or que, opciones=[{"id": o, "titulo": o} for o in a.opcion] if a.opcion else None,
+                  varias=True if a.varias else None)
+    print(f"Tarjeta n.º {ev['n']} en el estudio. Su respuesta te llegará como mensaje.")
+
+
+def orden_pagina(a) -> None:
+    p = proyecto_desde(a.proyecto)
+    if not PAGINA_VALIDA.match(a.id):
+        raise SystemExit("--id: sólo minúsculas, números y guiones, sin .html")
+    if not a.quitar and not (p.paginas / f"{a.id}.html").exists():
+        raise SystemExit(f"No existe estudio/paginas/{a.id}.html: escríbela primero.")
+    with p.cerrojo():
+        indice = [x for x in p.indice() if x["id"] != a.id]
+        previa = next((x for x in p.indice() if x["id"] == a.id), {})
+        if not a.quitar:
+            entrada = {"id": a.id, "titulo": a.titulo or previa.get("titulo") or a.id,
+                       "icono": a.icono or previa.get("icono") or "📄", "grupo": a.grupo if a.grupo is not None else previa.get("grupo", ""),
+                       "pendiente": bool(a.pendiente)}
+            pos = next((i for i, x in enumerate(p.indice()) if x["id"] == a.id), len(indice))
+            indice.insert(pos, entrada)
+        escribir_atomico(p.ruta_indice, json.dumps(indice, ensure_ascii=False, indent=2) + "\n")
+    print(f"Página «{a.id}» {'quitada del' if a.quitar else 'en el'} menú del estudio.")
+
+
+def orden_iteracion(a) -> None:
+    p = proyecto_desde(a.proyecto)
+    p.cambiar(lambda e: e.update(iteracion={"titulo": a.titulo, "etapa": a.etapa, "enlace": a.enlace}))
+    print("Iteración apuntada.")
+
+
+def main(argv=None) -> None:
+    ap = argparse.ArgumentParser(prog="estudio.py", description="El estudio: hablar con Claude y revisar en visual.")
+    sub = ap.add_subparsers(dest="orden", required=True)
+    s = sub.add_parser("servir")
+    s.add_argument("--puerto", type=int, default=int(os.environ.get("ESTUDIO_PUERTO", PUERTO_POR_OMISION)))
+    s = sub.add_parser("registrar")
+    s.add_argument("ruta")
+    s.add_argument("--nombre")
+    s = sub.add_parser("nuevo")
+    s.add_argument("carpeta")
+    s.add_argument("--nombre", required=True)
+    sub.add_parser("lista")
+    s = sub.add_parser("tarjeta")
+    s.add_argument("--proyecto")
+    s.add_argument("--tipo", choices=TIPOS_TARJETA, required=True)
+    s.add_argument("--titulo", required=True)
+    s.add_argument("--texto", required=True)
+    s.add_argument("--pagina")
+    s.add_argument("--foco")
+    s.add_argument("--boton")
+    s.add_argument("--que", help="la etiqueta pequeña de arriba (por omisión, Revisa / Decide / Elige)")
+    s.add_argument("--opcion", action="append")
+    s.add_argument("--varias", action="store_true", help="con --opcion: se pueden marcar varias")
+    s = sub.add_parser("pagina")
+    s.add_argument("--proyecto")
+    s.add_argument("--id", required=True)
+    s.add_argument("--titulo")
+    s.add_argument("--icono")
+    s.add_argument("--grupo")
+    s.add_argument("--pendiente", action="store_true", help="marca el punto naranja en el menú")
+    s.add_argument("--quitar", action="store_true")
+    s = sub.add_parser("iteracion")
+    s.add_argument("--proyecto")
+    s.add_argument("--titulo", required=True)
+    s.add_argument("--etapa", choices=ETAPAS, required=True)
+    s.add_argument("--enlace", help="dirección local de la app de prueba, si la hay")
+    a = ap.parse_args(argv)
+
+    if a.orden == "servir":
+        servir(a.puerto)
+    elif a.orden == "registrar":
+        try:
+            print(registrar(a.ruta, a.nombre))
+        except ValueError as exc:
+            raise SystemExit(str(exc))
+    elif a.orden == "nuevo":
+        try:
+            print(crear_proyecto(a.carpeta, a.nombre))
+        except ValueError as exc:
+            raise SystemExit(str(exc))
+    elif a.orden == "lista":
+        for pid, datos in registro().items():
+            print(f"{pid}\t{datos['nombre']}\t{datos['ruta']}")
+    elif a.orden == "tarjeta":
+        orden_tarjeta(a)
+    elif a.orden == "pagina":
+        orden_pagina(a)
+    elif a.orden == "iteracion":
+        orden_iteracion(a)
+
+
+if __name__ == "__main__":
+    main()
