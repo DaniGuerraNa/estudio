@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""Un `claude` falso para las pruebas: lee stdin y emite el `stream-json`
+medido el 26-nov (init, rate_limit_event, assistant con tool_use y texto,
+result). Apunta en FALSO_LOG con qué argumentos y entorno lo llamaron.
+
+Palabras que cambian lo que hace, si van en el mensaje:
+  LENTO    se queda esperando un minuto a mitad de turno (para matarlo)
+  PERMISO  el resultado trae un permission_denials
+  TARJETA  usa la orden del estudio ($ESTUDIO_CLI) para dejar una tarjeta
+  ERROR    el resultado es is_error
+"""
+import json
+import os
+import shlex
+import subprocess
+import sys
+import time
+import uuid
+
+args = sys.argv[1:]
+entrada = sys.stdin.read()
+if not entrada.strip():
+    print("Error: Input must be provided either through stdin or as a prompt argument when using --print", file=sys.stderr)
+    sys.exit(1)
+sid = args[args.index("--resume") + 1] if "--resume" in args else str(uuid.uuid4())
+if os.environ.get("FALSO_LOG"):
+    with open(os.environ["FALSO_LOG"], "a", encoding="utf-8") as f:
+        f.write(json.dumps({"args": args, "stdin": entrada, "cwd": os.getcwd(),
+                            "autocompact": os.environ.get("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"),
+                            "cli": os.environ.get("ESTUDIO_CLI")}, ensure_ascii=False) + "\n")
+
+
+def emitir(d):
+    print(json.dumps(d, ensure_ascii=False), flush=True)
+
+
+modelo = "claude-opus-5-5"
+uso = {"input_tokens": 6, "cache_creation_input_tokens": 1200, "cache_read_input_tokens": 60000, "output_tokens": 40}
+emitir({"type": "system", "subtype": "init", "session_id": sid, "model": modelo, "claude_code_version": "9.9.9-falso",
+        "cwd": os.getcwd(), "tools": [], "permissionMode": "acceptEdits"})
+emitir({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed", "resetsAt": 1795791600, "rateLimitType": "seven_day",
+        "unifiedWindows": {"seven_day": {"utilization": 0.42, "resetsAt": 1795791600, "status": "allowed"}}}})
+emitir({"type": "assistant", "message": {"content": [{"type": "thinking", "thinking": "borrador que no se enseña"}], "usage": uso}})
+emitir({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Write", "input": {"file_path": os.path.join(os.getcwd(), "app/models.py")}}], "usage": uso}})
+emitir({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Write", "input": {"file_path": os.path.join(os.getcwd(), "app/models.py")}}], "usage": uso}})
+if "LENTO" in entrada:
+    time.sleep(60)
+if "TARJETA" in entrada:
+    subprocess.run(shlex.split(os.environ["ESTUDIO_CLI"]) + ["tarjeta", "--tipo", "decide", "--titulo", "Cómo paga",
+                                                           "--texto", "Te recomiendo efectivo", "--opcion", "Efectivo", "--opcion", "Tarjeta"], check=True)
+emitir({"type": "assistant", "message": {"content": [{"type": "text", "text": "Listo: " + entrada.strip().splitlines()[-1][:60]}], "usage": uso}})
+negados = [{"tool_name": "Bash", "tool_use_id": "t1", "tool_input": {"command": "git push origin main"}}] if "PERMISO" in entrada else []
+emitir({"type": "result", "subtype": "success", "is_error": "ERROR" in entrada, "result": "Fallo simulado" if "ERROR" in entrada else "Listo",
+        "session_id": sid, "total_cost_usd": 0.01, "usage": uso,
+        "modelUsage": {modelo: {"contextWindow": 200000, "inputTokens": 6}}, "permission_denials": negados})
