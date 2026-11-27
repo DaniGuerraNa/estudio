@@ -34,8 +34,17 @@ Con tarjetas `decide` y una recomendada:
 ## 1. El servidor, desde cero
 
 Ella lo crea en el panel del proveedor (Ubuntu LTS) con **llave SSH**, no con
-contraseña; si no tiene llave, le explicas cómo crearla en su computadora. A
-partir de ahí, por SSH, y enseñándole cada orden antes:
+contraseña; si no tiene llave, le explicas cómo crearla en su computadora.
+
+🔴 **Tú no tienes `ssh`** (no está permitido): las órdenes del servidor las
+ejecuta ella en su terminal. Se las das **de una en una**, en un bloque para
+copiar, con qué hace en una frase y **qué tiene que ver** si salió bien
+(«debe decir `active (running)`»). Ella te pega lo que salió y sigues; si no
+es lo esperado, paras y lo explicas antes del siguiente paso. Lo largo (el
+`compose.yaml`, el `.env.ejemplo`, el `cron`) lo escribes tú en el
+repositorio y llega al servidor por `git`.
+
+Los pasos, por SSH desde su computadora:
 
 1. **Actualizar**: `apt update && apt upgrade`.
 2. **Un usuario suyo** con `sudo`, y entrar con él; luego, `root` sin acceso
@@ -60,8 +69,9 @@ partir de ahí, por SSH, y enseñándole cada orden antes:
 - El código llega por `git` (ella hace el `push` o te da su sí para que lo
   hagas tú) y se clona en el servidor.
 - `.env` del servidor escrito **allí**, a mano, a partir de `.env.ejemplo`.
-- `docker compose up -d --build`, migraciones, y comprobar desde fuera:
-  la web por HTTPS, capturas a 390 y 1200 px de la de verdad, al estudio.
+- `docker compose up -d --build` y las migraciones, que ejecuta ella; tú
+  compruebas desde fuera la web por HTTPS, con capturas a 390 y 1200 px de la
+  de verdad, al estudio.
 
 ## 4. Copias de la base
 

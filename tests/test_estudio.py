@@ -44,16 +44,19 @@ def esperar(condicion, segundos=15.0, cada=0.1):
 class Servidor:
     """El servicio de verdad, como proceso aparte, con su HOME propio."""
 
-    def __init__(self, base: Path):
+    def __init__(self, base: Path, claude: Path = FALSO, extra: dict | None = None):
         self.base = base
+        self.claude = claude
+        self.extra = extra or {}
         self.puerto = puerto_libre()
         self.log = base / "falso.jsonl"
         self.proc = None
 
     def entorno(self):
         e = dict(os.environ)
-        e.update(ESTUDIO_HOME=str(self.base / "home"), ESTUDIO_CLAUDE=str(FALSO), FALSO_LOG=str(self.log),
+        e.update(ESTUDIO_HOME=str(self.base / "home"), ESTUDIO_CLAUDE=str(self.claude), FALSO_LOG=str(self.log),
                  ESTUDIO_USO=str(self.base / "uso.json"))
+        e.update(self.extra)
         e.pop("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", None)
         return e
 
@@ -111,9 +114,12 @@ class Servidor:
 
 
 class ConServidor(unittest.TestCase):
+    CLAUDE = FALSO
+    EXTRA: dict = {}
+
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="estudio-prueba-"))
-        self.srv = Servidor(self.tmp)
+        self.srv = Servidor(self.tmp, self.CLAUDE, self.EXTRA)
         r = self.srv.orden("nuevo", str(self.tmp / "app"), "--nombre", "App de prueba")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.pid = r.stdout.strip()
@@ -307,6 +313,56 @@ class TestApagones(ConServidor):
         self.assertEqual(self.eventos(), antes)
 
 
+class TestApagadoOrdenado(ConServidor):
+    # El claude de verdad sale con 143 ante SIGTERM, no muere por la señal.
+    CLAUDE = Path(__file__).resolve().parent / "claude_falso_143.py"
+
+    def test_un_apagado_ordenado_no_pierde_el_turno_ni_lanza_otro(self):
+        self.mandar("algo LENTO")
+        esperar(lambda: self.estado()["rotulo"] == "Escribiendo app/models.py")
+        self.mandar("segundo en cola")
+        self.srv.proc.terminate()  # lo que hace systemd al parar
+        self.srv.proc.wait(timeout=15)
+        e = self.proyecto.leer_estado()
+        self.assertEqual(len(self.srv.llamadas()), 1, "lanzó otro claude en pleno cierre")
+        self.assertIsNone(e["turno"])
+        self.assertIn("LENTO", (e["interrumpido"] or {}).get("texto", ""))
+        self.assertEqual([m["texto"] for m in e["cola"]], ["segundo en cola"])
+        self.assertTrue(any("Se interrumpió" in (x.get("texto") or "") for x in self.proyecto.eventos()))
+        self.assertFalse(any("se detuvo sin terminar" in (x.get("texto") or "") for x in self.proyecto.eventos()))
+
+
+class TestCortes(ConServidor):
+    EXTRA = {"ESTUDIO_PLAZO_MIN": "0.03"}  # ~2 s
+
+    def test_el_plazo_corta_un_turno_largo_y_lo_deja_para_retomar(self):
+        self.mandar("algo LENTO")
+        esperar(lambda: self.estado()["interrumpido"], segundos=20)
+        self.assertFalse(self.estado()["trabajando"])
+        self.assertTrue(any("plazo" in (x.get("texto") or "") for x in self.eventos()))
+
+    def test_parar_corta_el_turno_y_lo_deja_interrumpido(self):
+        self.srv.matar()
+        self.srv.extra = {}
+        self.srv.arrancar()
+        self.mandar("algo LENTO")
+        esperar(lambda: self.estado()["rotulo"] == "Escribiendo app/models.py")
+        self.assertEqual(self.srv.post(self.api("parar"), {})[0], 200)
+        esperar(lambda: self.estado()["interrumpido"] and not self.estado()["trabajando"])
+        self.assertIn("LENTO", self.proyecto.leer_estado()["interrumpido"]["texto"])
+        self.assertTrue(any("Lo paraste" in (x.get("texto") or "") for x in self.eventos()))
+
+
+class TestSinClaude(ConServidor):
+    CLAUDE = Path("/no/existe/claude")
+
+    def test_si_claude_no_arranca_el_mensaje_queda_para_retomar(self):
+        self.mandar("mi mensaje importante")
+        esperar(lambda: self.estado()["interrumpido"])
+        self.assertIn("mi mensaje importante", self.proyecto.leer_estado()["interrumpido"]["texto"])
+        self.assertTrue(any("No se pudo arrancar Claude" in (x.get("texto") or "") for x in self.eventos()))
+
+
 class TestSeguridad(ConServidor):
     def test_un_post_con_origin_ajeno_da_403(self):
         codigo, _ = self.srv.post(self.api("mensaje"), {"texto": "x"}, {"Origin": "http://otra.web"})
@@ -346,7 +402,10 @@ class TestSeguridad(ConServidor):
         self.esperar_fin_de_turno()
         self.assertEqual(self.srv.json("/api/salud"), {"vivo": True, "version": "0.1"})
         lista = self.srv.json("/api/proyectos")
-        self.assertEqual(lista, [{"id": self.pid, "nombre": "App de prueba", "momento": "trabajo", "esperando": 0, "trabajando": False}])
+        # `momento` es un rótulo para personas: el hub lo pinta tal cual.
+        self.assertEqual(lista, [{"id": self.pid, "nombre": "App de prueba", "momento": "Definiendo la idea", "esperando": 0, "trabajando": False}])
+        self.srv.orden("iteracion", "--proyecto", str(self.tmp / "app"), "--titulo", "2 · El cliente paga", "--etapa", "maqueta")
+        self.assertEqual(self.srv.json("/api/proyectos")[0]["momento"], "Iteración 2 · El cliente paga")
         crudo = self.srv.get("/api/proyectos")[1].decode()
         self.assertNotIn(str(self.tmp), crudo)
         self.assertNotIn("secreta", crudo)
@@ -368,6 +427,59 @@ class TestUso(unittest.TestCase):
                 self.assertEqual(estudio.mejor_uso({"uso_visto": visto})["pct"], 61.0)
         finally:
             shutil.rmtree(tmp)
+
+
+class TestAtendedor(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="estudio-at-"))
+        self.p = estudio.Proyecto(self.tmp)
+        self.p.preparar("Prueba")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_un_despertar_mientras_el_hilo_acaba_no_deja_un_mensaje_parado(self):
+        at = estudio.Atendedor()
+        vueltas = []
+
+        def tomar(p):
+            vueltas.append(1)
+            if len(vueltas) == 1:
+                at.despertar(p)  # llega un mensaje justo cuando la cola parecía vacía
+            return None
+        with mock.patch.object(at, "_tomar", side_effect=tomar):
+            at.despertar(self.p)
+            esperar(lambda: not any(h.is_alive() for h in at._hilos.values()), segundos=5)
+        self.assertEqual(len(vueltas), 2)
+
+    def test_retomar_sin_init_reenvia_el_mensaje_cortado(self):
+        self.p.cambiar(lambda e: e.update(session_id="sesion-vieja", interrumpido={"texto": "lo que se cortó", "init": False}))
+        with mock.patch.object(estudio.ATENDEDOR, "despertar"):
+            estudio.retomar(self.p)
+        self.assertEqual(self.p.leer_estado()["cola"][-1]["texto"], "lo que se cortó")
+
+    def test_retomar_con_init_pide_continuar(self):
+        self.p.cambiar(lambda e: e.update(session_id="s", interrumpido={"texto": "lo que se cortó", "init": True}))
+        with mock.patch.object(estudio.ATENDEDOR, "despertar"):
+            estudio.retomar(self.p)
+        self.assertEqual(self.p.leer_estado()["cola"][-1]["texto"], "continúa donde te quedaste")
+
+
+class TestPermisos(unittest.TestCase):
+    def test_no_se_permite_nada_que_ejecute_cualquier_cosa(self):
+        permitidos = estudio.ajustes_claude()["permissions"]["allow"]
+        for amplio in ("Bash(python3:*)", "Bash(uv:*)", "Bash(docker compose:*)", "Bash(uv run:*)"):
+            self.assertNotIn(amplio, permitidos)
+        self.assertIn("Bash(python3 -m pytest:*)", permitidos)
+        self.assertIn("Bash(docker compose up:*)", permitidos)
+
+    def test_no_puede_tocar_sus_propios_permisos_ni_git(self):
+        prohibidos = estudio.ajustes_claude()["permissions"]["deny"]
+        for regla in ("Edit(./.claude/**)", "Write(./.claude/**)", "Edit(./.git/**)", "Write(./.git/**)", "Bash(git push:*)"):
+            self.assertIn(regla, prohibidos)
+
+    def test_cada_turno_lleva_los_mismos_permisos(self):
+        self.assertEqual(estudio.ajustes_claude(), estudio.ajustes_turno())
 
 
 class TestDisco(unittest.TestCase):
@@ -412,6 +524,13 @@ class TestDisco(unittest.TestCase):
         nums = [e["n"] for e in self.p.eventos()]
         self.assertEqual(nums[-1], ev["n"])
         self.assertEqual(nums, sorted(nums))
+
+    def test_el_enlace_de_la_app_de_prueba_solo_es_local(self):
+        base = [sys.executable, str(ESTUDIO), "iteracion", "--proyecto", str(self.tmp), "--titulo", "1 · x", "--etapa", "construir", "--enlace"]
+        for malo in ("http://ejemplo.com", "javascript:alert(1)", "http://127.0.0.1.ejemplo.com/", "file:///etc/passwd"):
+            self.assertNotEqual(subprocess.run(base + [malo], capture_output=True).returncode, 0, malo)
+        for bueno in ("http://127.0.0.1:8000", "http://localhost:3000/inicio", "https://localhost"):
+            self.assertEqual(subprocess.run(base + [bueno], capture_output=True).returncode, 0, bueno)
 
     def test_la_orden_pagina_exige_que_exista_y_ordena_el_indice(self):
         r = subprocess.run([sys.executable, str(ESTUDIO), "pagina", "--proyecto", str(self.tmp), "--id", "falta", "--titulo", "x"],

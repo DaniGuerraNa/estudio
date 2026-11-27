@@ -91,17 +91,27 @@ RAPIDAS_INICIO = {
 COMPACT_EN_P = True
 RESUMEN_PARA_COMPACTAR = "Resume en 10 líneas lo decidido hasta ahora y lo que falta."
 
-# Lo que nunca se le deja hacer sin ella, pase lo que pase en el proyecto:
-# publicar y borrar son decisión suya (reglas de alcance).
+# 🔴 Los permisos son una barrera para lo evidente, no una jaula: una orden
+# que ejecuta lo que le den (`python3 -c`, `uv run`, `docker compose run`)
+# lo deja pasar todo, así que no se permite ninguna. Sólo órdenes que hacen
+# una cosa conocida. Lo irreversible (publicar, borrar, push) lo hace ella o
+# se le pide; las reglas de alcance lo dicen así, sin prometer más.
 PERMITIDOS = [
     "Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git add:*)", "Bash(git commit:*)",
-    "Bash(python3:*)", "Bash(uv:*)", "Bash(pytest:*)", "Bash(ls:*)", "Bash(mkdir:*)",
-    "Bash(npx playwright:*)", "Bash(docker compose:*)",
+    "Bash(ls:*)", "Bash(mkdir:*)",
+    "Bash(python3 -m pytest:*)", "Bash(python3 manage.py:*)",
+    "Bash(uv run pytest:*)", "Bash(uv sync:*)", "Bash(uv add:*)", "Bash(uv run python manage.py:*)",
+    "Bash(docker compose up:*)", "Bash(docker compose build:*)", "Bash(docker compose logs:*)", "Bash(docker compose ps:*)",
+    # Las capturas a 390 y 1200 px de cada iteración: sólo la orden que fotografía.
+    "Bash(npx playwright screenshot:*)",
 ]
 PROHIBIDOS = [
     "Bash(rm -rf:*)", "Bash(sudo:*)", "Bash(git push:*)", "Bash(git reset --hard:*)",
     "Bash(docker compose down -v:*)", "Bash(docker compose down --volumes:*)",
+    # Ni sus propios permisos ni la historia de git: tocarlos sería saltarse lo de arriba.
+    "Edit(./.claude/**)", "Write(./.claude/**)", "Edit(./.git/**)", "Write(./.git/**)",
 ]
+PLAZO_POR_OMISION_MIN = 30
 
 
 # ── utilidades de disco: nada puede quedar a medias tras un apagón ──────────
@@ -748,10 +758,17 @@ class Atendedor:
         self._hilos: dict[str, threading.Thread] = {}
         self._procesos: dict[str, subprocess.Popen] = {}
         self._cerrojo = threading.Lock()
+        self._otra_vuelta: set[str] = set()
+        self._cortes: dict[str, str] = {}   # proyecto → por qué se cortó su turno
+        self.parando = False
 
     def despertar(self, p: Proyecto) -> None:
         clave = str(p.ruta)
         with self._cerrojo:
+            # Si el hilo vive pero ya vio la cola vacía y está por salir, esta
+            # marca le hace dar otra vuelta: si no, el mensaje se quedaría
+            # parado hasta el siguiente.
+            self._otra_vuelta.add(clave)
             hilo = self._hilos.get(clave)
             if hilo and hilo.is_alive():
                 return
@@ -759,20 +776,41 @@ class Atendedor:
             self._hilos[clave] = hilo
             hilo.start()
 
-    def parar_todo(self) -> None:
-        for proc in list(self._procesos.values()):
-            with contextlib.suppress(OSError):
-                os.killpg(proc.pid, signal.SIGTERM)
+    def cortar(self, p: Proyecto, motivo: str) -> bool:
+        """Corta el turno en marcha; queda interrumpido, con su mensaje, para «Retomar»."""
+        proc = self._procesos.get(str(p.ruta))
+        if not proc or proc.poll() is not None:
+            return False
+        self._cortes[str(p.ruta)] = motivo
+        _matar_grupo(proc)
+        return True
+
+    def parar_todo(self, espera: float = 8.0) -> None:
+        """Al apagar: no se toma nada más de la cola y lo que corre queda para «Retomar»."""
+        self.parando = True
+        for clave, proc in list(self._procesos.items()):
+            self._cortes.setdefault(clave, "apagado")
+            _matar_grupo(proc)
+        fin = time.time() + espera
+        for hilo in list(self._hilos.values()):
+            hilo.join(timeout=max(0.0, fin - time.time()))
 
     def _bucle(self, p: Proyecto) -> None:
         # Como el snapshotter del hub: un turno malo no puede dejar sordo al
         # proyecto. Cada vuelta va en su try, y la siguiente se intenta igual.
+        clave = str(p.ruta)
         while True:
             try:
-                lote = self._tomar(p)
+                with self._cerrojo:
+                    self._otra_vuelta.discard(clave)
+                lote = None if self.parando else self._tomar(p)
                 if lote is None:
-                    return
-                self._turno(p, *lote)
+                    with self._cerrojo:
+                        if clave in self._otra_vuelta and not self.parando:
+                            continue
+                        return
+                if self._turno(p, *lote) == "cortado":
+                    return  # tras «Parar» o un plazo, no se lanza lo siguiente solo
             except Exception as exc:  # noqa: BLE001 — se dice en voz alta, no se traga
                 with contextlib.suppress(Exception):
                     p.cambiar(lambda e: e.update(turno=None))
@@ -820,12 +858,7 @@ class Atendedor:
             args += ["--resume", e["session_id"]]
         args += ["--permission-mode", "acceptEdits",
                  "--append-system-prompt", reglas_del_estudio(p),
-                 # Los permisos van también en cada turno, no sólo en el
-                 # settings.json del proyecto: un proyecto registrado (no
-                 # creado aquí) no lo tiene, y la orden del estudio tiene que
-                 # funcionar igual.
-                 "--settings", json.dumps({"permissions": {
-                     "allow": [f"Bash({' '.join(cli)}:*)", f"Bash(python3 {ESTE}:*)"], "deny": PROHIBIDOS}})]
+                 "--settings", json.dumps(ajustes_turno())]
         entorno = dict(os.environ)
         entorno["PATH"] = os.pathsep.join([str(Path.home() / ".local/bin"), entorno.get("PATH", "/usr/bin:/bin")])
         entorno["ESTUDIO_CLI"] = " ".join(shlex.quote(x) for x in cli)
@@ -839,9 +872,19 @@ class Atendedor:
         turno_n = p._ultimo_n() + 1
         p.evento("claude", "trabajando", turno=marca,
                  texto="Compactando la conversación" if especial == "compactar" else "Pensando")
-        proc = subprocess.Popen(args, cwd=p.ruta, env=entorno, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, start_new_session=True)
-        self._procesos[str(p.ruta)] = proc
+        try:
+            proc = subprocess.Popen(args, cwd=p.ruta, env=entorno, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, start_new_session=True)
+        except OSError as exc:
+            # El mensaje no se pierde: queda para «Retomar», que lo reenvía.
+            interrumpir(p, f"No se pudo arrancar Claude ({exc.strerror or exc}). Tu mensaje no se perdió: «Retomar» lo vuelve a mandar.")
+            return "cortado"
+        clave = str(p.ruta)
+        self._cortes.pop(clave, None)
+        self._procesos[clave] = proc
+        plazo = threading.Timer(plazo_minutos() * 60, lambda: self.cortar(p, "plazo"))
+        plazo.daemon = True
+        plazo.start()
         p.cambiar(lambda e: e["turno"] and e["turno"].update(pid=proc.pid))
         errores: list[bytes] = []
         hilo_err = threading.Thread(target=lambda: errores.extend(proc.stderr), daemon=True)
@@ -863,14 +906,24 @@ class Atendedor:
             with contextlib.suppress(Exception):
                 self._evento_claude(p, d, marca, estado, especial)
         proc.wait()
+        plazo.cancel()
         hilo_err.join(timeout=2)
-        self._procesos.pop(str(p.ruta), None)
+        self._procesos.pop(clave, None)
 
-        if estado["resultado"] is None and proc.returncode not in (0, -signal.SIGTERM, -signal.SIGKILL):
+        # Cortado por el estudio (apagado, «Parar», plazo): salga con 143,
+        # 130 o por la señal, el turno queda interrumpido con su mensaje. Nada
+        # de «se detuvo» ni de sacar lo siguiente de la cola.
+        motivo = self._cortes.pop(clave, None) or ("apagado" if self.parando else None)
+        if motivo:
+            interrumpir(p, {
+                "apagado": "Se interrumpió: la PC se apagó o el estudio se reinició.",
+                "parar": "Lo paraste: el turno quedó a medias. «Retomar» lo continúa.",
+                "plazo": f"El turno pasó del plazo de {plazo_minutos():g} min y lo paré. «Retomar» lo continúa.",
+            }[motivo])
+            return "cortado"
+        if estado["resultado"] is None and proc.returncode != 0:
             cola_err = b"".join(errores).decode("utf-8", errors="replace").strip()[-400:]
             p.evento("sistema", "aviso", texto=f"Claude se detuvo sin terminar (código {proc.returncode}). {cola_err}".strip())
-        if proc.returncode in (-signal.SIGTERM, -signal.SIGKILL) and estado["resultado"] is None:
-            return  # nos paran: el turno queda apuntado y al volver se ofrece «Retomar»
 
         if especial == "compactar":
             self._tras_compactar(p, estado, turno_n)
@@ -887,6 +940,10 @@ class Atendedor:
         if tipo == "system" and d.get("subtype") == "init":
             def poner(e):
                 e["session_id"] = d.get("session_id") or e.get("session_id")
+                if e.get("turno"):
+                    # Con init, la sesión ya tiene el mensaje: «Retomar» puede
+                    # pedir que continúe. Sin él, hay que reenviarlo.
+                    e["turno"]["init"] = True
                 e["modelo_real"] = d.get("model")
                 e["version_claude"] = d.get("claude_code_version")
             p.cambiar(poner)
@@ -1008,12 +1065,44 @@ def compactar(p: Proyecto) -> None:
     encolar(p, {"id": None, "especial": "compactar", "texto": texto})
 
 
+def plazo_minutos() -> float:
+    try:
+        return max(0.01, float(os.environ.get("ESTUDIO_PLAZO_MIN", PLAZO_POR_OMISION_MIN)))
+    except ValueError:
+        return PLAZO_POR_OMISION_MIN
+
+
+def _matar_grupo(proc: subprocess.Popen) -> None:
+    """SIGTERM al grupo del turno y, si no sale en 5 s, SIGKILL."""
+    with contextlib.suppress(OSError):
+        os.killpg(proc.pid, signal.SIGTERM)
+
+    def rematar():
+        if proc.poll() is None:
+            with contextlib.suppress(OSError):
+                os.killpg(proc.pid, signal.SIGKILL)
+    t = threading.Timer(5, rematar)
+    t.daemon = True
+    t.start()
+
+
+def interrumpir(p: Proyecto, aviso: str) -> None:
+    """El turno en marcha pasa a interrumpido, con su mensaje, y se dice por qué."""
+    def marcar(e):
+        turno = e.get("turno") or {}
+        e["turno"] = None
+        e["interrumpido"] = {"mensaje_id": turno.get("mensaje_id"), "texto": turno.get("texto"),
+                             "desde": turno.get("desde"), "init": bool(turno.get("init"))}
+    p.cambiar(marcar)
+    p.evento("sistema", "aviso", retomar=True, texto=aviso)
+
+
 def retomar(p: Proyecto) -> None:
     e = p.leer_estado()
     previo = e.get("interrumpido") or {}
-    # Con sesión, Claude ya tiene el mensaje: basta con que siga. Sin ella (se
-    # cortó antes de arrancar), se le manda otra vez lo que no llegó a leer.
-    texto = "continúa donde te quedaste" if e.get("session_id") else (previo.get("texto") or "continúa donde te quedaste")
+    # Si llegó el init, la sesión ya tiene el mensaje: basta con que siga. Si
+    # no (se cortó antes de arrancar), se le manda otra vez lo que no leyó.
+    texto = "continúa donde te quedaste" if previo.get("init") and e.get("session_id") else (previo.get("texto") or "continúa donde te quedaste")
     p.cambiar(lambda e: e.update(interrumpido=None))
     p.evento("sistema", "texto", texto="Retomando donde se quedó…")
     encolar(p, {"id": None, "especial": "retomar", "texto": texto})
@@ -1029,9 +1118,7 @@ def revisar_al_arrancar(p: Proyecto) -> None:
             # Un turno huérfano escribe a una tubería que ya nadie lee.
             with contextlib.suppress(OSError):
                 os.killpg(int(pid), signal.SIGTERM)
-        p.cambiar(lambda e: e.update(turno=None, interrumpido={"mensaje_id": turno.get("mensaje_id"),
-                                                                "texto": turno.get("texto"), "desde": turno.get("desde")}))
-        p.evento("sistema", "aviso", retomar=True, texto="Se interrumpió: la PC se apagó o el estudio se reinició.")
+        interrumpir(p, "Se interrumpió: la PC se apagó o el estudio se reinició.")
     if any(not m.get("retener") for m in p.leer_estado()["cola"]):
         ATENDEDOR.despertar(p)
 
@@ -1062,7 +1149,16 @@ node_modules/
 
 
 def ajustes_claude() -> dict:
-    return {"permissions": {"allow": PERMITIDOS + [f"Bash(python3 {ESTE}:*)"], "deny": PROHIBIDOS}}
+    """Los permisos del proyecto: los mismos en su settings.json y en cada turno."""
+    cli = " ".join(orden_estudio())
+    propios = [f"Bash(python3 {ESTE}:*)"] + ([f"Bash({cli}:*)"] if cli != f"python3 {ESTE}" else [])
+    return {"permissions": {"allow": PERMITIDOS + propios, "deny": list(PROHIBIDOS)}}
+
+
+def ajustes_turno() -> dict:
+    # Un proyecto añadido (no creado aquí) no tiene settings.json: los
+    # permisos viajan también en cada turno con --settings.
+    return ajustes_claude()
 
 
 def crear_proyecto(carpeta: str | Path, nombre: str) -> str:
@@ -1292,6 +1388,8 @@ class Manejador(BaseHTTPRequestHandler):
         if accion == "retomar":
             retomar(p)
             return self._json({"ok": True})
+        if accion == "parar":
+            return self._json({"ok": ATENDEDOR.cortar(p, "parar")})
         if accion == "compactar":
             if datos.get("mas_tarde"):
                 p.cambiar(lambda e: e.update(compactar_pendiente=None))
@@ -1320,16 +1418,26 @@ def resumen_proyectos() -> list[dict]:
             continue
         e = p.leer_estado()
         pendientes = resolucion(p.eventos(), p.respuestas())[0]
-        salida.append({"id": pid, "nombre": p.nombre, "momento": e["momento"],
+        salida.append({"id": pid, "nombre": p.nombre, "momento": rotulo_momento(e),
                        "esperando": len(pendientes), "trabajando": bool(e.get("turno"))})
     return salida
+
+
+def rotulo_momento(e: dict) -> str:
+    """En qué va el proyecto, para personas: el hub lo pinta tal cual."""
+    if e.get("momento") == "inicio":
+        return "Al empezar"
+    titulo = ((e.get("iteracion") or {}).get("titulo") or "").strip()
+    if not titulo:
+        return "Definiendo la idea"
+    return ("Iteración " + titulo) if titulo[:1].isdigit() else titulo
 
 
 def pagina_inicio(error: str = "") -> str:
     filas = []
     for pr in resumen_proyectos():
         estado = "trabajando" if pr["trabajando"] else (f"{pr['esperando']} te esperan" if pr["esperando"] else
-                                                       ("al empezar" if pr["momento"] == "inicio" else "al día"))
+                                                       pr["momento"])
         clase = "acento" if pr["trabajando"] else ("toca" if pr["esperando"] else "gris")
         filas.append(f'<a class="proyecto" href="/p/{html.escape(pr["id"])}/"><span class="logo">{html.escape(iniciales(pr["nombre"]))}</span>'
                      f'<span class="t">{html.escape(pr["nombre"])}</span><span class="pildora {clase}">{html.escape(estado)}</span></a>')
@@ -1371,8 +1479,11 @@ def servir(puerto: int) -> None:
     servidor.daemon_threads = True
 
     def parar(*_):
-        ATENDEDOR.parar_todo()
-        threading.Thread(target=servidor.shutdown, daemon=True).start()
+        # Primero se deja de tomar de la cola y se apunta lo cortado; luego se
+        # cierra. Sin esto, el claude que sale con 143 contaba como «se
+        # detuvo» y el hilo lanzaba el siguiente mensaje en pleno cierre.
+        ATENDEDOR.parando = True
+        threading.Thread(target=lambda: (ATENDEDOR.parar_todo(), servidor.shutdown()), daemon=True).start()
 
     signal.signal(signal.SIGTERM, parar)
     print(f"Estudio en http://127.0.0.1:{puerto}/", flush=True)
@@ -1436,7 +1547,14 @@ def orden_pagina(a) -> None:
     print(f"Página «{a.id}» {'quitada del' if a.quitar else 'en el'} menú del estudio.")
 
 
+ENLACE_LOCAL = re.compile(r"^https?://(127\.0\.0\.1|localhost)(:\d{1,5})?(/[^\s]*)?$")
+
+
 def orden_iteracion(a) -> None:
+    # Sólo la app de prueba en esta máquina: el enlace se pinta en el estudio
+    # y ella lo pulsa, así que no puede llevar a otra parte.
+    if a.enlace and not ENLACE_LOCAL.match(a.enlace):
+        raise SystemExit("--enlace: sólo http(s)://127.0.0.1 o http(s)://localhost, con su puerto")
     p = proyecto_desde(a.proyecto)
     p.cambiar(lambda e: e.update(iteracion={"titulo": a.titulo, "etapa": a.etapa, "enlace": a.enlace}))
     print("Iteración apuntada.")

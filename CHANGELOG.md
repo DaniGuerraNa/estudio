@@ -22,7 +22,10 @@ Primera versión.
 - Skills: `estudio`, `iterar-en-visual`, `elegir-tecnologia` y
   `publicar-en-vps`.
 - `GET /api/salud` y `GET /api/proyectos` para que el hub sepa si está vivo y
-  cuántas cosas esperan, sin rutas ni conversación.
+  cuántas cosas esperan, sin rutas ni conversación. Si el estudio va en otro
+  puerto, el hub necesita `ESTUDIO_PUERTO` en su entorno.
+- «Parar» corta el turno en marcha, y un plazo de 30 min (`ESTUDIO_PLAZO_MIN`)
+  corta los que se alargan; los dos se pueden retomar.
 
 ### Qué cambia en lo que ya usabas
 
