@@ -1,5 +1,22 @@
 # Cambios del kit estudio
 
+## 0.5 — 2026-11-27
+
+### Qué tienes que hacer
+
+- Reiniciar el estudio para que cargue la versión nueva: en el hub, pantalla
+  Estudio, «Preparar con Claude».
+
+### Qué cambia
+
+- **Tras actualizar el kit, Claude sigue pudiendo dejarte tarjetas.** Al
+  cambiar de versión cambiaba la ruta de la orden del estudio, y Claude
+  usaba la vieja, que ya no estaba permitida. Ahora vale la de cualquier
+  versión instalada.
+- **Sin `python3-venv` no hace falta contraseña de administrador.** Claude
+  puede crear el entorno con `uv venv` e instalar con `uv pip install`, y
+  tiene la instrucción de hacerlo así en vez de pedir `sudo`.
+
 ## 0.4 — 2026-11-27
 
 ### Qué tienes que hacer

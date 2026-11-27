@@ -512,6 +512,30 @@ class TestPermisos(unittest.TestCase):
                       "Bash(npm install:*)", "Bash(npm run:*)"):
             self.assertIn(regla, permitidos)
 
+    def test_sin_python3_venv_puede_crear_el_entorno_con_uv(self):
+        permitidos = estudio.ajustes_claude()["permissions"]["allow"]
+        self.assertIn("Bash(uv venv:*)", permitidos)
+        self.assertIn("Bash(uv pip install:*)", permitidos)
+        self.assertIn("uv venv", estudio.reglas_del_estudio(estudio.Proyecto(Path(tempfile.mkdtemp()))))
+
+    def test_tras_actualizar_el_kit_la_orden_de_la_version_anterior_sigue_permitida(self):
+        # 27-nov: al pasar a la 0.4, Claude usaba la ruta de la 0.1 y no
+        # podía dejar tarjetas.
+        raiz = Path(tempfile.mkdtemp(prefix="kits-estudio-"))
+        try:
+            for v in ("0.1", "0.4"):
+                (raiz / v / "herramientas").mkdir(parents=True)
+                (raiz / v / "herramientas/estudio.py").write_text("")
+            nuevo = (raiz / "0.4/herramientas/estudio.py").resolve()
+            with mock.patch.object(estudio, "ESTE", nuevo), mock.patch.object(estudio, "KIT", nuevo.parent.parent):
+                permitidos = estudio.ajustes_claude()["permissions"]["allow"]
+            viejo = (raiz / "0.1/herramientas/estudio.py").resolve()
+            self.assertIn(f"Bash(python3 {nuevo}:*)", permitidos)
+            self.assertIn(f"Bash(python3 {viejo}:*)", permitidos)
+            self.assertIn(f"Bash(/usr/bin/python3 {viejo}:*)", permitidos)
+        finally:
+            shutil.rmtree(raiz, ignore_errors=True)
+
     def test_con_un_boton_no_se_concede_nada_encadenado_ni_peligroso(self):
         for orden in ("make build", "python3 -m venv env", ".venv/bin/pip install django"):
             self.assertTrue(estudio.concedible(orden), orden)
