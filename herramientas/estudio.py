@@ -44,7 +44,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-VERSION = "0.2"
+VERSION = "0.3"
 ESTE = Path(__file__).resolve()
 KIT = ESTE.parent.parent
 ESTATICOS = ESTE.parent / "estudio"
@@ -1242,7 +1242,12 @@ class Manejador(BaseHTTPRequestHandler):
         self.send_header("Content-Type", tipo)
         self.send_header("Content-Length", str(len(cuerpo)))
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Referrer-Policy", "no-referrer")
+        # `same-origin` y no `no-referrer`: con `no-referrer` Chrome manda
+        # `Origin: null` en todo POST, también en los del propio estudio, y
+        # `_origen_valido` los rechazaba («Origen no admitido» al crear un
+        # proyecto, 27-nov). Fuera del estudio sigue sin salir nada, y la
+        # página aislada (sandbox, origen opaco) sigue llegando como `null`.
+        self.send_header("Referrer-Policy", "same-origin")
         self.send_header("Cache-Control", "no-store")
         for k, v in (extra or {}).items():
             self.send_header(k, v)

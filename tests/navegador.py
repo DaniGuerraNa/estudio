@@ -135,6 +135,21 @@ def main():
                 comprobar(fallos, ancho, {"elige", "aprueba"} <= {r["accion"] for r in respuestas if r.get("pagina") == "maqueta"}, "las respuestas de la página quedan en el archivo")
                 time.sleep(0.5); pg.screenshot(path=str(capturas / f"{ancho}-5-vuelta.png"))
                 ctx.close()
+            # «Proyecto nuevo» por el formulario de verdad: con `Referrer-Policy:
+            # no-referrer` Chrome mandaba `Origin: null` y salía «Origen no
+            # admitido» (27-nov). Los demás pasos crean el proyecto por la CLI.
+            ctx = nav.new_context(viewport={"width": 1280, "height": 800})
+            pg = ctx.new_page()
+            pg.goto(f"http://127.0.0.1:{PUERTO}/")
+            form = pg.locator("form[action='/proyectos/nuevo']")
+            for campo in form.locator("input[name]").all():
+                if (campo.get_attribute("type") or "text") == "text":
+                    nombre = campo.get_attribute("name") or ""
+                    campo.fill(str(tmp / "por-formulario") if ("ruta" in nombre or "carpeta" in nombre) else "Por formulario")
+            form.locator("button, input[type=submit]").first.click()
+            pg.wait_for_load_state()
+            comprobar(fallos, 1280, "Origen no admitido" not in pg.content() and "/p/" in pg.url,
+                      f"«Proyecto nuevo» desde el formulario (acabó en {pg.url})")
             nav.close()
     finally:
         servidor.terminate()

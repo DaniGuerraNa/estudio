@@ -1,5 +1,20 @@
 # Cambios del kit estudio
 
+## 0.3 — 2026-11-27
+
+### Qué tienes que hacer
+
+- Reiniciar el estudio para que cargue la versión nueva. Si lo instaló el
+  hub, lo hace «Preparar con Claude».
+
+### Qué cambia
+
+- **«Proyecto nuevo» ya funciona desde el navegador.** Daba «Origen no
+  admitido»: el estudio mandaba `Referrer-Policy: no-referrer`, y con eso
+  Chrome envía `Origin: null` en los formularios, también en los del propio
+  estudio. Ahora es `same-origin`: dentro del estudio va el origen real, y
+  fuera de él sigue sin salir nada.
+
 ## 0.2 — 2026-11-27
 
 ### Qué tienes que hacer
