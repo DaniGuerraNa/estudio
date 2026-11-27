@@ -162,6 +162,7 @@ body.te-toca .estado-claude { color: var(--toca); }
 .revisa.vista .que { color: var(--ok); }
 .revisa .fila .boton { font-size: 13px; padding: 6px 11px; }
 .aviso-chat { border: 1px solid var(--ambar); background: var(--ambar-suave); border-radius: 12px; padding: 10px 13px; font-size: 13.5px; display: grid; gap: 8px; }
+.aviso-chat .orden-permiso { font-family: ui-monospace, monospace; font-size: 12.5px; background: var(--superficie); color: var(--texto); border-radius: 6px; padding: 4px 8px; overflow-wrap: anywhere; }
 .aviso-chat .ir-a { justify-self: start; border: 0; background: var(--ambar); color: var(--blanco); font-weight: 650; font-size: 13px; padding: 6px 12px; border-radius: 8px; }
 .trabajando { border: 1px dashed var(--borde); border-radius: 12px; padding: 10px 13px; font-size: 13px; color: var(--texto-2); display: grid; gap: 7px; }
 /* Trabajando: no se sabe cuánto falta, así que la barra no finge un avance:

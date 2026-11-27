@@ -134,6 +134,17 @@ def main():
                 respuestas = [json.loads(x) for x in (ruta / "estudio/respuestas.jsonl").read_text().splitlines()]
                 comprobar(fallos, ancho, {"elige", "aprueba"} <= {r["accion"] for r in respuestas if r.get("pagina") == "maqueta"}, "las respuestas de la página quedan en el archivo")
                 time.sleep(0.5); pg.screenshot(path=str(capturas / f"{ancho}-5-vuelta.png"))
+                # Una orden sin permiso: se enseña con «Permitir», que la concede
+                # y hace que Claude lo intente otra vez (27-nov).
+                pg.fill("#caja", "haz PIDE")
+                pg.click("#mandar")
+                boton = pg.locator(".aviso-chat:has(.orden-permiso:has-text('make build')) button.ir-a")
+                boton.wait_for(timeout=10000)
+                desborde(fallos, ancho, pg, "el aviso de permiso")
+                time.sleep(0.3); pg.screenshot(path=str(capturas / f"{ancho}-6-permiso.png"))
+                boton.click()
+                pg.wait_for_selector(".msg .burbuja:has-text('Te di permiso')", timeout=10000)
+                pg.wait_for_function("!document.querySelector(\".aviso-chat:has(.orden-permiso) button.ir-a\") || document.querySelector(\".aviso-chat:has(.orden-permiso) button.ir-a\").hidden", timeout=10000)
                 ctx.close()
             # «Proyecto nuevo» por el formulario de verdad: con `Referrer-Policy:
             # no-referrer` Chrome mandaba `Origin: null` y salía «Origen no
