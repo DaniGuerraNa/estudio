@@ -230,6 +230,14 @@
     }
     const c = document.createElement('div'); c.className = 'aviso-chat';
     const t = document.createElement('span'); t.textContent = ev.texto; c.appendChild(t);
+    if (ev.permiso) {
+      // La orden exacta, y un botón que la concede sólo en este proyecto.
+      const o = document.createElement('code'); o.className = 'orden-permiso'; o.textContent = ev.permiso; c.appendChild(o);
+      const b = document.createElement('button'); b.className = 'ir-a'; b.textContent = 'Permitir';
+      b.onclick = () => { b.disabled = true; api('/api/permitir', { orden: ev.permiso }).then(() => { fugaz('Permitido: Claude lo intenta otra vez'); sondear(); }).catch((e) => { b.disabled = false; fugaz(e.message); }); };
+      c.appendChild(b);
+      avisos.push({ ev, fila: b, activo: () => estado && !(estado.permitidos || []).includes(ev.permiso) });
+    }
     if (ev.retomar) {
       const b = document.createElement('button'); b.className = 'ir-a'; b.textContent = '↻ Retomar';
       b.onclick = () => { b.disabled = true; api('/api/retomar', {}).then(sondear).catch((e) => { b.disabled = false; fugaz(e.message); }); };

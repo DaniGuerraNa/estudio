@@ -44,7 +44,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-VERSION = "0.3"
+VERSION = "0.4"
 ESTE = Path(__file__).resolve()
 KIT = ESTE.parent.parent
 ESTATICOS = ESTE.parent / "estudio"
@@ -104,7 +104,20 @@ PERMITIDOS = [
     "Bash(docker compose up:*)", "Bash(docker compose build:*)", "Bash(docker compose logs:*)", "Bash(docker compose ps:*)",
     # Las capturas a 390 y 1200 px de cada iteración: sólo la orden que fotografía.
     "Bash(npx playwright screenshot:*)",
+    # Un proyecto Python con su entorno y uno de Node: lo normal de empezar.
+    # Sin ellas Claude se frenaba al preparar el proyecto y pedía editar
+    # .claude/settings.json, que quien construye no sabe tocar (27-nov).
+    "Bash(python3 -m venv:*)", "Bash(.venv/bin/pip install:*)", "Bash(.venv/bin/python manage.py:*)",
+    "Bash(.venv/bin/python -m pytest:*)", "Bash(.venv/bin/pytest:*)",
+    "Bash(npm install:*)", "Bash(npm ci:*)", "Bash(npm run:*)", "Bash(npm test:*)",
 ]
+#: Lo que se puede conceder con «Permitir» va en una sola orden: con un
+#: encadenado o una redirección, la orden peligrosa iría escondida dentro.
+_NO_CONCEDIBLE = re.compile(r"[;&|`<>\n]|\$\(")
+#: Ni con su sí desde un botón: borrar, cambiar dueños o permisos, parar
+#: procesos. Quien construye no tiene por qué saber qué hacen.
+_NUNCA_CON_BOTON = {"rm", "rmdir", "sudo", "su", "chmod", "chown", "dd", "mkfs", "kill", "pkill", "killall",
+                    "shutdown", "reboot", "git", "curl", "wget", "ssh", "scp"}
 PROHIBIDOS = [
     "Bash(rm -rf:*)", "Bash(sudo:*)", "Bash(git push:*)", "Bash(git reset --hard:*)",
     "Bash(docker compose down -v:*)", "Bash(docker compose down --volumes:*)",
@@ -541,6 +554,7 @@ def vista_estado(p: Proyecto) -> dict:
                         "pagina": por_n[n].get("pagina"), "foco": por_n[n].get("foco")} for n in pendientes],
         "respondidas": respondidas,
         "decidido": [{"que": k, "valor": v} for k, v in decidido.items() if k][-8:],
+        "permitidos": list(e.get("permitidos") or []),
         "n_respuestas": len(respuestas), "ultimo_n": eventos[-1]["n"] if eventos else 0,
     }
 
@@ -685,7 +699,9 @@ Las páginas visuales las escribes en estudio/paginas/<id>.html con los componen
 La etapa de la iteración en curso: {cli} iteracion --titulo "1 · …" --etapa definir|maqueta|construir|cierre
 Sus respuestas te llegan como mensajes y quedan en estudio/respuestas.jsonl.
 
-Sigue la skill `estudio` (si no está en el proyecto, léela en {KIT}/skills/estudio/SKILL.md) y las reglas de {KIT}/metodo/. Publicar y borrar los decide ella: no lo hagas sin su sí."""
+Sigue la skill `estudio` (si no está en el proyecto, léela en {KIT}/skills/estudio/SKILL.md) y las reglas de {KIT}/metodo/. Publicar y borrar los decide ella: no lo hagas sin su sí.
+
+Si una orden te sale sin permiso, no le pidas que edite .claude/settings.json ni nada de la computadora: el estudio le enseña la orden con un botón «Permitir», y si lo pulsa te llega un mensaje para que lo intentes otra vez. Dile en una línea qué orden es y para qué sirve, y espera."""
 
 
 def rotulo(nombre: str, entrada: dict, raiz: Path) -> str:
@@ -730,6 +746,9 @@ def aviso_de_permiso(d: dict) -> str:
         que = f"cambiar {Path(str(entrada['file_path'])).name}"
     else:
         que = f"usar {herramienta}"
+    if herramienta == "Bash" and concedible(str(entrada.get("command", ""))):
+        return (f"Claude quería {que} y no tiene permiso. Si te parece bien, pulsa «Permitir»: "
+                "vale sólo para esa orden y en este proyecto, y Claude sigue.")
     return (f"Claude quería {que} y no tiene permiso; publicar y borrar los decides tú. "
             "Si hace falta, te lo pedirá aquí con una tarjeta.")
 
@@ -858,7 +877,7 @@ class Atendedor:
             args += ["--resume", e["session_id"]]
         args += ["--permission-mode", "acceptEdits",
                  "--append-system-prompt", reglas_del_estudio(p),
-                 "--settings", json.dumps(ajustes_turno())]
+                 "--settings", json.dumps(ajustes_turno(p))]
         entorno = dict(os.environ)
         entorno["PATH"] = os.pathsep.join([str(Path.home() / ".local/bin"), entorno.get("PATH", "/usr/bin:/bin")])
         entorno["ESTUDIO_CLI"] = " ".join(shlex.quote(x) for x in cli)
@@ -1007,7 +1026,10 @@ class Atendedor:
             if d.get("session_id"):
                 p.cambiar(lambda e: e.update(session_id=d["session_id"]))
             for negado in d.get("permission_denials") or []:
-                p.evento("sistema", "aviso", texto=aviso_de_permiso(negado))
+                orden = str((negado.get("tool_input") or {}).get("command") or "").strip() \
+                    if negado.get("tool_name") == "Bash" else ""
+                p.evento("sistema", "aviso", texto=aviso_de_permiso(negado),
+                         permiso=orden if concedible(orden) else None)
             if d.get("is_error"):
                 p.evento("sistema", "aviso", texto=f"Claude no pudo terminar: {str(d.get('result') or d.get('subtype') or '')[:600]}")
 
@@ -1149,16 +1171,51 @@ node_modules/
 
 
 def ajustes_claude() -> dict:
-    """Los permisos del proyecto: los mismos en su settings.json y en cada turno."""
+    """Los permisos de base del proyecto: los de su settings.json."""
     cli = " ".join(orden_estudio())
     propios = [f"Bash(python3 {ESTE}:*)"] + ([f"Bash({cli}:*)"] if cli != f"python3 {ESTE}" else [])
     return {"permissions": {"allow": PERMITIDOS + propios, "deny": list(PROHIBIDOS)}}
 
 
-def ajustes_turno() -> dict:
+def ajustes_turno(p: "Proyecto | None" = None) -> dict:
     # Un proyecto añadido (no creado aquí) no tiene settings.json: los
-    # permisos viajan también en cada turno con --settings.
-    return ajustes_claude()
+    # permisos viajan también en cada turno con --settings. Y con ellos las
+    # órdenes que quien construye concedió con «Permitir», exactas.
+    a = ajustes_claude()
+    if p is not None:
+        a["permissions"]["allow"] += [f"Bash({o})" for o in p.leer_estado().get("permitidos") or []]
+    return a
+
+
+def concedible(orden: str) -> bool:
+    """Si una orden negada se puede conceder con un botón: una sola orden,
+    sin nada de lo prohibido dentro y sin tocar sus permisos ni git."""
+    orden = (orden or "").strip()
+    if not orden or len(orden) > 300 or _NO_CONCEDIBLE.search(orden):
+        return False
+    if ".claude" in orden or ".git/" in orden or orden.split()[0] in _NUNCA_CON_BOTON:
+        return False
+    for regla in PROHIBIDOS:
+        if regla.startswith("Bash(") and regla[5:].removesuffix(":*)").removesuffix(")") in orden:
+            return False
+    return True
+
+
+def permitir(p: "Proyecto", orden: str) -> dict:
+    """Concede en este proyecto la orden exacta que Claude pidió y le dice que
+    siga. Sólo una que de verdad se negó aquí: el botón no abre otra puerta."""
+    orden = (orden or "").strip()
+    negadas = {ev.get("permiso") for ev in p.eventos() if ev.get("tipo") == "aviso"}
+    if orden not in negadas:
+        raise ValueError("Esa orden no la pidió Claude en este proyecto")
+    if not concedible(orden):
+        raise ValueError("Esa orden no se concede desde aquí")
+    def poner(e):
+        lista = e.setdefault("permitidos", [])
+        if orden not in lista:
+            lista.append(orden)
+    p.cambiar(poner)
+    return mandar_mensaje(p, f"Te di permiso para ejecutar «{orden}» en este proyecto. Inténtalo otra vez y sigue.")
 
 
 def crear_proyecto(carpeta: str | Path, nombre: str) -> str:
@@ -1390,6 +1447,9 @@ class Manejador(BaseHTTPRequestHandler):
         if accion == "respuesta":
             responder(p, datos)
             return self._json({"ok": True})
+        if accion == "permitir":
+            ev = permitir(p, str(datos.get("orden", "")))
+            return self._json({"ok": True, "n": ev["n"]})
         if accion == "retomar":
             retomar(p)
             return self._json({"ok": True})

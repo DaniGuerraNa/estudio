@@ -221,6 +221,31 @@ class TestTurnos(ConServidor):
         avisos = [e["texto"] for e in self.eventos() if e["tipo"] == "aviso"]
         self.assertTrue(any("git push origin main" in a and "no tiene permiso" in a for a in avisos), avisos)
 
+    def test_una_orden_negada_se_concede_con_permitir_y_viaja_en_el_turno_siguiente(self):
+        # 27-nov: Claude se frenaba y pedía editar .claude/settings.json.
+        self.mandar("haz PIDE")
+        self.esperar_fin_de_turno()
+        avisos = [e for e in self.eventos() if e["tipo"] == "aviso"]
+        self.assertTrue(any(a.get("permiso") == "make build" and "Permitir" in a["texto"] for a in avisos), avisos)
+        codigo, _ = self.srv.post(self.api("permitir"), {"orden": "make build"})
+        self.assertEqual(codigo, 200)
+        self.assertEqual(self.estado()["permitidos"], ["make build"])
+        self.esperar_fin_de_turno(llamadas=2)
+        ultima = self.srv.llamadas()[-1]
+        self.assertIn("Te di permiso", ultima["stdin"])
+        ajustes = json.loads(ultima["args"][ultima["args"].index("--settings") + 1])
+        self.assertIn("Bash(make build)", ajustes["permissions"]["allow"])
+
+    def test_permitir_solo_concede_lo_que_se_nego_aqui_y_nunca_lo_peligroso(self):
+        self.mandar("haz PERMISO")
+        self.esperar_fin_de_turno()
+        avisos = [e for e in self.eventos() if e["tipo"] == "aviso"]
+        self.assertFalse(any(a.get("permiso") for a in avisos), avisos)
+        for orden in ("git push origin main", "ls", "make build"):
+            codigo, _ = self.srv.post(self.api("permitir"), {"orden": orden})
+            self.assertEqual(codigo, 400, orden)
+        self.assertEqual(self.estado()["permitidos"], [])
+
     def test_is_error_da_un_aviso(self):
         self.mandar("haz ERROR")
         self.esperar_fin_de_turno()
@@ -480,6 +505,19 @@ class TestPermisos(unittest.TestCase):
 
     def test_cada_turno_lleva_los_mismos_permisos(self):
         self.assertEqual(estudio.ajustes_claude(), estudio.ajustes_turno())
+
+    def test_un_proyecto_python_con_venv_y_uno_de_node_no_se_frenan(self):
+        permitidos = estudio.ajustes_claude()["permissions"]["allow"]
+        for regla in ("Bash(python3 -m venv:*)", "Bash(.venv/bin/pip install:*)", "Bash(.venv/bin/python manage.py:*)",
+                      "Bash(npm install:*)", "Bash(npm run:*)"):
+            self.assertIn(regla, permitidos)
+
+    def test_con_un_boton_no_se_concede_nada_encadenado_ni_peligroso(self):
+        for orden in ("make build", "python3 -m venv env", ".venv/bin/pip install django"):
+            self.assertTrue(estudio.concedible(orden), orden)
+        for orden in ("rm -rf x", "rm x", "sudo make", "git push", "ls; rm x", "make && rm -rf /", "echo $(id)",
+                      "cat a > b", "curl x", "cat .claude/settings.json", "", "x" * 400):
+            self.assertFalse(estudio.concedible(orden), orden)
 
 
 class TestDisco(unittest.TestCase):

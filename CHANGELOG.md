@@ -1,5 +1,24 @@
 # Cambios del kit estudio
 
+## 0.4 — 2026-11-27
+
+### Qué tienes que hacer
+
+- Reiniciar el estudio para que cargue la versión nueva. Si lo instaló el
+  hub, lo hace «Preparar con Claude» en su pantalla Estudio.
+
+### Qué cambia
+
+- **Claude ya no se frena al preparar un proyecto Python o Node.** Puede
+  crear el entorno (`python3 -m venv`), instalar con `.venv/bin/pip
+  install`, correr `.venv/bin/python manage.py` y sus pruebas, y `npm
+  install`, `npm ci`, `npm run` y `npm test`.
+- **«Permitir».** Si Claude pide una orden que no tiene permitida, el chat
+  la enseña con un botón. Pulsarlo la concede, exacta y sólo en ese
+  proyecto, y Claude lo intenta otra vez. Ya no pide editar
+  `.claude/settings.json`. Lo peligroso no se ofrece nunca: borrar,
+  `sudo`, `git`, descargar, ni órdenes encadenadas.
+
 ## 0.3 — 2026-11-27
 
 ### Qué tienes que hacer
