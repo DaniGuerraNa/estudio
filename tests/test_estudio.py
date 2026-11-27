@@ -572,3 +572,24 @@ class TestNuevo(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class InstaladorEncuentraClaudeEnElPath(unittest.TestCase):
+    """`command -v -a` no existe en bash (sólo en zsh): el instalador no veía un
+    `claude` que sólo estaba en el PATH, fuera de las tres rutas que conoce. Lo
+    encontró Claude instalando el estudio en una máquina limpia (27-nov)."""
+
+    def test_un_claude_solo_en_el_path_se_encuentra_y_gana_el_mas_nuevo(self):
+        with tempfile.TemporaryDirectory() as d:
+            casa, binv, binn = Path(d, "casa"), Path(d, "viejo"), Path(d, "nuevo")
+            for b, v in ((binv, "1.0.0"), (binn, "9.9.9")):
+                b.mkdir(parents=True)
+                c = b / "claude"
+                c.write_text(f"#!/bin/sh\necho '{v} (Claude Code)'\n")
+                c.chmod(0o755)
+            casa.mkdir()
+            env = {"HOME": str(casa), "PATH": f"{binv}:{binn}:/usr/bin:/bin"}
+            r = subprocess.run(["bash", str(RAIZ / "install.sh"), "--sin-servicio"],
+                               capture_output=True, text=True, env=env, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn(f"Claude Code 9.9.9 en {binn}/claude", r.stdout)

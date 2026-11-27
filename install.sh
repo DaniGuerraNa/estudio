@@ -34,9 +34,10 @@ else
 fi
 command -v git >/dev/null && echo "✓ git" || { echo "✗ Falta git."; falta=1; }
 
-# El claude más reciente de los que haya.
+# El claude más reciente de los que haya. `type -ap` y no `command -v -a`, que
+# sólo existe en zsh: en bash fallaba en silencio y no se miraba el PATH.
 mejor=""; mejor_v=""
-for c in "$HOME/.npm-global/bin/claude" "$HOME/.local/bin/claude" "$HOME/.claude/local/claude" $(command -v -a claude 2>/dev/null || true); do
+for c in "$HOME/.npm-global/bin/claude" "$HOME/.local/bin/claude" "$HOME/.claude/local/claude" $(type -ap claude 2>/dev/null || true); do
   [ -x "$c" ] || continue
   v=$("$c" --version 2>/dev/null | awk '{print $1}') || continue
   [ -n "$v" ] || continue
