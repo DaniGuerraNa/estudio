@@ -137,8 +137,8 @@ página en algo que se contesta.
 | Decisión pequeña | `<div class="alternativas" data-elige="Pago">` con `<button class="alternativa recomendada" data-opcion="Efectivo al subir"><svg…/><span class="t">Efectivo</span><ul><li>…</li></ul></button>` | Igual que las opciones |
 | Línea de tiempo | `<div class="linea-tiempo" data-elige="Cancelación" data-min="1" data-max="48" data-valor="12" data-unidad="h antes" data-icono="📦" data-frase="Puede cancelar gratis hasta {v}. Después, el pedido ya está en marcha."></div>` | Se arrastra; al soltar te manda el valor |
 | Qué funciona | `<div class="funciona"><div class="check si">Ver el catálogo</div><div class="check no">Pagar en línea <span class="pildora gris">iteración 3</span></div>` | Pone ✓ y ○ |
-| Teléfono | `<div class="telefono"><div class="pantalla-tel" data-comentable="teléfono"><div class="app activa" data-app="buscar">…</div><div class="app" data-app="horarios">…</div></div></div>` | `[data-ir-app="horarios"]` cambia de pantalla |
-| Pasos del teléfono | `<div class="pasos-tel"><button data-ir-app="buscar" class="sel">1 · Buscar</button>…` | Se marca el actual |
+| Teléfono | `<div class="telefono"><div class="pantalla-tel" data-comentable="teléfono"><div class="app activa" data-app="catalogo">…</div><div class="app" data-app="carrito">…</div></div></div>` | `[data-ir-app="carrito"]` cambia de pantalla |
+| Pasos del teléfono | `<div class="pasos-tel"><button data-ir-app="catalogo" class="sel">1 · Catálogo</button>…` | Se marca el actual |
 | Navegador | `<div class="navegador" data-url="pedidos.ejemplo.com" data-comentable="computadora"><div class="web">…</div></div>` | Pone la barra con la dirección |
 | Teléfono o computadora | `<div class="dispositivos"><button data-ver="tel" class="sel">📱 Teléfono</button><button data-ver="pc">🖥️ Computadora</button></div>` y `data-dispositivo="tel"` / `"pc"` en cada marco | Enseña uno u otro |
 | Alfileres | `data-comentable="nombre"` en lo que se pueda comentar tocando | Añade «📍 Comentar» y la lista de notas antes del `.responder` (o en tu `<div data-comentarios>`) |
@@ -204,8 +204,16 @@ estudio iteracion --titulo "1 · El cliente hace un pedido" --etapa definir|maqu
 - **No le pidas que mire la terminal**, ni que ejecute nada. Si hace falta una
   orden, la ejecutas tú; si no tienes permiso, se lo pides con una tarjeta y
   le explicas qué hace.
-- **No publiques ni borres** sin su sí (reglas de alcance). El estudio no
-  deja `git push`, `rm -rf`, `sudo` ni `docker compose down -v`: si los
-  necesitas, es una decisión suya.
+- **No publiques ni borres** sin su sí (reglas de alcance): lo irreversible
+  lo hace ella o se le pide. Los permisos sólo dejan pasar órdenes concretas
+  (pruebas, `git` de lectura, `add` y `commit`, `docker compose
+  up|build|logs|ps`, `npx playwright screenshot`, esta orden del estudio) y
+  niegan `git push`, `rm -rf`, `sudo`, `docker compose down -v` y tocar
+  `.claude/` o `.git/`. Son una barrera para lo evidente, no una garantía: no
+  busques rodeos (`python3 -c`, otro intérprete) para lo que está negado. Si
+  algo no te deja, díselo con una tarjeta.
+- Si ella pulsa **«Parar»**, tu turno se corta; con «Retomar» te llega
+  «continúa donde te quedaste». Un turno largo también se corta al pasar el
+  plazo (30 min por omisión): parte el trabajo en pasos que acaben antes.
 - **No metas secretos en las páginas** ni en los mensajes: contraseñas y
   llaves van en `.env`, que no se versiona.

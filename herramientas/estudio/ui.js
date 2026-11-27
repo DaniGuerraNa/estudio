@@ -508,6 +508,7 @@
     else if (e.interrumpido) { tipo = 'libre'; texto = 'se interrumpió'; cerrarEstados(); }
     else { tipo = 'esperando'; texto = 'esperando tu respuesta'; }
     if (!e.trabajando) $$('.trabajando:not(.acabado)', mensajes).forEach((x) => { x.classList.add('acabado'); x.firstChild.textContent = x.firstChild.textContent.replace(/^⚙️ /, '✓ '); });
+    $('#parar').hidden = !e.trabajando;
     $('#latido').className = 'latido' + (tipo ? ' ' + tipo : '');
     $('#estado-texto').textContent = texto;
     document.body.classList.toggle('te-toca', tipo === 'esperando');
@@ -558,6 +559,8 @@
   // ── el resto de controles ──
   $('#abrir-charla').onclick = () => { $('#charla').classList.add('abierta'); sinLeer = 0; $('#sin-leer').hidden = true; requestAnimationFrame(alFinal); };
   $('#cerrar-charla').onclick = () => $('#charla').classList.remove('abierta');
+  // Sin diálogo de «¿seguro?»: parar no pierde nada, el turno queda para «Retomar».
+  $('#parar').onclick = () => api('/api/parar', {}).then(() => { fugaz('Parado: puedes retomarlo cuando quieras'); sondear(); }).catch((e) => fugaz(e.message));
   $('#compactar').onclick = () => api('/api/compactar', {}).then(() => { fugaz('Compactando la conversación'); sondear(); }).catch((e) => fugaz(e.message));
   $('#auto-compactar').onchange = (ev) => api('/api/ajustes', { autocompactar: ev.target.checked }).then(sondear).catch((e) => fugaz(e.message));
   $('#anillo-ctx').onclick = () => {

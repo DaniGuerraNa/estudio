@@ -51,7 +51,11 @@ estudio funciona sin el hub.**
 Variables: `ESTUDIO_PUERTO` (8795), `ESTUDIO_HOME` (registro de proyectos,
 `~/.local/share/estudio/`), `ESTUDIO_CLAUDE` (qué `claude` lanzar; si no, el
 del `PATH`), `ESTUDIO_USO` (dónde leer el uso semanal; por omisión
-`~/.claude/ultimo-uso.json`).
+`~/.claude/ultimo-uso.json`), `ESTUDIO_PLAZO_MIN` (plazo de un turno antes de
+cortarlo; 30).
+
+🔴 **Si lo arrancas en otro puerto** (`--puerto`), el hub no lo encuentra
+solo: necesita `ESTUDIO_PUERTO=<ese puerto>` en su entorno (en su servicio).
 
 ## Cómo funciona por dentro
 
@@ -67,8 +71,16 @@ del `PATH`), `ESTUDIO_USO` (dónde leer el uso semanal; por omisión
   `indice.json` para el menú) y `capturas/`. Un `flock` por proyecto para que
   el servicio y la orden `tarjeta` no se pisen.
 - **Si se va la luz** a mitad de turno: al volver, el estudio dice «Se
-  interrumpió: la PC se apagó o el estudio se reinició», ofrece «Retomar»
-  (`--resume` con «continúa donde te quedaste») y atiende la cola. Un turno
+  interrumpió: la PC se apagó o el estudio se reinició», ofrece «Retomar» y
+  atiende la cola. **En un apagado ordenado** (SIGTERM de systemd; el claude
+  real sale con 143) no se toma nada más de la cola y el turno queda
+  apuntado igual. «Retomar» manda «continúa donde te quedaste» con
+  `--resume` si el turno llegó a su `init`; si no, reenvía el mensaje
+  cortado.
+- **«Parar»** en la cabecera del chat corta el turno, y un plazo (30 min)
+  corta los que se alargan: los dos lo dejan interrumpido, con su mensaje,
+  para «Retomar». Si `claude` no arranca, el mensaje queda igual para
+  «Retomar» y el aviso dice por qué. Un turno
   huérfano se reconoce por una marca en su entorno (`/proc/<pid>/environ`) y
   se para; un pid reutilizado por otro programa no se toca.
 - **Las páginas** se sirven encerradas (`sandbox="allow-scripts"` sin
@@ -108,7 +120,7 @@ del `PATH`), `ESTUDIO_USO` (dónde leer el uso semanal; por omisión
 ## Pruebas
 
 ```bash
-python3 -m unittest discover -s tests     # 25 pruebas, ~8 s, con un claude falso
+python3 -m unittest discover -s tests     # 36 pruebas, ~12 s, con un claude falso
 python tests/navegador.py [carpeta]       # con Playwright: 1440, 1280 y 390 px
 ```
 
@@ -134,10 +146,15 @@ verde y en rojo, la sala limpia, y `publicacion.revisar` sobre el kit.
 Dentro del diseño aprobado; cada una se puede deshacer.
 
 1. **La orden del estudio va con su ruta absoluta** en las instrucciones de
-   Claude, y los permisos (`allow` de esa orden, `deny` de lo prohibido) van
-   también en cada turno con `--settings`, no sólo en el `settings.json` del
-   proyecto: un proyecto añadido (no creado por el estudio) no lo tiene, y el
-   permiso se concede por el texto literal de la orden.
+   Claude, y los permisos van también en cada turno con `--settings`, iguales
+   a los del `settings.json` del proyecto: un proyecto añadido (no creado por
+   el estudio) no lo tiene, y el permiso se concede por el texto literal de la
+   orden. **Permisos estrechos** (decisión de la revisión): nada que ejecute
+   lo que le den (`python3`, `uv run`, `docker compose run`), sólo órdenes
+   concretas, más `npx playwright screenshot` para las capturas; `deny` de
+   editar `.claude/` y `.git/`. No se ha medido con el `claude` de verdad que
+   `Edit(./.claude/**)` frene una edición: el uso semanal no daba para un
+   encargo con herramientas.
 2. **La orden encuentra su proyecto sola** (`--proyecto`, o
    `$ESTUDIO_PROYECTO`, o subiendo desde la carpeta actual hasta
    `estudio/estado.json`).
@@ -150,8 +167,9 @@ Dentro del diseño aprobado; cada una se puede deshacer.
    después?», «Explícamelo más simple») las contesta el estudio sin modelo,
    como las dos preguntas del inicio.
 6. **«Retomar» se ofrece hasta que ella hace algo**: pulsarlo o mandar un
-   mensaje nuevo. La cola que quedó de antes del corte se atiende igual, pero
-   no lo quita.
+   mensaje nuevo. La cola que quedó de antes del corte se atiende igual al
+   arrancar, pero no lo quita. Tras «Parar» o el plazo, la cola **no** se
+   atiende sola: espera a lo próximo que mande.
 7. **Una tarjeta se da por contestada** si ella contesta en el chat o, si
    llevaba a una página, si después aprueba, elige o escribe en el «¿Así es?»
    de esa página.
@@ -170,6 +188,10 @@ Dentro del diseño aprobado; cada una se puede deshacer.
     usuario configurado.
 12. **Textos neutros**: la bienvenida del prototipo decía «juntas»; el kit no
     sabe quién lo usará, así que dice «paso a paso».
+13. **`momento` en `/api/proyectos` es un rótulo** para personas («Al
+    empezar», «Definiendo la idea», «Iteración 2 · …»): el hub lo pinta tal
+    cual.
+14. **`--enlace` sólo admite** `http(s)://127.0.0.1` o `localhost`.
 
 ## Versiones
 

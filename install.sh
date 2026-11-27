@@ -66,5 +66,9 @@ systemctl --user daemon-reload
 systemctl --user enable --now estudio.service
 echo
 echo "✓ Estudio en http://127.0.0.1:$PUERTO/  (servicio: systemctl --user status estudio)"
+if [ "$PUERTO" != 8795 ]; then
+  echo "  Puerto distinto del de siempre: si usas el hub, ponle ESTUDIO_PUERTO=$PUERTO en su entorno"
+  echo "  (en su servicio), o no encontrará el estudio."
+fi
 echo "  Sólo escucha en esta máquina. Para verlo desde otra, no abras el puerto:"
 echo "  usa una red privada (por ejemplo, Tailscale) o un túnel SSH."

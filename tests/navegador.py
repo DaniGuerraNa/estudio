@@ -30,10 +30,10 @@ PUERTO = 8896  # el de pruebas: nunca el del servicio de verdad
 MAQUETA = """<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Maqueta</title></head><body>
 <div class="titular"><div class="icono-grande">📱</div><div><h2>Maqueta para probar</h2><p class="sub">Tócala como si fuera la app.</p></div></div>
 <div class="maqueta"><div>
-  <div class="pasos-tel"><button data-ir-app="buscar" class="sel">1 · Buscar</button><button data-ir-app="horarios">2 · Horarios</button></div>
+  <div class="pasos-tel"><button data-ir-app="catalogo" class="sel">1 · Catálogo</button><button data-ir-app="carrito">2 · Carrito</button></div>
   <div class="telefono"><div class="pantalla-tel" data-comentable="teléfono">
-    <div class="app activa" data-app="buscar"><h4>¿A dónde vas?</h4><div class="campo"><small>Sales de</small><b>Centro</b></div><button class="tap" data-ir-app="horarios">Ver horarios</button></div>
-    <div class="app" data-app="horarios"><button class="atras" data-ir-app="buscar">← Cambiar</button><h4>Horarios</h4><div class="fila-app"><b>06:30</b><span class="nuevo">🧑‍✈️ quien maneja</span></div></div>
+    <div class="app activa" data-app="catalogo"><h4>¿Qué te llevas?</h4><div class="campo"><small>Producto</small><b>Pan de masa madre</b></div><button class="tap" data-ir-app="carrito">Ver carrito</button></div>
+    <div class="app" data-app="carrito"><button class="atras" data-ir-app="catalogo">← Seguir comprando</button><h4>Tu carrito</h4><div class="fila-app"><b>2 ×</b><span class="nuevo">📦 entrega mañana</span></div></div>
   </div></div>
 </div><div>
   <div class="tarjeta"><h3>Con qué se construye</h3>
@@ -41,7 +41,7 @@ MAQUETA = """<!doctype html><html lang="es"><head><meta charset="utf-8"><title>M
       <div class="opcion recomendada" data-opcion="Opción A"><h3>A</h3><div class="medidor"><span>Fácil de cuidar</span><span class="barra bien" data-valor="5"></span></div><button class="cta elegir">Elegir A</button></div>
       <div class="opcion" data-opcion="Opción B"><h3>B</h3><div class="medidor"><span>Fácil de cuidar</span><span class="barra medio" data-valor="3"></span></div><button class="boton elegir">Elegir B</button></div>
     </div></div>
-  <div class="tarjeta"><div class="linea-tiempo" data-elige="Cancelación" data-max="48" data-valor="12" data-unidad="h antes" data-frase="Puede cancelar gratis hasta {v}."></div></div>
+  <div class="tarjeta"><div class="linea-tiempo" data-elige="Cancelación" data-max="48" data-valor="12" data-unidad="h antes" data-icono="📦" data-frase="Puede cancelar gratis hasta {v} de la entrega."></div></div>
   <div class="responder"><h3>✋ ¿Construyo esto?</h3><div class="fila">
     <button class="cta" data-accion="aprueba" data-texto="La maqueta está bien, constrúyela">✓ Sí, constrúyelo</button>
     <button class="boton" data-falta>✎ Falta algo</button></div></div>
@@ -99,8 +99,8 @@ def main():
                 (ruta / "estudio/paginas/maqueta.html").write_text(MAQUETA, encoding="utf-8")
                 orden("pagina", "--proyecto", str(ruta), "--id", "maqueta", "--titulo", "Maqueta para probar", "--icono", "📱", "--grupo", "Iteración 1")
                 orden("iteracion", "--proyecto", str(ruta), "--titulo", "1 · Hacer un pedido", "--etapa", "maqueta")
-                orden("tarjeta", "--proyecto", str(ruta), "--tipo", "revisa", "--titulo", "Pantalla de horarios cambiada",
-                      "--texto", "Ahora dice quién maneja.", "--pagina", "maqueta", "--foco", ".app.activa .nuevo, .nuevo")
+                orden("tarjeta", "--proyecto", str(ruta), "--tipo", "revisa", "--titulo", "Carrito cambiado",
+                      "--texto", "Ahora dice cuándo llega.", "--pagina", "maqueta", "--foco", ".app.activa .nuevo, .nuevo")
                 pg.wait_for_selector(".revisa .ir-a")
                 pg.wait_for_function("!document.body.classList.contains('inicio')")
                 comprobar(fallos, ancho, "1 cosa te espera" in pg.inner_text("#cuenta-toca"), "la pastilla cuenta lo que espera")

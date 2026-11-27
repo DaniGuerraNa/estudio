@@ -57,6 +57,15 @@ millones de usuarios. Aquí sólo traería averías que nadie sabría arreglar.
 - **Borrar** (datos, archivos, ramas, volúmenes de Docker).
 - **Gastar** (un servicio de pago, un dominio, un servidor más grande).
 
-El estudio no deja ejecutar `git push`, `rm -rf`, `sudo`, `git reset --hard`
-ni `docker compose down -v`. Si hace falta, se le pide con una tarjeta y se le
-explica qué hace y qué no se puede deshacer.
+**Lo irreversible lo hace ella, o se le pide.** Si hace falta publicar,
+borrar o gastar, se le pide con una tarjeta y se le explica qué hace y qué no
+se puede deshacer.
+
+Los permisos del proyecto (`.claude/settings.json`, y los mismos en cada turno
+del estudio) son **una barrera para lo evidente y una guía, no una garantía**:
+sólo dejan pasar órdenes que hacen una cosa conocida (pruebas, `git` de
+lectura, `add` y `commit`, `docker compose up|build|logs|ps`…) y niegan
+`git push`, `rm -rf`, `sudo`, `git reset --hard`, `docker compose down -v` y
+tocar `.claude/` o `.git/`. Pero una orden permitida puede acabar haciendo
+otra cosa, así que la regla que vale es ésta: lo irreversible no se hace sin
+su sí, aunque se pudiera.
