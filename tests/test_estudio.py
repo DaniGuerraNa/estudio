@@ -400,7 +400,7 @@ class TestSeguridad(ConServidor):
     def test_salud_y_proyectos_no_dan_rutas_ni_conversacion(self):
         self.mandar("mi idea secreta")
         self.esperar_fin_de_turno()
-        self.assertEqual(self.srv.json("/api/salud"), {"vivo": True, "version": "0.1"})
+        self.assertEqual(self.srv.json("/api/salud"), {"vivo": True, "version": estudio.VERSION})
         lista = self.srv.json("/api/proyectos")
         # `momento` es un rótulo para personas: el hub lo pinta tal cual.
         self.assertEqual(lista, [{"id": self.pid, "nombre": "App de prueba", "momento": "Definiendo la idea", "esperando": 0, "trabajando": False}])
