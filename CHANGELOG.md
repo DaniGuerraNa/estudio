@@ -41,7 +41,7 @@
   se reinicia el servidor), volver a pulsar «Publicar» la termina: el kit
   acaba lo que quedó a medias y espera si el servidor está instalando sus
   propias actualizaciones. Un Docker que ya tenías sigue sin tocarse.
-- **Memoria de reserva (swap)** en un servidor de menos de 2 GB que no tiene,
+- **Memoria de reserva (swap)** en un servidor de 2 GB o menos que no tiene,
   para que construir la app no se quede sin memoria.
 - **Si quitas la app y rehaces el proyecto**, publicar con el mismo nombre ya
   no se atasca: si es la misma app, Claude la reemplaza, conservando su

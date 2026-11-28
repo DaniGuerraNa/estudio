@@ -236,7 +236,8 @@ def main():
                     # «Hazlo tú»: la contraseña de root del proveedor, una vez.
                     ssh_falso.apuntar(alias)
                     tarjeta.locator(".opcion-srv", has_text="Hazlo tú").click()
-                    tarjeta.locator("input[type=password][name=contrasena]").wait_for(timeout=5000)
+                    tarjeta.locator("input.secreto[name=contrasena]").wait_for(timeout=5000)
+                    comprobar(fallos, ancho, tarjeta.locator("input[type=password]").count() == 0, "la contraseña de root, en un campo que el navegador no guarda")
                     tarjeta.locator("input[name=contrasena]").fill("no-es-esta")
                     tarjeta.locator("button.cta", has_text="Entrar y dejar la llave").click()
                     tarjeta.locator(".mal").wait_for(timeout=40000)
@@ -289,7 +290,8 @@ def main():
                     orden("valor", "--proyecto", str(ruta), "--clave", "CLAVE_DE_PAGOS", "--texto", "La que te dio tu banco.")
                     valor = pg.locator(".tarjeta-valor").last
                     valor.wait_for(timeout=5000)
-                    comprobar(fallos, ancho, valor.locator("input[type=password]").count() == 1, "el dato se pega en un campo oculto")
+                    comprobar(fallos, ancho, valor.locator("input.secreto").count() == 1, "el dato se pega en un campo tapado")
+                    comprobar(fallos, ancho, valor.locator("input[type=password]").count() == 0, "y no de contraseña: el navegador no lo guarda")
                     desborde(fallos, ancho, pg, "la tarjeta del dato")
                     valor.scroll_into_view_if_needed()
                     time.sleep(0.3); pg.screenshot(path=str(capturas / f"{ancho}-7e-valor.png"))

@@ -29,7 +29,10 @@ from __future__ import annotations
 
 import contextlib
 import os
+import time
 import re
+import shlex
+import shutil
 import subprocess
 import tempfile
 import unicodedata
@@ -63,10 +66,13 @@ def _config() -> Path:
 
 
 def _ssh_base() -> list[str]:
-    """`ssh` con la config de `carpeta()` si no es la de siempre."""
+    """`ssh` con la config de `carpeta()` si no es la de siempre. Nunca una
+    conexión compartida: con un `ControlMaster auto` en su config, la sesión
+    abierta con la contraseña haría que «entra con la llave» fuera mentira."""
+    sin_compartir = ["-o", "ControlMaster=no", "-o", "ControlPath=none"]
     if os.environ.get("ESTUDIO_SSH"):
-        return ["ssh", "-F", str(_config()), "-o", f"UserKnownHostsFile={carpeta() / 'known_hosts'}"]
-    return ["ssh"]
+        return ["ssh", "-F", str(_config()), "-o", f"UserKnownHostsFile={carpeta() / 'known_hosts'}", *sin_compartir]
+    return ["ssh", *sin_compartir]
 
 
 def alias_de(nombre: str) -> str:
@@ -297,9 +303,12 @@ _CAMBIARLA = re.compile(r"change your password|password (has )?expired|must chan
                         r"current password|old password|\(current\)", re.I)
 #: Lo que se ejecuta allí, con la llave pública por la entrada: sólo añade
 #: esa línea si falta, y deja ~/.ssh y authorized_keys como los quiere sshd.
+#: Como `ssh-copy-id`, si el archivo no acaba en salto de línea se le pone
+#: uno antes: si no, su última llave y la nueva quedarían pegadas y rotas.
 _DEJAR_LLAVE = ("umask 077; mkdir -p ~/.ssh && touch ~/.ssh/authorized_keys && chmod 700 ~/.ssh && "
                 "chmod 600 ~/.ssh/authorized_keys && { IFS= read -r k; grep -qxF \"$k\" ~/.ssh/authorized_keys || "
-                "printf '%s\\n' \"$k\" >> ~/.ssh/authorized_keys; }")
+                "{ [ -s ~/.ssh/authorized_keys ] && [ -n \"$(tail -c 1 ~/.ssh/authorized_keys)\" ] && "
+                "echo >> ~/.ssh/authorized_keys; printf '%s\\n' \"$k\" >> ~/.ssh/authorized_keys; }; }")
 
 
 def poner_con_contrasena(alias: str, contrasena: str, espera: float = 40) -> tuple[bool, str]:
@@ -314,6 +323,12 @@ def poner_con_contrasena(alias: str, contrasena: str, espera: float = 40) -> tup
         return False, "este servidor no tiene llave en esta computadora: agrégalo otra vez"
     # En ~/.ssh (700): un /tmp montado `noexec` no dejaría ejecutar el programa.
     carpeta().mkdir(mode=0o700, parents=True, exist_ok=True)
+    # La de una vez anterior, si el estudio murió a mitad (sin dato: la tubería
+    # se vació al morir el proceso).
+    for vieja in carpeta().glob(".estudio-una-vez-*"):
+        with contextlib.suppress(OSError):
+            if time.time() - vieja.stat().st_mtime > 600:
+                shutil.rmtree(vieja, ignore_errors=True)
     d = Path(tempfile.mkdtemp(prefix=".estudio-una-vez-", dir=carpeta()))
     escritor = None
     try:
@@ -347,10 +362,13 @@ def poner_con_contrasena(alias: str, contrasena: str, espera: float = 40) -> tup
                 return False, ("tu proveedor pide cambiar la contraseña de root la primera vez que se entra. "
                                "Entra una vez en la consola de su panel, cámbiala, y vuelve aquí con la nueva; "
                                "o usa «Lo hago yo» y pega la llave")
+            if r.returncode != 255 and (d / "usada").exists():
+                # Entró: lo que falló fue dejar la llave allí.
+                return False, "entré con la contraseña, pero no pude dejar la llave en el servidor: prueba «Lo hago yo»"
             if "Permission denied" in salida or (d / "usada").exists():
                 return False, ("la contraseña no entró: revisa que sea la de root que te dio el proveedor, "
-                               "copiada entera. Si tu proveedor no deja entrar a root con contraseña, usa "
-                               "«Lo hago yo» y pega la llave")
+                               "copiada entera y sin espacios de más al principio o al final. Si tu proveedor "
+                               "no deja entrar a root con contraseña, usa «Lo hago yo» y pega la llave")
             for claves, texto in _TRADUCCION[2:]:
                 if any(c in salida for c in claves):
                     return False, texto
@@ -380,6 +398,8 @@ KbdInteractiveAuthentication no
 ' > "$f.nuevo"
 mv "$f.nuevo" "$f"
 if ! sshd -t >/dev/null 2>&1; then rm -f "$f"; echo "no-valida"; exit 4; fi
+# Que gane de verdad: sin el `Include` arriba, o con otra regla antes, no vale.
+if ! sshd -T 2>/dev/null | grep -qi '^passwordauthentication no'; then rm -f "$f"; echo "no-gana"; exit 5; fi
 systemctl try-reload-or-restart ssh >/dev/null 2>&1 || systemctl try-reload-or-restart sshd >/dev/null 2>&1 || true
 echo hecho
 """
@@ -394,7 +414,7 @@ def cerrar_contrasena(alias: str) -> tuple[bool, str]:
     destino = os.environ.get("ESTUDIO_SSHD_DIR") or ""   # las pruebas; en un VPS, el de siempre
     orden = _ssh_base() + ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ClearAllForwardings=yes",
                            "-o", "PermitLocalCommand=no", "-o", "ProxyCommand=none", alias,
-                           "sh -s" + (" " + _comillas(destino) if destino else "")]
+                           "sh -s" + (" " + shlex.quote(destino) if destino else "")]
     try:
         r = subprocess.run(orden, input=_CERRAR, capture_output=True, text=True, timeout=ESPERA_S)
     except (subprocess.TimeoutExpired, OSError) as exc:
@@ -404,15 +424,31 @@ def cerrar_contrasena(alias: str) -> tuple[bool, str]:
             return False, "este servidor no tiene /etc/ssh/sshd_config.d: lo dejo como estaba"
         if "no-valida" in r.stdout:
             return False, "el servidor no aceptó el cambio: lo dejo como estaba"
+        if "no-gana" in r.stdout:
+            return False, "en este servidor otra regla manda sobre la mía: lo dejo como estaba, con contraseña"
         return False, "no se pudo cambiar: lo dejo como estaba"
     entra, motivo = comprobar(alias)
     if not entra:
-        return False, "lo cambié, pero ahora no entro con la llave: " + motivo
+        return False, ("lo cambié, pero ahora no entro con la llave: " + motivo + ". Para deshacerlo, entra en la "
+                       "consola de tu proveedor y borra /etc/ssh/sshd_config.d/00-estudio-sin-contrasena.conf")
+    # Medido, no supuesto: que el servidor ya no ofrezca contraseña.
+    if _ofrece_contrasena(alias):
+        return False, ("lo dejé puesto, pero tu servidor todavía acepta contraseñas (puede que necesite reiniciarse). "
+                       "Sigues entrando con tu llave")
     return True, "Hecho: ya sólo se entra con tu llave. La contraseña de root sigue sirviendo en la consola de tu proveedor."
 
 
-def _comillas(texto: str) -> str:
-    return "'" + texto.replace("'", "'\\''") + "'"
+def _ofrece_contrasena(alias: str) -> bool:
+    """Si el servidor aún ofrece entrar con contraseña: lo dice su «Permission
+    denied (publickey,password)» al pedirle sólo eso, sin teclear ninguna."""
+    orden = _ssh_base() + ["-o", "BatchMode=yes", "-o", "PubkeyAuthentication=no", "-o", "ConnectTimeout=10",
+                           "-o", "PreferredAuthentications=password,keyboard-interactive", alias, "true"]
+    try:
+        r = subprocess.run(orden, capture_output=True, text=True, timeout=ESPERA_S, stdin=subprocess.DEVNULL)
+    except (subprocess.TimeoutExpired, OSError):
+        return True
+    m = re.search(r"Permission denied \(([^)]*)\)", r.stderr)
+    return not m or bool(re.search(r"password|keyboard-interactive", m.group(1)))
 
 
 def cambiar_direccion(alias: str, direccion: str) -> None:
