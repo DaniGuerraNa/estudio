@@ -61,11 +61,17 @@ Con la maqueta aprobada, el código. Etapa: `construir`.
 
 - Lo de `estandares-minimos`: pruebas del camino feliz y del error más
   probable, migraciones, secretos en `.env`.
-- Levanta la app en local y pon el enlace: `estudio iteracion … --enlace
-  http://localhost:8000`.
+- Levanta la app con el estudio, no en segundo plano (lo que lanzas tú se
+  apaga al acabar tu turno y su enlace dejaría de funcionar):
+  `estudio app arrancar --puerto 8000 --orden ".venv/bin/python manage.py
+  runserver 127.0.0.1:8000 --noreload"`. Deja el enlace en la iteración
+  («↗ Abrir la app de prueba») y sigue viva entre turnos. Tras cambiar el
+  código, arráncala otra vez igual.
 - **Capturas** de cada pantalla del flujo a **390 px** (teléfono) y **1200
-  px** (computadora), con Playwright (`npx playwright` o el de Python), en
-  `estudio/capturas/<pantalla>-390.png` y `-1200.png`. Míralas tú antes de
+  px** (computadora), con `estudio captura --url … --ancho 390|1200
+  --nombre <pantalla>`, que las deja en `estudio/capturas/<pantalla>-390.png`
+  y `-1200.png`: instala el navegador si falta y, en una WSL donde no
+  arranca, usa el de Windows. Nunca `install-deps` ni sudo. Míralas tú antes de
   enseñarlas: una captura con un desbordamiento o un texto cortado es un
   defecto, no una captura.
 - Si algo de la maqueta resulta imposible o caro, para y pregúntale con una

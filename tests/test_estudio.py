@@ -8,6 +8,7 @@ import os
 import shutil
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -541,7 +542,10 @@ class TestPermisos(unittest.TestCase):
         (d / ".claude/skills/estudio/SKILL.md").write_text("texto de la 0.3")
         viejo = f"{estudio.KIT.parent}/0.3"
         (d / "CLAUDE.md").write_text(f"Lee `{viejo}/metodo/reglas-de-alcance.md`.\n")
+        (d / ".gitignore").write_text("estudio/estado.json\n")
         p.refrescar_del_kit()
+        p.refrescar_del_kit()
+        self.assertEqual((d / ".gitignore").read_text().splitlines().count("estudio/app.log"), 1)
         self.assertEqual((d / ".claude/skills/estudio/SKILL.md").read_bytes(),
                          (estudio.KIT / "skills/estudio/SKILL.md").read_bytes())
         self.assertIn(f"{estudio.KIT}/metodo/reglas-de-alcance.md", (d / "CLAUDE.md").read_text())
@@ -587,6 +591,197 @@ class TestPermisos(unittest.TestCase):
         for orden in ("rm -rf x", "rm x", "sudo make", "git push", "ls; rm x", "make && rm -rf /", "echo $(id)",
                       "cat a > b", "curl x", "cat .claude/settings.json", "", "x" * 400):
             self.assertFalse(estudio.concedible(orden), orden)
+
+
+_PERDIDAS = Path(tempfile.gettempdir()) / f"estudio-sesiones-perdidas-{os.getpid()}"
+
+
+class TestSesionPerdida(ConServidor):
+    """Claude Code borra las conversaciones viejas: `--resume` fallaba en cada
+    turno para siempre (27-nov, medido con el claude real)."""
+    EXTRA = {"FALSO_SESIONES_PERDIDAS": str(_PERDIDAS)}
+
+    def setUp(self):
+        _PERDIDAS.write_text("")
+        super().setUp()
+
+    def tearDown(self):
+        super().tearDown()
+        _PERDIDAS.unlink(missing_ok=True)
+
+    def test_si_la_conversacion_ya_no_existe_empieza_otra_con_el_mismo_mensaje(self):
+        self.mandar("Quiero una app de pedidos")
+        self.esperar_fin_de_turno()
+        # El id de la sesión no sale en la vista: se lee del proyecto.
+        viejo = self.proyecto.leer_estado()["session_id"]
+        _PERDIDAS.write_text(viejo)
+        self.mandar("Añade un botón de pagar")
+        self.esperar_fin_de_turno(llamadas=3)
+        llamadas = self.srv.llamadas()
+        self.assertIn("--resume", llamadas[1]["args"])
+        self.assertNotIn("--resume", llamadas[2]["args"])
+        self.assertTrue(llamadas[2]["stdin"].startswith("[Nota del estudio: la conversación anterior se perdió"))
+        self.assertIn("Añade un botón de pagar", llamadas[2]["stdin"])
+        avisos = [e["texto"] for e in self.eventos() if e["tipo"] == "aviso"]
+        self.assertTrue(any("ya no existía" in a for a in avisos), avisos)
+        self.assertFalse(any("no pudo terminar" in a for a in avisos), avisos)
+        self.assertNotEqual(self.proyecto.leer_estado()["session_id"], viejo)
+        self.assertFalse(self.estado()["interrumpido"])
+
+
+def _puerto_libre() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class TestAppDePrueba(unittest.TestCase):
+    """La app de prueba la arranca el estudio: la que lanzaba Claude en su
+    turno moría al acabarlo (27-nov, medido con el claude real)."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="estudio-app-"))
+        self.p = estudio.Proyecto(self.tmp)
+        self.p.preparar("App")
+        (self.tmp / ".venv/bin").mkdir(parents=True)
+        (self.tmp / ".venv/bin/python").symlink_to(sys.executable)
+        (self.tmp / "hola.txt").write_text("hola")
+        self.puerto = _puerto_libre()
+        self.orden = f".venv/bin/python -m http.server {self.puerto} --bind 127.0.0.1"
+
+    def tearDown(self):
+        estudio.parar_app(self.p)
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def cli(self, *args):
+        return subprocess.run([sys.executable, str(RAIZ / "herramientas/estudio.py"), "app", *args, "--proyecto", str(self.tmp)],
+                              capture_output=True, text=True, timeout=60)
+
+    def test_la_app_sigue_viva_cuando_termina_quien_la_lanzo_y_se_para(self):
+        r = self.cli("arrancar", "--puerto", str(self.puerto), "--orden", self.orden)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(f"http://127.0.0.1:{self.puerto}/", r.stdout)
+        # La orden ya terminó (como el turno de Claude): la app contesta igual.
+        with urllib.request.urlopen(f"http://127.0.0.1:{self.puerto}/hola.txt", timeout=5) as f:
+            self.assertEqual(f.read(), b"hola")
+        self.assertIn("En marcha", self.cli("estado").stdout)
+        self.assertEqual(self.cli("parar").returncode, 0)
+        self.assertFalse(estudio._puerto_ocupado(self.puerto))
+        self.assertIsNone(self.p.leer_estado().get("app"))
+
+    def test_no_arranca_lo_que_no_es_un_servidor_de_desarrollo_ni_en_0_0_0_0(self):
+        for orden in (".venv/bin/python -c 'import os'", "bash -c 'rm -rf x'", "rm -rf x",
+                      f".venv/bin/python manage.py runserver 0.0.0.0:{self.puerto}", "npm run dev -- --host 0.0.0.0"):
+            r = self.cli("arrancar", "--puerto", str(self.puerto), "--orden", orden)
+            self.assertNotEqual(r.returncode, 0, orden)
+        self.assertIsNone(self.p.leer_estado().get("app"))
+
+    def test_si_el_estudio_se_reinicia_la_vuelve_a_levantar(self):
+        estudio.arrancar_app(self.p, self.orden, self.puerto)
+        pid = self.p.leer_estado()["app"]["pid"]
+        os.killpg(pid, signal.SIGKILL)
+        esperar(lambda: not estudio._puerto_ocupado(self.puerto))
+        estudio.revivir_app(self.p)
+        self.assertTrue(estudio._puerto_ocupado(self.puerto))
+        self.assertNotEqual(self.p.leer_estado()["app"]["pid"], pid)
+
+    def test_un_puerto_ocupado_por_otro_programa_no_se_toca(self):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", self.puerto)); s.listen()
+            with self.assertRaises(ValueError) as c:
+                estudio.arrancar_app(self.p, self.orden, self.puerto)
+        self.assertIn("lo usa otro programa", str(c.exception))
+
+    def test_la_app_que_no_arranca_dice_por_que_con_su_registro(self):
+        with self.assertRaises(ValueError) as c:
+            estudio.arrancar_app(self.p, ".venv/bin/python manage.py runserver 127.0.0.1:%d" % self.puerto, self.puerto, espera=5)
+        self.assertIn("manage.py", str(c.exception))
+        self.assertIsNone(self.p.leer_estado().get("app"))
+
+
+_NPX_SIN_LIBRERIAS = """#!/bin/sh
+echo "Host system is missing dependencies to run browsers." >&2
+exit 1
+"""
+_NPX_SIN_NAVEGADOR = """#!/bin/sh
+for a in "$@"; do [ "$a" = install ] && { touch "$(dirname "$0")/instalado"; exit 0; }; done
+[ -f "$(dirname "$0")/instalado" ] || { echo "Executable doesn't exist at /x/chrome" >&2; exit 1; }
+for a in "$@"; do ultimo="$a"; done
+printf 'PNG' > "$ultimo"
+"""
+_EDGE_FALSO = """#!/bin/sh
+for a in "$@"; do case "$a" in --screenshot=*) printf 'PNG' > "${a#--screenshot=}";; esac; done
+"""
+
+
+class TestCapturas(unittest.TestCase):
+    """En una WSL mínima el Chromium de Playwright no arranca y ponerle las
+    librerías pide sudo: Claude se frenaba (27-nov)."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="estudio-cap-"))
+        self.p = estudio.Proyecto(self.tmp / "app")
+        self.p.ruta.mkdir()
+        self.p.preparar("App")
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        self.entorno = {"PATH": f"{self.bin}:/usr/bin:/bin"}
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def falso(self, nombre, texto):
+        (self.bin / nombre).write_text(texto)
+        (self.bin / nombre).chmod(0o755)
+        return self.bin / nombre
+
+    def capturar(self, **extra):
+        with mock.patch.dict(os.environ, {**self.entorno, **extra}):
+            return estudio.capturar(self.p, "http://127.0.0.1:8000/agenda/", 390, "agenda")
+
+    def test_en_wsl_sin_librerias_usa_el_navegador_de_windows(self):
+        self.falso("npx", _NPX_SIN_LIBRERIAS)
+        self.falso("wslpath", '#!/bin/sh\necho "$2"\n')
+        edge = self.falso("msedge.exe", _EDGE_FALSO)
+        via = self.capturar(ESTUDIO_WSL="1", ESTUDIO_NAVEGADOR_WINDOWS=str(edge))
+        self.assertEqual(via, "el navegador de Windows")
+        self.assertTrue((self.p.dir / "capturas/agenda-390.png").is_file())
+
+    def test_fuera_de_wsl_dice_por_que_no_pudo(self):
+        self.falso("npx", _NPX_SIN_LIBRERIAS)
+        with self.assertRaises(ValueError) as c:
+            self.capturar(ESTUDIO_WSL="0")
+        self.assertIn("missing dependencies", str(c.exception))
+
+    def test_si_falta_el_navegador_de_playwright_lo_instala_y_reintenta(self):
+        self.falso("npx", _NPX_SIN_NAVEGADOR)
+        self.assertEqual(self.capturar(ESTUDIO_WSL="0"), "Playwright")
+        self.assertTrue((self.bin / "instalado").exists())
+
+    def test_solo_captura_la_app_local_y_con_nombre_valido(self):
+        for url, ancho, nombre in (("https://ejemplo.org/", 390, "a"), ("http://127.0.0.1:8000/", 800, "a"),
+                                   ("http://127.0.0.1:8000/", 390, "../fuera")):
+            with self.assertRaises(ValueError):
+                estudio.capturar(self.p, url, ancho, nombre)
+
+    @unittest.skipUnless(estudio.en_wsl() and estudio._navegador_windows(), "sólo en una WSL con Edge o Chrome")
+    def test_con_el_navegador_de_windows_de_verdad(self):
+        (self.p.ruta / "index.html").write_text("<h1>Hola</h1>")
+        puerto = _puerto_libre()
+        srv = subprocess.Popen([sys.executable, "-m", "http.server", str(puerto), "--bind", "127.0.0.1"], cwd=self.p.ruta,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            esperar(lambda: estudio._puerto_ocupado(puerto))
+            # Sin npx en el PATH (sólo wslpath): va directo al de Windows.
+            (self.bin / "wslpath").symlink_to(shutil.which("wslpath"))
+            with mock.patch.dict(os.environ, {"PATH": str(self.bin)}):
+                via = estudio.capturar(self.p, f"http://127.0.0.1:{puerto}/", 390, "hola")
+            datos = (self.p.dir / "capturas/hola-390.png").read_bytes()
+            self.assertEqual(via, "el navegador de Windows")
+            self.assertEqual(struct.unpack(">II", datos[16:24]), (390, 844))
+        finally:
+            srv.terminate()
+            srv.wait()
 
 
 class TestDisco(unittest.TestCase):

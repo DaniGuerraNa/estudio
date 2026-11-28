@@ -1,5 +1,32 @@
 # Cambios del kit estudio
 
+## 0.8 — 2026-11-27
+
+Probada con el `claude` real: una sesión perdida, la app de prueba entre
+turnos y las capturas.
+
+### Qué tienes que hacer
+
+- Reiniciar el estudio para que cargue la versión nueva: en el hub,
+  pantalla Estudio, «Preparar con Claude».
+
+### Qué cambia
+
+- **La app de prueba sigue abierta cuando Claude termina.** Antes la
+  levantaba Claude dentro de su turno, y Claude Code la apagaba al
+  acabarlo, así que «↗ Abrir la app de prueba» llevaba a nada. Ahora la
+  arranca el estudio (`estudio app arrancar|parar|estado`), con su registro
+  en `estudio/app.log`. Si el estudio se reinicia, la vuelve a levantar.
+  Sólo arranca servidores de desarrollo conocidos y siempre en 127.0.0.1.
+- **Si Claude perdió la conversación, el proyecto sigue.** Claude Code
+  borra las conversaciones antiguas, y desde entonces cada mensaje fallaba.
+  Ahora el estudio empieza una conversación nueva con el mismo mensaje, y
+  Claude se pone al día con lo que hay en el proyecto.
+- **Capturas también en una WSL sin las librerías del navegador.**
+  `estudio captura` usa Playwright, instala su navegador si falta y, si no
+  arranca, usa el Edge o el Chrome de Windows. Nunca pide `sudo`.
+- Los proyectos viejos reciben `estudio/app.log` en su `.gitignore`.
+
 ## 0.7 — 2026-11-27
 
 Medida con el `claude` real, no sólo con el falso: un proyecto nuevo, de
