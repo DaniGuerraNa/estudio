@@ -101,7 +101,9 @@
       const m = nuevoMsg('tu');
       m.innerHTML = '<div class="burbuja"></div><div class="cuando"></div>';
       $('.burbuja', m).textContent = ev.texto;
+      if (!ev.texto) $('.burbuja', m).remove();
       $('.cuando', m).textContent = 'Tú · ' + hora(ev.t) + (ev.donde ? ' · en «' + ev.donde + '»' : '');
+      if (Array.isArray(ev.adjuntos) && ev.adjuntos.length) pintarFotos(m, ev.adjuntos);
       resolverServidor(ev.texto);
     } else if (ev.quien === 'sistema') {
       nuevoMsg('sistema').textContent = ev.texto;
@@ -281,16 +283,96 @@
   }
   $('#dejar-contestar').onclick = () => { contestando = null; $('#contestando').hidden = true; };
 
+  // ── imágenes para Claude: pegar, soltar o 📎. Se suben al mandar, y el
+  // servidor las vuelve a mirar por dentro: esto sólo avisa antes. ──
+  const TIPOS_IMG = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
+  const MAX_IMG = 10 * 1024 * 1024, MAX_POR_MENSAJE = 6;
+  const pendientes = [];   // { archivo, url }
+  const mb = (b) => (b / 1048576).toFixed(1).replace('.', ',') + ' MB';
+  function avisoAdjunto(lineas) {
+    const a = $('#aviso-adjunto'); a.hidden = !lineas.length; a.textContent = lineas.join(' ');
+  }
+  function pintarPendientes() {
+    const caja = $('#adjuntos'); caja.innerHTML = ''; caja.hidden = !pendientes.length;
+    pendientes.forEach((x, i) => {
+      const d = document.createElement('div'); d.className = 'adj';
+      const img = document.createElement('img'); img.src = x.url; img.alt = x.archivo.name || 'Imagen';
+      const q = document.createElement('button'); q.type = 'button'; q.className = 'quitar'; q.textContent = '✕';
+      q.setAttribute('aria-label', 'Quitar ' + (x.archivo.name || 'la imagen'));
+      q.onclick = () => { URL.revokeObjectURL(x.url); pendientes.splice(i, 1); avisoAdjunto([]); pintarPendientes(); };
+      d.append(img, q); caja.appendChild(d);
+    });
+  }
+  function anadirImagenes(archivos) {
+    const malas = [];
+    for (const f of archivos) {
+      const nombre = '«' + (f.name || 'la imagen pegada') + '»';
+      if (f.type === 'image/svg+xml' || /\.svg$/i.test(f.name || '')) malas.push(nombre + ' es un SVG, y esos no se aceptan porque pueden llevar código dentro. Mándala como PNG o JPG (una captura de pantalla sirve).');
+      else if (!TIPOS_IMG.includes(f.type)) malas.push(nombre + ' no es una imagen que Claude pueda ver: sirven PNG, JPG, WebP o GIF.');
+      else if (f.size > MAX_IMG) malas.push(nombre + ' pesa ' + mb(f.size) + ' y el máximo es 10 MB por imagen.');
+      else if (pendientes.length >= MAX_POR_MENSAJE) malas.push('Caben ' + MAX_POR_MENSAJE + ' imágenes por mensaje; ' + nombre + ' se quedó fuera.');
+      else pendientes.push({ archivo: f, url: URL.createObjectURL(f) });
+    }
+    avisoAdjunto(malas);
+    pintarPendientes();
+  }
+  $('#adjuntar').onclick = () => $('#elegir-imagen').click();
+  $('#elegir-imagen').onchange = (e) => { anadirImagenes([...e.target.files]); e.target.value = ''; };
+  $('#caja').addEventListener('paste', (e) => {
+    const archivos = [...((e.clipboardData && e.clipboardData.files) || [])];
+    if (!archivos.length) return;
+    // Lo que trae texto (una celda, un trozo de web) se pega como texto, además.
+    if (!e.clipboardData.getData('text/plain')) e.preventDefault();
+    anadirImagenes(archivos);
+  });
+  // Soltar en cualquier punto del chat. Fuera de él, el navegador no abre
+  // la imagen en lugar del estudio.
+  const conArchivos = (e) => e.dataTransfer && [...e.dataTransfer.types].includes('Files');
+  const zona = $('#charla-dentro');
+  zona.addEventListener('dragover', (e) => { if (conArchivos(e)) { e.preventDefault(); zona.classList.add('soltando'); } });
+  zona.addEventListener('dragleave', (e) => { if (!zona.contains(e.relatedTarget)) zona.classList.remove('soltando'); });
+  zona.addEventListener('drop', (e) => {
+    zona.classList.remove('soltando');
+    if (!conArchivos(e)) return;
+    e.preventDefault(); e.stopPropagation();
+    anadirImagenes([...e.dataTransfer.files]);
+  });
+  window.addEventListener('dragover', (e) => { if (conArchivos(e)) e.preventDefault(); });
+  window.addEventListener('drop', (e) => { if (conArchivos(e)) e.preventDefault(); });
+
+  async function subirImagen(f) {
+    const r = await fetch(BASE + '/api/adjunto', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: f });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error('«' + (f.name || 'la imagen') + '»: ' + (j.error || 'HTTP ' + r.status));
+    return j.nombre;
+  }
+  function pintarFotos(m, nombres) {
+    const fila = document.createElement('div'); fila.className = 'fotos';
+    for (const n of nombres) {
+      const a = document.createElement('a'); a.href = BASE + '/adjuntos/' + encodeURIComponent(n); a.target = '_blank'; a.rel = 'noopener';
+      const img = document.createElement('img'); img.src = a.href; img.alt = 'Imagen que le mandaste'; img.loading = 'lazy';
+      img.onload = () => { if (mensajes.scrollHeight - mensajes.scrollTop - mensajes.clientHeight < 260) alFinal(); };
+      a.appendChild(img); fila.appendChild(a);
+    }
+    m.insertBefore(fila, $('.cuando', m));
+  }
+
   async function mandar(texto) {
-    texto = (texto || '').trim(); if (!texto) return;
+    texto = (texto || '').trim(); if (!texto && !pendientes.length) return;
     const boton = $('#mandar'); boton.disabled = true;
     try {
-      await api('/api/mensaje', contestando ? { texto, tarjeta: contestando.n } : { texto });
+      const adjuntos = [];
+      for (const x of pendientes) adjuntos.push(await subirImagen(x.archivo));
+      const datos = contestando ? { texto, tarjeta: contestando.n } : { texto };
+      if (adjuntos.length) datos.adjuntos = adjuntos;
+      await api('/api/mensaje', datos);
       contestando = null; $('#contestando').hidden = true;
       $('#caja').value = '';
+      pendientes.splice(0).forEach((x) => URL.revokeObjectURL(x.url));
+      avisoAdjunto([]); pintarPendientes();
       await sondear();
       alFinal();
-    } catch (e) { fugaz('No se pudo mandar: ' + e.message); }
+    } catch (e) { fugaz('No se pudo mandar: ' + e.message); avisoAdjunto(['No se pudo mandar: ' + e.message]); }
     finally { boton.disabled = false; }
   }
   $('#mandar').onclick = () => mandar($('#caja').value);
