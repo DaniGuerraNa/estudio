@@ -44,7 +44,9 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
+import urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -57,8 +59,11 @@ SYSTEMD = Path(os.environ.get("ESTUDIO_SYSTEMD_DIR") or "/etc/systemd/system")
 RCLONE = os.environ.get("ESTUDIO_RCLONE") or "rclone"
 DRIVE = "estudio-drive"
 SQLITE = b"SQLite format 3\x00"
-POSTGRES = re.compile(r"(^|/)(postgres|postgis|timescaledb|pgvector)[^/]*(:|$)|(^|/)postgres", re.I)
-MYSQL = re.compile(r"(^|/)(mysql|mariadb|percona)[^/]*(:|$)", re.I)
+#: La imagen entera, no un trozo: `postgrest` o `mysqld-exporter` no son bases.
+POSTGRES = re.compile(r"(^|/)(postgres|postgresql|postgis|timescaledb|timescaledb-ha|pgvector)(:|@|$)", re.I)
+MYSQL = re.compile(r"(^|/)(mysql|mysql-server|mariadb|percona|percona-server)(:|@|$)", re.I)
+#: Lo que un contenedor monta del sistema y no son datos suyos.
+DEL_SISTEMA = ("/etc/", "/dev/", "/proc/", "/sys/", "/run/", "/var/run/", "/usr/share/zoneinfo")
 #: Los compañeros de una SQLite: van dentro de la copia en caliente.
 SIDECARS = ("-wal", "-shm", "-journal")
 
@@ -125,15 +130,17 @@ def contenedores(proyecto: str) -> list[dict]:
     return salida
 
 
-def fuentes(proyecto: str, base: Path) -> tuple[list[dict], list[dict]]:
-    """Dónde están sus datos: (carpetas de archivos, bases de servidor).
+def fuentes(proyecto: str, base: Path, lista: list[dict] | None = None) -> tuple[list[dict], list[dict], list[str]]:
+    """Dónde están sus datos: (carpetas o archivos, bases de servidor, lo que
+    monta de fuera de su carpeta y no se copia).
 
-    Cada carpeta lleva una clave que no depende del nombre del proyecto
-    (`bind:datos`, `vol:pgdata`): así una copia de la app que ya estaba se
-    puede restaurar en la del kit, con el mismo compose y otro nombre."""
+    Cada fuente lleva una clave que no depende del nombre del proyecto
+    (`bind:datos`, `file:clientes.db`, `vol:pgdata`): así una copia de la app
+    que ya estaba se puede restaurar en la del kit, con el mismo compose."""
     carpetas: dict[str, dict] = {}
     bases = []
-    lista = contenedores(proyecto)
+    fuera: list[str] = []
+    lista = contenedores(proyecto) if lista is None else lista
     for c in lista:
         if c["tipo"] != "app":
             bases.append(c)
@@ -146,10 +153,15 @@ def fuentes(proyecto: str, base: Path) -> tuple[list[dict], list[dict]]:
                 try:
                     rel = origen.resolve().relative_to(base.resolve())
                 except (ValueError, OSError):
-                    continue  # lo que monta de fuera (la hora del sistema…): no es suyo
-                if not origen.is_dir():
+                    if c["tipo"] == "app" and not (str(origen) + "/").startswith(DEL_SISTEMA):
+                        fuera.append(str(origen))
+                    continue  # la hora del sistema y lo demás de fuera: no se copia
+                if origen.is_file():
+                    clave = f"file:{rel.as_posix()}"
+                elif origen.is_dir():
+                    clave = f"bind:{rel.as_posix()}"
+                else:
                     continue
-                clave = f"bind:{rel.as_posix()}"
             else:
                 continue
             if clave in carpetas:
@@ -167,7 +179,18 @@ def fuentes(proyecto: str, base: Path) -> tuple[list[dict], list[dict]]:
         if any(str(f["ruta"]).startswith(str(e["ruta"]) + "/") for e in elegidas):
             continue
         elegidas.append(f)
-    return elegidas, bases
+    return elegidas, bases, sorted(set(fuera))
+
+
+def copia_sqlite(ruta: Path, destino: Path) -> None:
+    """La copia en caliente de SQLite: coherente aunque la app esté escribiendo."""
+    origen = sqlite3.connect("file:" + urllib.parse.quote(str(ruta)) + "?mode=ro", uri=True, timeout=30)
+    copia = sqlite3.connect(destino)
+    try:
+        origen.backup(copia)
+    finally:
+        copia.close()
+        origen.close()
 
 
 def es_sqlite(f: Path) -> bool:
@@ -186,9 +209,14 @@ def volcar_base(c: dict, destino: Path) -> None:
     if c["tipo"] == "postgres":
         orden = 'exec pg_dumpall --clean --if-exists -U "${POSTGRES_USER:-postgres}"'
     else:
-        orden = ('d=mysqldump; command -v mariadb-dump >/dev/null && d=mariadb-dump; '
-                 'MYSQL_PWD="${MARIADB_ROOT_PASSWORD:-$MYSQL_ROOT_PASSWORD}" exec $d -uroot --all-databases '
-                 '--single-transaction --routines --events --add-drop-database')
+        # Sólo sus bases: el esquema `mysql` no se puede borrar en MySQL 8
+        # (ERROR 3552) y traería las contraseñas de otra instalación.
+        orden = ('d=mysqldump; c=mysql; command -v mariadb-dump >/dev/null && d=mariadb-dump && c=mariadb; '
+                 'export MYSQL_PWD="${MARIADB_ROOT_PASSWORD:-$MYSQL_ROOT_PASSWORD}"; '
+                 'todas=$($c -uroot -N -e "SHOW DATABASES") || exit 1; '
+                 'dbs=$(printf "%s\n" "$todas" | grep -Ev "^(mysql|information_schema|performance_schema|sys)$"); '
+                 '[ -n "$dbs" ] || { echo "-- sin bases propias"; exit 0; }; '
+                 'exec $d -uroot --databases $dbs --single-transaction --routines --events --add-drop-database')
     with open(destino, "wb") as f:
         r = docker("exec", c["nombre"], "sh", "-c", orden, salida=f, timeout=3600)
     if r.returncode != 0 or destino.stat().st_size == 0:
@@ -202,7 +230,7 @@ def hacer(app: str, motivo: str, proyecto: str | None = None, base: Path | None 
     copias = carpeta_copias(app)
     for vieja in copias.glob(".haciendo-*"):
         shutil.rmtree(vieja, ignore_errors=True)
-    carpetas, bases = fuentes(proyecto, base)
+    carpetas, bases, _ = fuentes(proyecto, base)
     if not carpetas and not bases:
         raise Fallo("no encuentro datos que copiar: ni ./datos ni volúmenes en su compose")
     sello = ahora_utc().strftime("%Y%m%dT%H%M%SZ")
@@ -214,19 +242,30 @@ def hacer(app: str, motivo: str, proyecto: str | None = None, base: Path | None 
         with tarfile.open(trabajo / "copia.tar.gz", "w:gz") as tar:
             for i, f in enumerate(carpetas):
                 raiz = f["ruta"]
+                if f["clave"].startswith("file:"):
+                    # Un archivo montado suelto (`./clientes.db:/app/clientes.db`).
+                    st = raiz.stat()
+                    if es_sqlite(raiz):
+                        copia_sqlite(raiz, trabajo / "s.db")
+                        tar.add(trabajo / "s.db", f"sqlite/{i}-0.db")
+                        (trabajo / "s.db").unlink()
+                        manifiesto["sqlite"].append({"clave": f["clave"], "ruta": ".", "archivo": f"sqlite/{i}-0.db",
+                                                     "uid": st.st_uid, "gid": st.st_gid, "modo": st.st_mode & 0o7777})
+                    else:
+                        tar.add(raiz, f"archivos/{i}")
+                        manifiesto["carpetas"].append({"clave": f["clave"], "archivo": f"archivos/{i}"})
+                    continue
+                # Las copias que dejaba un servicio `copias` de antes (`./datos/copias`)
+                # no van dentro de cada copia: la harían crecer sin fin.
+                todo = [r for r in sorted(raiz.rglob("*"))
+                        if not (f["clave"].startswith("bind:") and r.relative_to(raiz).parts[0] == "copias")]
                 omitir = set()
-                for ruta in sorted(raiz.rglob("*")):
+                for ruta in todo:
                     if ruta.is_file() and not ruta.is_symlink() and es_sqlite(ruta):
                         rel = ruta.relative_to(raiz).as_posix()
                         dentro = f"sqlite/{i}-{len(manifiesto['sqlite'])}.db"
                         destino = trabajo / "s.db"
-                        origen = sqlite3.connect(f"file:{ruta}?mode=ro", uri=True, timeout=30)
-                        copia = sqlite3.connect(destino)
-                        try:
-                            origen.backup(copia)
-                        finally:
-                            copia.close()
-                            origen.close()
+                        copia_sqlite(ruta, destino)
                         st = ruta.stat()
                         tar.add(destino, dentro)
                         destino.unlink()
@@ -235,7 +274,7 @@ def hacer(app: str, motivo: str, proyecto: str | None = None, base: Path | None 
                         omitir.update(str(ruta) + s for s in ("", *SIDECARS))
                 dentro_dir = f"archivos/{i}"
                 manifiesto["carpetas"].append({"clave": f["clave"], "archivo": dentro_dir})
-                for ruta in sorted(raiz.rglob("*")):
+                for ruta in todo:
                     if str(ruta) in omitir or ruta.is_symlink() or not (ruta.is_file() or ruta.is_dir()):
                         continue
                     tar.add(ruta, f"{dentro_dir}/{ruta.relative_to(raiz).as_posix()}", recursive=False)
@@ -259,17 +298,13 @@ def hacer(app: str, motivo: str, proyecto: str | None = None, base: Path | None 
 
 
 def podar(copias: Path) -> None:
-    """Las 14 últimas de cada noche o a mano; de las demás (antes de
-    restaurar, adoptada), las 3 últimas."""
-    grupos: dict[str, list[Path]] = {}
-    for f in copias.glob("*.tar.gz"):
-        if ARCHIVO_VALIDO.match(f.name):
-            motivo = f.name[:-7].split("Z-", 1)[1]
-            grupos.setdefault("diaria" if motivo in ("noche", "a-mano") else motivo, []).append(f)
-    for grupo, fs in grupos.items():
-        tope = CUANTAS if grupo == "diaria" else 3
-        for vieja in sorted(fs, key=sello)[:-tope] if len(fs) > tope else []:
-            vieja.unlink(missing_ok=True)
+    """Las 14 últimas de cada noche o a mano. 🔴 Las de «antes de restaurar»
+    y las «adoptadas» no se borran solas: pueden ser la única con lo que había
+    antes (tres intentos fallidos se llevarían la buena)."""
+    diarias = [f for f in copias.glob("*.tar.gz")
+               if ARCHIVO_VALIDO.match(f.name) and f.name[:-7].split("Z-", 1)[1] in ("noche", "a-mano")]
+    for vieja in sorted(diarias, key=sello)[:-CUANTAS] if len(diarias) > CUANTAS else []:
+        vieja.unlink(missing_ok=True)
 
 
 def apuntar(app: str, **datos) -> None:
@@ -434,7 +469,7 @@ def miembro_seguro(nombre: str) -> bool:
 
 def destino_de(clave: str, proyecto: str, base: Path) -> Path:
     tipo, _, resto = clave.partition(":")
-    if tipo == "bind":
+    if tipo in ("bind", "file"):
         if not miembro_seguro(resto) and resto != ".":
             raise Fallo(f"la copia trae una carpeta rara ({clave})")
         return base / resto
@@ -442,6 +477,51 @@ def destino_de(clave: str, proyecto: str, base: Path) -> Path:
     if r.returncode != 0:
         raise Fallo(f"su app no tiene el volumen «{resto}»: publícala primero y vuelve a restaurar")
     return Path(r.stdout.decode().strip())
+
+
+def escribir_dentro(destino: Path, ruta: Path, origen, modo: int, uid: int, gid: int) -> None:
+    """Un archivo de la copia, sólo dentro de `destino` y sin seguir enlaces:
+    un enlace en sus datos no puede llevar la escritura a otro sitio."""
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    real = ruta.parent.resolve() / ruta.name
+    if real != destino.resolve() and destino.resolve() not in real.parents:
+        raise Fallo(f"la copia apunta fuera de sus datos ({ruta}): no la restauro")
+    if ruta.is_symlink():
+        ruta.unlink()
+    fd = os.open(real, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "wb") as h:
+        shutil.copyfileobj(origen, h)
+    os.chmod(real, modo & 0o7777)
+    with contextlib.suppress(PermissionError):
+        os.chown(real, uid, gid)
+
+
+#: Lo que `pg_dumpall --clean` siempre provoca y no es un fallo: su propio
+#: rol, que no se puede borrar ni volver a crear.
+PG_NORMAL = ("current user cannot be dropped", "already exists")
+
+
+def poner_volcado(c: dict, tipo: str, origen) -> None:
+    orden = ('exec psql -q -U "${POSTGRES_USER:-postgres}" -d postgres' if tipo == "postgres" else
+             'd=mysql; command -v mariadb >/dev/null && d=mariadb; '
+             'MYSQL_PWD="${MARIADB_ROOT_PASSWORD:-$MYSQL_ROOT_PASSWORD}" exec $d -uroot')
+    with tempfile.TemporaryFile() as err:
+        proc = subprocess.Popen(["docker", "exec", "-i", c["nombre"], "sh", "-c", orden],
+                                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=err)
+        assert proc.stdin
+        try:
+            shutil.copyfileobj(origen, proc.stdin)   # por partes: un volcado grande no entra en memoria
+        except BrokenPipeError:
+            pass
+        finally:
+            proc.stdin.close()
+        rc = proc.wait(timeout=3600)
+        err.seek(0)
+        salida = err.read().decode(errors="replace")
+    # psql sale con 0 aunque falle algo: se mira lo que dijo.
+    errores = [l for l in salida.splitlines() if "ERROR" in l and not any(x in l for x in PG_NORMAL)]
+    if rc != 0 or errores:
+        raise Fallo(f"su base «{c['servicio']}» no aceptó la copia: " + " | ".join((errores or [salida.strip()])[-2:])[-300:])
 
 
 def esperar_base(c: dict) -> None:
@@ -481,6 +561,11 @@ def orden_restaurar(app: str, nombre: str) -> int:
             try:
                 for c_ in manifiesto.get("carpetas", []):
                     destino = destino_de(c_["clave"], proyecto, base)
+                    if c_["clave"].startswith("file:"):
+                        m = tar.getmember(c_["archivo"])
+                        with tar.extractfile(m) as origen:
+                            escribir_dentro(destino.parent, destino, origen, m.mode, m.uid, m.gid)
+                        continue
                     prefijo = c_["archivo"] + "/"
                     for m in tar.getmembers():
                         if not m.name.startswith(prefijo):
@@ -490,29 +575,28 @@ def orden_restaurar(app: str, nombre: str) -> int:
                             continue
                         ruta = destino / rel
                         if m.isdir():
+                            if ruta.is_symlink():
+                                ruta.unlink()
                             ruta.mkdir(parents=True, exist_ok=True)
+                            if destino.resolve() not in ruta.resolve().parents and ruta.resolve() != destino.resolve():
+                                raise Fallo(f"la copia apunta fuera de sus datos ({ruta}): no la restauro")
+                            os.chmod(ruta, m.mode & 0o7777)
+                            with contextlib.suppress(PermissionError):
+                                os.chown(ruta, m.uid, m.gid)
                         elif m.isfile():
-                            ruta.parent.mkdir(parents=True, exist_ok=True)
-                            with tar.extractfile(m) as origen, open(ruta, "wb") as h:
-                                shutil.copyfileobj(origen, h)
-                        else:
-                            continue
-                        os.chmod(ruta, m.mode & 0o7777)
-                        with contextlib.suppress(PermissionError):
-                            os.chown(ruta, m.uid, m.gid)
+                            with tar.extractfile(m) as origen:
+                                escribir_dentro(destino, ruta, origen, m.mode, m.uid, m.gid)
                 for s in manifiesto.get("sqlite", []):
-                    if not miembro_seguro(s["ruta"]):
+                    if s["ruta"] != "." and not miembro_seguro(s["ruta"]):
                         continue
-                    ruta = destino_de(s["clave"], proyecto, base) / s["ruta"]
-                    ruta.parent.mkdir(parents=True, exist_ok=True)
+                    destino = destino_de(s["clave"], proyecto, base)
+                    ruta = destino if s["ruta"] == "." else destino / s["ruta"]
                     for extra in SIDECARS:
                         Path(str(ruta) + extra).unlink(missing_ok=True)
-                    with tar.extractfile(s["archivo"]) as origen, open(ruta, "wb") as h:
-                        shutil.copyfileobj(origen, h)
-                    os.chmod(ruta, s.get("modo", 0o644))
-                    with contextlib.suppress(PermissionError):
-                        os.chown(ruta, s.get("uid", 0), s.get("gid", 0))
-                    bien(f"base {s['ruta']} restaurada")
+                    with tar.extractfile(s["archivo"]) as origen:
+                        escribir_dentro(destino.parent if s["ruta"] == "." else destino, ruta, origen,
+                                        s.get("modo", 0o644), s.get("uid", 0), s.get("gid", 0))
+                    bien(f"base {s['clave'].partition(':')[2] if s['ruta'] == '.' else s['ruta']} restaurada")
                 for b in manifiesto.get("bases", []):
                     c = next((x for x in lista if x["servicio"] == b["servicio"]), None)
                     if not c:
@@ -520,14 +604,8 @@ def orden_restaurar(app: str, nombre: str) -> int:
                     docker("start", c["nombre"])
                     c["corriendo"] = True
                     esperar_base(c)
-                    entrada = tar.extractfile(b["archivo"]).read()
-                    orden = ('exec psql -q -U "${POSTGRES_USER:-postgres}" -d postgres' if b["tipo"] == "postgres" else
-                             'd=mysql; command -v mariadb >/dev/null && d=mariadb; '
-                             'MYSQL_PWD="${MARIADB_ROOT_PASSWORD:-$MYSQL_ROOT_PASSWORD}" exec $d -uroot')
-                    r = docker("exec", "-i", c["nombre"], "sh", "-c", orden, entrada=entrada, timeout=3600)
-                    if r.returncode != 0:
-                        raise Fallo(f"su base «{b['servicio']}» no aceptó la copia: "
-                                    f"{r.stderr.decode(errors='replace').strip()[-200:]}")
+                    with tar.extractfile(b["archivo"]) as origen:
+                        poner_volcado(c, b["tipo"], origen)
                     bien(f"base «{b['servicio']}» restaurada")
             finally:
                 r = docker("compose", "-p", proyecto, "start")
@@ -551,8 +629,27 @@ def orden_adoptar(app: str, proyecto: str) -> int:
     if not lista:
         raise Fallo(f"no hay ningún proyecto de compose «{proyecto}» en este servidor")
     base = Path(next((c["carpeta"] for c in lista if c["carpeta"]), "/nonexistent"))
-    with cerrojo(app):
-        archivo = hacer(app, "adoptada", proyecto=proyecto, base=base)
+    # Su carpeta de trabajo es la raíz de lo que se copia: una carpeta de casa
+    # entera se llevaría su ~/.ssh, sus .env y lo de otras apps.
+    if base in (Path("/"), Path("/root"), Path("/home"), Path("/srv"), Path("/opt")) or base.parent == Path("/home"):
+        raise Fallo(f"«{proyecto}» trabaja en {base}, una carpeta demasiado general: esto se pasa a mano")
+    _, _, fuera = fuentes(proyecto, base, lista)
+    if fuera:
+        raise Fallo(f"«{proyecto}» guarda datos fuera de su carpeta ({', '.join(fuera)}): no la paro sin poder "
+                    "copiarlos; esto se pasa a mano")
+    # Primero se para lo que escribe (no sus bases, que hacen falta para el
+    # volcado): así no se pierde lo escrito entre la copia y parar.
+    escriben = sorted({c["servicio"] for c in lista if c["tipo"] == "app" and c["corriendo"] and c["servicio"]})
+    if escriben:
+        r = docker("compose", "-p", proyecto, "stop", *escriben)
+        if r.returncode != 0:
+            raise Fallo(f"no se pudo parar «{proyecto}»: {r.stderr.decode(errors='replace').strip()[-200:]}")
+    try:
+        with cerrojo(app):
+            archivo = hacer(app, "adoptada", proyecto=proyecto, base=base)
+    except BaseException:
+        docker("compose", "-p", proyecto, "start")   # sin copia, se queda como estaba
+        raise
     bien(f"sus datos copiados en {archivo.name}")
     r = docker("compose", "-p", proyecto, "stop")
     if r.returncode != 0:
@@ -571,15 +668,20 @@ def comentar_cron(carpeta_vieja: str) -> int:
     r = subprocess.run(["crontab", "-l"], capture_output=True, text=True)
     if r.returncode != 0:
         return 0
+    # La carpeta entera, no un trozo: /root/app no es /root/app2.
+    suya = re.compile(re.escape(carpeta_vieja.rstrip("/")) + r"(?=/|\s|$|['\";&|)])")
     lineas, n = [], 0
     for l in r.stdout.splitlines():
-        if carpeta_vieja in l and not l.lstrip().startswith("#"):
+        if suya.search(l) and not l.lstrip().startswith("#"):
             lineas.append(f"# estudio-adoptar: {l}")
             n += 1
         else:
             lineas.append(l)
     if n:
-        subprocess.run(["crontab", "-"], input="\n".join(lineas) + "\n", text=True, check=True)
+        r = subprocess.run(["crontab", "-"], input="\n".join(lineas) + "\n", text=True, capture_output=True)
+        if r.returncode != 0:
+            nota(f"no pude comentar su cron ({r.stderr.strip()[-120:]}): quítalo a mano o la volverá a levantar")
+            return 0
     return n
 
 
@@ -613,7 +715,8 @@ def subir_a_drive(app: str, archivo: Path) -> tuple[bool, str]:
             suyas = sorted((n for n in r.stdout.split() if ARCHIVO_VALIDO.match(n) and n.startswith(app + "-")
                             and n[:-7].split("Z-", 1)[1] in ("noche", "a-mano")), key=sello)
             for vieja in suyas[:-CUANTAS] if len(suyas) > CUANTAS else []:
-                subprocess.run(base + ["deletefile", f"{destino}/{vieja}"], capture_output=True, timeout=300)
+                subprocess.run(base + ["deletefile", "--drive-use-trash=false", f"{destino}/{vieja}"],
+                               capture_output=True, timeout=300)
     except (OSError, subprocess.SubprocessError) as exc:
         return False, limpio(str(exc))
     return True, "ok"
@@ -626,10 +729,25 @@ def orden_drive_conectar() -> int:
         print("FALLO falta rclone en el servidor: instalar rclone", flush=True)
         return 1
     alcance = base64.urlsafe_b64encode(json.dumps({"scope": "drive.file"}).encode()).decode().rstrip("=")
+    carpeta_drive = conf_drive().parent
+    carpeta_drive.mkdir(mode=0o700, parents=True, exist_ok=True)
+    pidf = carpeta_drive / "authorize.pid"
+    # Uno anterior que se quedó esperando (ella cerró la página): ocupa el
+    # puerto de Google y el nuevo no podría escuchar. Por su pid y sólo si es él.
+    with contextlib.suppress(OSError, ValueError):
+        viejo = int(pidf.read_text().strip())
+        orden_viejo = Path(f"/proc/{viejo}/cmdline").read_bytes()
+        if b"rclone" in orden_viejo and b"authorize" in orden_viejo:
+            os.kill(viejo, 15)
+            time.sleep(0.5)
     proc = subprocess.Popen([RCLONE, "authorize", "drive", alcance, "--auth-no-open-browser"],
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    pidf.write_text(f"{proc.pid}\n")
     url_dicha, dentro, token = False, False, []
-    fin = time.time() + float(os.environ.get("ESTUDIO_ESPERA_DRIVE") or 600)
+    # `authorize` espera a Google sin plazo: éste lo corta aunque no diga nada.
+    plazo = threading.Timer(float(os.environ.get("ESTUDIO_ESPERA_DRIVE") or 600), proc.kill)
+    plazo.daemon = True
+    plazo.start()
     assert proc.stdout
     for linea in proc.stdout:
         if not url_dicha:
@@ -645,10 +763,9 @@ def orden_drive_conectar() -> int:
             continue
         if dentro:
             token.append(linea.strip())
-        if time.time() > fin:
-            proc.kill()
-            break
     proc.wait()
+    plazo.cancel()
+    pidf.unlink(missing_ok=True)
     try:
         datos = json.loads("".join(token))
         if not (isinstance(datos, dict) and datos.get("refresh_token")):

@@ -27,6 +27,8 @@ while resto:
         valor = resto.pop(0)
         if a == "--config":
             config = valor
+    elif a.startswith("--drive-"):
+        pass
     else:
         args.append(a)
 with open(os.environ.get("RCLONE_FALSO_LOG", os.devnull), "a") as f:

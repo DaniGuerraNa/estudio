@@ -45,6 +45,10 @@ sobre ese alias **sin volver a preguntarle**. Su clic es su sí. `ssh`, `scp`,
   Con `--clave` no se le vuelve a preguntar nunca.
 - **Lo demás lo decides tú**, y se lo dices en una línea: qué instalar, qué
   puerto, la swap, la hora de las copias, cómo se llama la app.
+- **La excepción: lo que pisa sus datos o para algo suyo** —restaurar una
+  copia, pasar al estudio la app que ya tenía— no cuesta dinero, pero pide su
+  sí con `estudio confirmar --que restaurar|adoptar --texto "<qué y por qué>"`.
+  Hasta que diga que sí, `servidor.sh` no te deja hacerlo.
 
 ## 1. Antes de su clic: dejarlo listo y su servidor
 
@@ -120,8 +124,8 @@ Al empezar: `estudio publicacion --estado preparando`.
 | `estado <app>` | En qué quedó y lo último que dijo. |
 | `respaldo <app> programar` | **Siempre, al publicarla la primera vez.** Una copia cada noche (las 3:30 de su hora) en su servidor, las 14 últimas; si conectó su Google Drive, cada una sube también allí. |
 | `respaldo <app> ahora` / `estado` / `lista` | Una copia ya; cómo van (la última, si falló, si va a Drive); cuáles hay. |
-| `respaldo <app> restaurar <copia>` | Sólo si ella lo pide (perdió datos, o un servidor nuevo). Antes guarda lo de ahora («antes-de-restaurar»), para la app, pone la copia y la arranca. La app tiene que estar publicada en ese servidor. |
-| `respaldo <app> adoptar --proyecto <compose>` | Sólo con su sí: la app que ya corría en otro compose (ver «convivir»). |
+| `respaldo <app> restaurar <copia>` | Sólo si ella lo pide (perdió datos, o un servidor nuevo), y tras su sí en `estudio confirmar --que restaurar`. Antes guarda lo de ahora («antes-de-restaurar», que no se borra sola), para la app, pone la copia y la arranca. La app tiene que estar publicada en ese servidor. |
+| `respaldo <app> adoptar --proyecto <compose>` | Tras su sí en `estudio confirmar --que adoptar`: la app que ya corría en otro compose (ver «convivir»). Si sus datos están fuera de su carpeta, no la toca y lo dice: eso se pasa a mano. |
 | `instalar rclone` | Antes de que ella conecte su Google Drive. |
 | `dns <dominio>` | El registro exacto que tiene que poner en el panel de su dominio (tipo, nombre, la IP de su servidor) y si ya apunta. No hace falta que ella sepa su IP. |
 
@@ -157,7 +161,8 @@ Después, `reconstruir`.
      tú no tocas nada de eso. 🔴 El permiso de Google (su token) nace en su
      servidor y se queda allí: no lo pidas, no lo busques y no lo leas.
    - **Su computadora**: `estudio copias`; el estudio se trae la última cada
-     día que está encendido, a `respaldos/` del proyecto (fuera de git).
+     día que está encendido, a su carpeta del estudio (fuera del proyecto:
+     son los datos de sus clientes y no son para ti).
    - **Sin contestar**: `estudio copias`; la tarjeta le da a elegir, con
      Google Drive como recomendada.
    Si el estudio te dice que llevan días sin hacerse, `respaldo <app>
@@ -186,9 +191,10 @@ iba, con el mismo permiso mientras dure.
   en `/srv/estudio/<app>/`, con su puerto propio.
   - Si es **otra app**, se queda como está.
   - Si es **esta misma app** (la que su Claude de antes publicó, a veces
-    bajándola de GitHub con un cron), pregúntale con una tarjeta si la
-    pasamos al esquema del estudio, con «Sí, pásala (Recomendada)»: así
-    tiene copias cada noche y se publica con un clic. Con su sí:
+    bajándola de GitHub con un cron), pídele su sí para pasarla al esquema
+    del estudio: `estudio confirmar --que adoptar --texto "…"`, diciendo que
+    así tiene copias cada noche y se publica con un clic, y que la vieja se
+    para sin borrarse. Con su sí:
     `respaldo <app> adoptar --proyecto <su compose>` (copia sus datos y la
     para, sin borrar nada; comenta las líneas del cron que la levantaban),
     después `preparar`, `publicar`, el `.env` y `reconstruir`, y por último
@@ -199,7 +205,10 @@ iba, con el mismo permiso mientras dure.
   copia del código fuera de su computadora: `publicar` empuja también allí
   (y si no puede, lo dice sin parar la publicación). El despliegue va
   siempre directo a su servidor; nada de hacer que el servidor baje de
-  GitHub.
+  GitHub. Si eligió GitHub (`decisiones`) y el proyecto aún no tiene
+  remoto, dile en llano que hace falta su repositorio privado (es una cuenta
+  suya: si no lo tiene, cómo crearlo) y, con su dirección,
+  `git remote add origin <dirección>`; el siguiente `publicar` lo llena.
 
 ### Publicar los cambios
 

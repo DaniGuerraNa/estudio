@@ -493,6 +493,9 @@ KIT_SERVIDOR = Path(__file__).resolve().parent.parent / "servidor"
 #: El de `rclone authorize`: Google sólo devuelve a esa dirección.
 PUERTO_DRIVE = 53682
 COPIA = re.compile(r"[a-z0-9-]+-\d{8}T\d{6}Z-[a-z-]+\.tar\.gz")
+URL_DRIVE = re.compile(r"http://127\.0\.0\.1:\d{2,5}/auth\?state=[\w.~-]{1,200}")
+#: Lo que se espera a que ella termine en Google (el servidor corta a los 10 min).
+ESPERA_DRIVE = 660
 
 
 def raiz_servidor() -> str:
@@ -567,8 +570,9 @@ def traer_copia(alias: str, app: str, carpeta_local: Path, quedarse: int = 7) ->
     ignora = carpeta_local / ".gitignore"
     if not ignora.exists():
         ignora.write_text("# Copias de la base de su app: no se versionan nunca (las trae el estudio).\n*\n")
-    parcial = carpeta_local / ".bajando.part"
-    fd = os.open(parcial, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    # Una por descarga: la del día y «Traer una ahora» pueden coincidir.
+    fd, nombre_parcial = tempfile.mkstemp(prefix=".bajando-", suffix=".part", dir=carpeta_local)
+    parcial = Path(nombre_parcial)
     try:
         with os.fdopen(fd, "wb") as f:
             r = respaldo(alias, "enviar", app, salida=f, timeout=3600)
@@ -610,7 +614,9 @@ class ConexionDrive:
         def leer():
             for linea in self.proc.stdout:
                 linea = linea.strip()
-                if linea.startswith("URL "):
+                # Sólo una dirección local de `authorize`: la página la pone en un
+                # enlace, y un servidor comprometido podría mandar otra cosa.
+                if linea.startswith("URL ") and URL_DRIVE.fullmatch(linea[4:]):
                     # En las pruebas los dos puertos difieren; en su máquina, no.
                     self.url = linea[4:].replace(f"127.0.0.1:{self.remoto}/", f"127.0.0.1:{self.local}/", 1)
                     self.estado = "esperando"
@@ -631,6 +637,9 @@ class ConexionDrive:
             hay_url.set()
 
         threading.Thread(target=leer, daemon=True, name=f"drive-{self.alias}").start()
+        plazo = threading.Timer(ESPERA_DRIVE, self.cancelar)
+        plazo.daemon = True
+        plazo.start()
         hay_url.wait(espera_url)
         if self.estado == "empezando":
             self.cancelar()
