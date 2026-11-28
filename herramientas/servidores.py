@@ -10,6 +10,9 @@ la tarjeta del chat:
 2. `comprobar`: si ya se entra con ella, sin contraseña.
 3. `cambiar_direccion`: el servidor se recreó con otra IP; la llave es la
    misma y su huella vieja se olvida (`HostKeyAlias`).
+4. `poner_con_contrasena`: si ella prefiere darle los datos del proveedor (la
+   IP y la contraseña de root), el estudio entra UNA vez con la contraseña y
+   deja la llave. Después, `cerrar_contrasena` le ofrece cerrar esa puerta.
 
 🔴 Lo que se guarda, y dónde: la dirección en `~/.ssh/config` y la llave en
 `~/.ssh/<alias>`, de la persona. El proyecto sólo apunta el alias (un
@@ -267,6 +270,149 @@ def comprobar(alias: str, espera: float = ESPERA_S) -> tuple[bool, str]:
         if any(c in salida for c in claves):
             return False, texto
     return False, "no se pudo entrar con la llave"
+
+
+# ── con la contraseña de root que le dio el proveedor (C-0517, 28-nov) ──────
+#
+# 🔴 La contraseña la teclea ella en un campo del chat y la usa este proceso,
+# una vez, para dejar su llave: nunca se escribe en disco, ni en el estado, ni
+# en un evento, y Claude no la ve (no pasa por ningún turno). Llega a `ssh`
+# por SSH_ASKPASS: un programa de una línea que la lee de una tubería con
+# nombre (un FIFO: el dato vive en la memoria del núcleo, no en el disco) y que
+# sólo contesta a la PRIMERA pregunta. Sin `sshpass`, que no suele estar.
+# Si ssh pregunta algo más —«cambia tu contraseña» en el primer acceso—, el
+# programa apunta la pregunta y corta ese ssh (si no, OpenSSH sigue pidiendo
+# la nueva una y otra vez, medido contra el servidor falso), y eso se le dice
+# en llano.
+
+_ASKPASS = """#!/bin/sh
+d=$(dirname "$0")
+if [ ! -e "$d/usada" ]; then : > "$d/usada"; head -n 1 "$d/tubo"; exit 0; fi
+printf '%s\\n' "$1" >> "$d/pidio"
+kill "$PPID" 2>/dev/null
+exit 1
+"""
+#: Lo que pide un proveedor que obliga a cambiarla en el primer acceso.
+_CAMBIARLA = re.compile(r"change your password|password (has )?expired|must change|new password|"
+                        r"current password|old password|\(current\)", re.I)
+#: Lo que se ejecuta allí, con la llave pública por la entrada: sólo añade
+#: esa línea si falta, y deja ~/.ssh y authorized_keys como los quiere sshd.
+_DEJAR_LLAVE = ("umask 077; mkdir -p ~/.ssh && touch ~/.ssh/authorized_keys && chmod 700 ~/.ssh && "
+                "chmod 600 ~/.ssh/authorized_keys && { IFS= read -r k; grep -qxF \"$k\" ~/.ssh/authorized_keys || "
+                "printf '%s\\n' \"$k\" >> ~/.ssh/authorized_keys; }")
+
+
+def poner_con_contrasena(alias: str, contrasena: str, espera: float = 40) -> tuple[bool, str]:
+    """Entra una vez con la contraseña de root y deja la llave de `alias` en
+    su `authorized_keys`; después comprueba que la llave entra."""
+    if not es_alias(alias) or de(alias) is None:
+        return False, "ese servidor no está agregado en esta computadora"
+    if not contrasena or "\n" in contrasena or "\r" in contrasena or len(contrasena) > 1024:
+        return False, "pega la contraseña en una línea, tal como te la dio tu proveedor"
+    llave = publica(alias)
+    if not llave:
+        return False, "este servidor no tiene llave en esta computadora: agrégalo otra vez"
+    # En ~/.ssh (700): un /tmp montado `noexec` no dejaría ejecutar el programa.
+    carpeta().mkdir(mode=0o700, parents=True, exist_ok=True)
+    d = Path(tempfile.mkdtemp(prefix=".estudio-una-vez-", dir=carpeta()))
+    escritor = None
+    try:
+        programa = d / "contestar"
+        programa.write_text(_ASKPASS)
+        programa.chmod(0o700)
+        os.mkfifo(d / "tubo", 0o600)
+        # O_RDWR no se bloquea esperando a quien lea, y mientras siga abierto
+        # el dato espera en la tubería; al cerrarlo, desaparece.
+        escritor = os.open(d / "tubo", os.O_RDWR)
+        os.write(escritor, contrasena.encode() + b"\n")
+        entorno = {k: v for k, v in os.environ.items() if k not in ("SSH_AUTH_SOCK",)}
+        entorno.update(SSH_ASKPASS=str(programa), SSH_ASKPASS_REQUIRE="force", DISPLAY=entorno.get("DISPLAY", ":0"))
+        orden = _ssh_base() + [
+            "-T", "-o", "BatchMode=no", "-o", "PubkeyAuthentication=no",
+            "-o", "PreferredAuthentications=keyboard-interactive,password", "-o", "NumberOfPasswordPrompts=1",
+            "-o", "ConnectTimeout=15", "-o", "StrictHostKeyChecking=accept-new", "-o", "ClearAllForwardings=yes",
+            "-o", "PermitLocalCommand=no", "-o", "ProxyCommand=none", alias, _DEJAR_LLAVE]
+        try:
+            # Su propia sesión: sin terminal, ssh pregunta al programa y no a una tty.
+            r = subprocess.run(orden, input=llave + "\n", capture_output=True, text=True, timeout=espera,
+                               env=entorno, start_new_session=True)
+        except subprocess.TimeoutExpired:
+            return False, "el servidor tardó demasiado en contestar: vuelve a probar en un minuto"
+        except OSError as exc:
+            return False, f"falta ssh en esta computadora ({exc})"
+        pidio = (d / "pidio").read_text() if (d / "pidio").exists() else ""
+        if r.returncode != 0:
+            salida = r.stderr + r.stdout
+            if _CAMBIARLA.search(pidio) or _CAMBIARLA.search(salida):
+                return False, ("tu proveedor pide cambiar la contraseña de root la primera vez que se entra. "
+                               "Entra una vez en la consola de su panel, cámbiala, y vuelve aquí con la nueva; "
+                               "o usa «Lo hago yo» y pega la llave")
+            if "Permission denied" in salida or (d / "usada").exists():
+                return False, ("la contraseña no entró: revisa que sea la de root que te dio el proveedor, "
+                               "copiada entera. Si tu proveedor no deja entrar a root con contraseña, usa "
+                               "«Lo hago yo» y pega la llave")
+            for claves, texto in _TRADUCCION[2:]:
+                if any(c in salida for c in claves):
+                    return False, texto
+            return False, "no se pudo entrar con la contraseña"
+    finally:
+        if escritor is not None:
+            os.close(escritor)
+        for f in d.iterdir():
+            f.unlink()
+        d.rmdir()
+    entra, motivo = comprobar(alias)
+    if not entra:
+        return False, "dejé la llave, pero todavía no entra con ella: " + motivo
+    return True, "Listo: dejé tu llave en el servidor y ya entro con ella, sin contraseña."
+
+
+#: Lo que se hace allí para cerrar la entrada con contraseña: un archivo en
+#: sshd_config.d que va ANTES que el de cloud-init (gana el primero), se
+#: valida con `sshd -t` y, si no valida, se quita. Nunca se toca sshd_config.
+_CERRAR = r"""set -u
+d=${1:-/etc/ssh/sshd_config.d}
+[ -d "$d" ] || { echo "sin-carpeta"; exit 3; }
+f="$d/00-estudio-sin-contrasena.conf"
+printf '# Lo escribe el estudio: se entra sólo con llave. Bórralo para volver a usar contraseña.
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+' > "$f.nuevo"
+mv "$f.nuevo" "$f"
+if ! sshd -t >/dev/null 2>&1; then rm -f "$f"; echo "no-valida"; exit 4; fi
+systemctl try-reload-or-restart ssh >/dev/null 2>&1 || systemctl try-reload-or-restart sshd >/dev/null 2>&1 || true
+echo hecho
+"""
+
+
+def cerrar_contrasena(alias: str) -> tuple[bool, str]:
+    """Tras dejar la llave, con su sí: que el servidor no acepte contraseñas.
+    Sólo si la llave entra (si no, la dejaría fuera)."""
+    entra, motivo = comprobar(alias)
+    if not entra:
+        return False, "antes tiene que entrar con la llave: " + motivo
+    destino = os.environ.get("ESTUDIO_SSHD_DIR") or ""   # las pruebas; en un VPS, el de siempre
+    orden = _ssh_base() + ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ClearAllForwardings=yes",
+                           "-o", "PermitLocalCommand=no", "-o", "ProxyCommand=none", alias,
+                           "sh -s" + (" " + _comillas(destino) if destino else "")]
+    try:
+        r = subprocess.run(orden, input=_CERRAR, capture_output=True, text=True, timeout=ESPERA_S)
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return False, f"no se pudo llegar al servidor ({exc})"
+    if r.returncode != 0 or "hecho" not in r.stdout:
+        if "sin-carpeta" in r.stdout:
+            return False, "este servidor no tiene /etc/ssh/sshd_config.d: lo dejo como estaba"
+        if "no-valida" in r.stdout:
+            return False, "el servidor no aceptó el cambio: lo dejo como estaba"
+        return False, "no se pudo cambiar: lo dejo como estaba"
+    entra, motivo = comprobar(alias)
+    if not entra:
+        return False, "lo cambié, pero ahora no entro con la llave: " + motivo
+    return True, "Hecho: ya sólo se entra con tu llave. La contraseña de root sigue sirviendo en la consola de tu proveedor."
+
+
+def _comillas(texto: str) -> str:
+    return "'" + texto.replace("'", "'\\''") + "'"
 
 
 def cambiar_direccion(alias: str, direccion: str) -> None:

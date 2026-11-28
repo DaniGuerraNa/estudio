@@ -1675,6 +1675,15 @@ def accion_servidor(p: Proyecto, datos: dict) -> dict:
         if accion == "direccion":
             servidores.cambiar_direccion(str(datos.get("servidor") or ""), str(datos.get("direccion") or ""))
             return {"ok": True}
+        if accion == "contrasena":
+            # Su contraseña de root, una vez y desde este proceso: no se guarda
+            # en ningún sitio ni pasa por Claude (servidores.poner_con_contrasena).
+            entra, motivo = servidores.poner_con_contrasena(str(datos.get("servidor") or ""),
+                                                            str(datos.get("contrasena") or ""))
+            return {"ok": True, "entra": entra, "motivo": motivo}
+        if accion == "cerrar_contrasena":
+            hecho, motivo = servidores.cerrar_contrasena(str(datos.get("servidor") or ""))
+            return {"ok": True, "hecho": hecho, "motivo": motivo}
     except servidores.NoSePudo as exc:
         raise ValueError(str(exc)) from exc
     if accion == "tarjeta":

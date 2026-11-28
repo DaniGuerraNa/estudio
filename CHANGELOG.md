@@ -16,9 +16,15 @@
   - ¿Ya tienes uno? Si no, Claude te explica qué contratar: un VPS con
     Ubuntu 24.04 o más nuevo, de 1 a 2 GB, cerca de quien la va a usar.
   - «Agregar mi servidor»: un nombre y su dirección. El estudio le hace una
-    llave y te la enseña con un botón «Copiar», para pegarla en «SSH keys»
-    del panel de tu proveedor (o una línea para su consola).
-  - «Ya la pegué» comprueba que entra, y si no, te dice qué revisar.
+    llave, y tú eliges cómo dársela:
+    - **«Lo hago yo»**: te la enseña con un botón «Copiar», para pegarla en
+      «SSH keys» del panel de tu proveedor (o una línea para su consola), y
+      «Ya la pegué» comprueba que entra.
+    - **«Hazlo tú»**: pegas la contraseña de root que te dio el proveedor en
+      un campo del chat. El estudio la usa una sola vez para dejar la llave,
+      no la guarda en ningún sitio y Claude no la ve. Después te ofrece
+      cerrar la entrada con contraseña (recomendado), sin hacerlo si no
+      quieres. Si tu proveedor pide cambiarla la primera vez, te lo dice.
   - «🚀 Publicar en …»: ése es tu sí. Claude hace los pasos y tú ves cada
     uno: «Conectándome a tu servidor», «Instalando Docker», «Levantando tu
     app»… hasta «✓ Lista en https://…».

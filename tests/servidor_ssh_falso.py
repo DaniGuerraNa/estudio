@@ -30,13 +30,28 @@ import asyncssh
 
 
 class Servidor(asyncssh.SSHServer):
-    def __init__(self, llaves: str):
+    def __init__(self, llaves: str, casa: Path, contrasena: str | None = None, caducada: bool = False):
         self.llaves = llaves
+        self.casa = casa
+        self.contrasena = contrasena
+        self.caducada = caducada
 
     def begin_auth(self, username: str) -> bool:
         return True
 
+    # Con `--contrasena`, como un VPS recién creado: root entra con la que dio
+    # el proveedor. Con `--caducada`, además pide cambiarla al entrar.
     def password_auth_supported(self) -> bool:
+        return self.contrasena is not None
+
+    def validate_password(self, username: str, password: str) -> bool:
+        if password != self.contrasena:
+            return False
+        if self.caducada:
+            raise asyncssh.PasswordChangeRequired("You are required to change your password immediately")
+        return True
+
+    def change_password(self, username: str, old_password: str, new_password: str) -> bool:
         return False
 
     def kbdint_auth_supported(self) -> bool:
@@ -46,8 +61,13 @@ class Servidor(asyncssh.SSHServer):
         return True
 
     def validate_public_key(self, username: str, key) -> bool:
-        autorizadas = asyncssh.read_authorized_keys(self.llaves)
-        return autorizadas.validate(key, username, "127.0.0.1", "127.0.0.1") is not None
+        # Las de --llaves y las que se dejen en ~/.ssh/authorized_keys de su HOME.
+        for archivo in (Path(self.llaves), self.casa / ".ssh" / "authorized_keys"):
+            if archivo.is_file() and archivo.read_text().strip():
+                autorizadas = asyncssh.read_authorized_keys(str(archivo))
+                if autorizadas.validate(key, username, "127.0.0.1", "127.0.0.1") is not None:
+                    return True
+        return False
 
 
 def crear(raiz: Path, programas: str | None):
@@ -77,7 +97,7 @@ async def principal(a) -> None:
     if not clave_host.exists():
         asyncssh.generate_private_key("ssh-ed25519").write_private_key(str(clave_host))
     servidor = await asyncssh.create_server(
-        lambda: Servidor(a.llaves), "127.0.0.1", a.puerto, server_host_keys=[str(clave_host)],
+        lambda: Servidor(a.llaves, raiz / "home", a.contrasena, a.caducada), "127.0.0.1", a.puerto, server_host_keys=[str(clave_host)],
         process_factory=crear(raiz, a.bin), encoding=None, sftp_factory=True, allow_scp=True)
     puerto = servidor.sockets[0].getsockname()[1]
     print(puerto, flush=True)
@@ -90,6 +110,8 @@ def main() -> None:
     ap.add_argument("--raiz", required=True)
     ap.add_argument("--bin")
     ap.add_argument("--puerto", type=int, default=0)
+    ap.add_argument("--contrasena", help="la de root, para entrar con contraseña")
+    ap.add_argument("--caducada", action="store_true", help="y pide cambiarla al entrar")
     a = ap.parse_args()
     try:
         asyncio.run(principal(a))
