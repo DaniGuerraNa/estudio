@@ -17,7 +17,8 @@
   pasos por SSH, pidiéndote permiso para cada uno. Un VPS vacío (Ubuntu
   24.04 o más nuevo, o Debian 12) se prepara entero: Docker, Caddy con
   HTTPS y el cortafuegos, sólo lo que falte. Si tu servidor ya tiene cosas,
-  no se reinstala ni se toca nada de lo suyo.
+  no se reinstala ni se toca nada de lo suyo, y el cortafuegos no se
+  enciende sin preguntarte por lo que ya escucha hacia fuera.
 - **Cada app con su carpeta, su puerto y sus límites** en el servidor
   (`/srv/estudio/<app>/`, sólo en 127.0.0.1, 256 MB y media CPU por
   servicio), y su compose se revisa antes de levantarla.

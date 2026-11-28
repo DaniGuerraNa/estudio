@@ -48,6 +48,13 @@ if hay ufw; then
 else
   linea ufw "no"
 fi
+# Lo que escucha hacia fuera: con el cortafuegos apagado, encenderlo lo
+# cortaría (instalar.sh lo frena y pide elegir).
+if hay ss; then
+  fuera=$(ss -ltnH 2>/dev/null | awk '{print $4}' | grep -vE '^(127\.|\[::1\]|::1:)' \
+          | sed -nE 's/.*:([0-9]+)$/\1/p' | sort -un | tr '\n' ' ')
+  linea escuchando "${fuera:-nada} (puertos abiertos hacia fuera)"
+fi
 hay tailscale && linea tailscale "sí (no se toca)"
 hay git && linea git "$(git --version | awk '{print $3}')" || linea git "no"
 hay python3 && linea python3 "$(python3 -c 'import sys; print(sys.version.split()[0])')" || linea python3 "no"

@@ -73,7 +73,7 @@ Todo va por `bash <kit>/herramientas/servidor.sh <alias> <orden>`:
 | Orden | Qué hace |
 |---|---|
 | `mirar` | Qué hay: sistema, si se entra como root, Docker, quién ocupa el 80 y el 443, Caddy, ufw, Tailscale, memoria, otras apps. **No cambia nada.** Siempre lo primero. Si la línea `usuario` dice que NO es root, para ahí: dile que el servidor tiene que dejar entrar a root (en su panel, al crearlo) y no sigas. |
-| `instalar docker\|caddy\|cortafuegos` | Sólo lo que falte. Del cortafuegos sólo **añade** SSH, 80 y 443: nunca lo apaga ni borra una regla. |
+| `instalar docker\|caddy\|cortafuegos` | Sólo lo que falte. Del cortafuegos sólo **añade** SSH, 80 y 443: nunca lo apaga ni borra una regla. Si está apagado y hay otros puertos escuchando hacia fuera, se para y pide `--abrir <puertos>` o `--cerrar-los-demas`. |
 | `preparar <app>` | Su carpeta `/srv/estudio/<app>/`, el repositorio al que se hace push y su puerto propio. |
 | `publicar <app>` | `git push` de lo guardado a ese repositorio; el servidor lo construye y lo levanta. |
 | `env <app> desde-ejemplo` | Las claves de `.env.ejemplo` que falten, con su valor de ejemplo. |
@@ -92,7 +92,11 @@ Al empezar, y cada vez que cambie algo, dilo al estudio:
 
 1. `mirar`. Si falta Docker, `instalar docker`. Si el 80 y el 443 están
    libres y no hay Caddy, `instalar caddy`. Si ufw no está o no tiene 80 y
-   443, `instalar cortafuegos`.
+   443, `instalar cortafuegos`. Si ufw está apagado y `mirar` enseña en
+   `escuchando` otros puertos que el 22, el 80 y el 443, encenderlo los
+   cortaría: pregúntale cuáles usa alguien de fuera y pasa
+   `--abrir 8080,9000` con ésos, o `--cerrar-los-demas` si te dice que
+   ninguno. Sin eso, la orden se para y lo dice.
 2. `preparar <app>`, `publicar <app>` (la primera vez dirá que falta el
    `.env`), `env <app> desde-ejemplo`, `env <app> generar …` por cada
    secreto que la app se inventa, `env <app> poner …` por cada uno que sólo
@@ -125,9 +129,10 @@ se tocan. Después `estado <app>` y la comprobación desde fuera.
 ### Quitar del servidor
 
 `quitar <app>` para la app y la saca del proxy, sin borrar su base. Borrar
-del todo (`quitar <app> --borrar-datos`) sólo con una tarjeta `decide` y su
-sí explícito: deja una copia de la carpeta, pero **no** de los volúmenes de
-Docker.
+del todo (`quitar <app> --borrar-datos`) sólo si ella lo pide con esas
+palabras en esta ventana, y después de decirle en llano que sus datos se
+pierden: deja una copia de la carpeta, pero **no** de los volúmenes de
+Docker. Sin esa petición, nunca.
 
 ## Lo que no se hace
 

@@ -154,6 +154,26 @@ class TestRevisarCompose(unittest.TestCase):
             with self.subTest(nombre):
                 self.assertTrue(self.errores(self.config(**web)), nombre)
 
+    def test_tampoco_por_las_puertas_de_atras_de_compose(self):
+        """Lo que monta algo del servidor sin pasar por `volumes` del servicio."""
+        dentro = f"{self.CARPETA}/app/datos"
+        casos = {
+            "volumen que es un bind": {"volumes": {"datos": {"driver_opts": {"type": "none", "o": "bind", "device": "/etc"}}}},
+            "secreto de fuera": {"secrets": {"s": {"file": "/root/.ssh/id_ed25519"}}},
+            "config de fuera": {"configs": {"c": {"file": "/etc/shadow"}}},
+        }
+        for nombre, arriba in casos.items():
+            with self.subTest(nombre):
+                self.assertTrue(self.errores({**self.config(), **arriba}), nombre)
+        for nombre, web in {"volumes_from": {"volumes_from": ["otro-contenedor"]},
+                            "sysctls": {"sysctls": {"net.ipv4.ip_forward": "1"}}}.items():
+            with self.subTest(nombre):
+                self.assertTrue(self.errores(self.config(**web)), nombre)
+        # Lo suyo sí pasa: un secreto y un volumen dentro de su carpeta.
+        propio = {**self.config(), "secrets": {"s": {"file": f"{dentro}/clave"}},
+                  "volumes": {"datos": {"driver_opts": {"type": "none", "o": "bind", "device": dentro}}}}
+        self.assertEqual(self.errores(propio), [])
+
     def test_un_puerto_abierto_a_internet_no_pasa_porque_docker_se_salta_ufw(self):
         abierto = self.config(ports=[{"host_ip": "", "target": 8000, "published": "8100"}])
         self.assertIn("internet", self.errores(abierto)[0])
@@ -167,6 +187,64 @@ class TestRevisarCompose(unittest.TestCase):
         self.assertEqual(self.errores(c, red="web"), [])
         lim = revisar_compose.limites(c, "demo", "256m", "0.5", red="web")
         self.assertEqual(lim["services"]["web"]["networks"]["web"], {"aliases": ["estudio-demo"]})
+
+
+class TestCortafuegos(ConRaiz):
+    """`instalar cortafuegos` con `id`, `ufw`, `ss` y `sshd` falsos: lo que
+    haría en un servidor de verdad se apunta en un registro y no se hace."""
+
+    def setUp(self):
+        super().setUp()
+        if not Path("/etc/os-release").read_text().count("ID=ubuntu") + \
+                Path("/etc/os-release").read_text().count("ID=debian"):
+            self.skipTest("instalar.sh sólo arranca en Ubuntu o Debian")
+        self.ufw_log = self.tmp / "ufw.log"
+        self.escucha = self.tmp / "escucha"
+        falsos = {
+            "id": '[ "$1" = "-u" ] && echo 0 || echo root',
+            "sshd": 'echo "port 22"',
+            "ss": f'cat {self.escucha}',
+            "ufw": f'echo "$*" >> {self.ufw_log}; [ "$1" = status ] && echo "Status: inactive"; exit 0',
+        }
+        for nombre, cuerpo in falsos.items():
+            (self.bin / nombre).write_text(f"#!/bin/sh\n{cuerpo}\n")
+            (self.bin / nombre).chmod(0o755)
+
+    def escuchando(self, *direcciones):
+        self.escucha.write_text("".join(f"LISTEN 0 4096 {d} 0.0.0.0:*\n" for d in direcciones))
+
+    def ufw(self):
+        return self.ufw_log.read_text().splitlines() if self.ufw_log.exists() else []
+
+    def test_con_otro_servicio_abierto_no_lo_enciende_y_dice_como_elegir(self):
+        self.escuchando("0.0.0.0:22", "0.0.0.0:25565", "127.0.0.1:5432", "[::]:8080", "[::1]:631")
+        r = self.orden("instalar.sh", "cortafuegos")
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertIn("8080 25565", r.stderr)
+        self.assertIn("--abrir 8080,25565", r.stdout)
+        self.assertNotIn("--force enable", " ".join(self.ufw()))
+
+    def test_con_abrir_los_deja_abiertos_y_lo_enciende(self):
+        self.escuchando("0.0.0.0:22", "0.0.0.0:25565")
+        r = self.orden("instalar.sh", "cortafuegos", "--abrir", "25565")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("allow 25565/tcp", self.ufw())
+        self.assertIn("allow 22/tcp", self.ufw())
+        self.assertIn("--force enable", self.ufw())
+
+    def test_vacio_lo_enciende_sin_preguntar_y_nunca_lo_apaga(self):
+        self.escuchando("0.0.0.0:22")
+        r = self.orden("instalar.sh", "cortafuegos")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.ufw()[-1], "status")
+        for linea in self.ufw():
+            self.assertNotRegex(linea, r"disable|delete|reset|deny 22")
+
+    def test_un_abrir_que_no_son_puertos_no_hace_nada(self):
+        self.escuchando("0.0.0.0:22")
+        r = self.orden("instalar.sh", "cortafuegos", "--abrir", "22;reboot")
+        self.assertEqual(r.returncode, 2)
+        self.assertNotIn("--force enable", self.ufw())
 
 
 class TestEnv(ConRaiz):

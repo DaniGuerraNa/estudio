@@ -1387,9 +1387,15 @@ def concedible(orden: str) -> bool:
         return False
     if ".claude" in orden or ".git/" in orden or orden.split()[0] in _NUNCA_CON_BOTON:
         return False
-    for regla in PROHIBIDOS:
+    # 🔴 También lo del turno: su `deny` sólo mira cómo empieza la orden, y
+    # `env git push` o `bash -c "ssh …"` lo esquivan. Publicar es cosa de la
+    # ventana del hub, nunca de un botón del chat (C-0517, decisión 468).
+    for regla in PROHIBIDOS + PROHIBIDOS_TURNO:
         if regla.startswith("Bash(") and regla[5:].removesuffix(":*)").removesuffix(")") in orden:
             return False
+    nombres = {palabra.rsplit("/", 1)[-1] for palabra in re.findall(r"[^\s'\"]+", orden)}
+    if nombres & {"ssh", "scp", "servidor.sh"}:
+        return False
     return True
 
 
