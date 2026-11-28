@@ -419,6 +419,44 @@ exit 0""",
         self.assertNotIn("install", self.apt())
 
 
+class TestAptOcupadoDeVerdad(unittest.TestCase):
+    """28-nov, VPS real de Debian 12 sin `fuser`: `pgrep -x unattended-upgr`
+    casaba con `unattended-upgrade-shutdown --wait-for-signal`, que corre
+    siempre, y el kit esperaba 10 min en vano. Ahora se mira el cerrojo."""
+
+    def _funcion(self):
+        texto = (RAIZ / "servidor" / "instalar.sh").read_text()
+        ini = texto.index("lock_tomado() {")
+        fin = texto.index("\nPY\n}", ini) + len("\nPY\n}")
+        return texto[ini:fin]
+
+    def test_un_cerrojo_tomado_cuenta_y_uno_libre_no(self):
+        import fcntl
+        with tempfile.TemporaryDirectory() as d:
+            ruta = Path(d) / "lock-frontend"
+            ruta.write_text("")
+            prueba = self._funcion() + '\nlock_tomado "$1" && echo tomado || echo libre\n'
+            libre = subprocess.run(["bash", "-c", prueba, "x", str(ruta)], capture_output=True, text=True)
+            self.assertEqual(libre.stdout.strip(), "libre")
+            # dpkg lo toma con fcntl; desde otro proceso, como dpkg.
+            ocupa = subprocess.Popen([sys.executable, "-c",
+                                      "import fcntl,os,sys,time; fd=os.open(sys.argv[1], os.O_RDWR); "
+                                      "fcntl.lockf(fd, fcntl.LOCK_EX); print('ya', flush=True); time.sleep(30)",
+                                      str(ruta)], stdout=subprocess.PIPE, text=True)
+            try:
+                self.assertEqual(ocupa.stdout.readline().strip(), "ya")
+                tomado = subprocess.run(["bash", "-c", prueba, "x", str(ruta)], capture_output=True, text=True)
+                self.assertEqual(tomado.stdout.strip(), "tomado")
+            finally:
+                ocupa.kill(); ocupa.wait()
+
+    def test_ya_no_busca_el_nombre_cortado_que_casa_con_el_vigilante_del_apagado(self):
+        texto = (RAIZ / "servidor" / "instalar.sh").read_text()
+        codigo = "\n".join(l for l in texto.splitlines() if not l.lstrip().startswith("#"))
+        self.assertNotIn("unattended-upgr'", codigo)
+        self.assertIn("/usr/bin/unattended-upgrade( |$)", codigo)
+
+
 class TestSwap(ConRaiz):
     def setUp(self):
         super().setUp()
