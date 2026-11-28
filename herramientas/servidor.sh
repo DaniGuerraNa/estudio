@@ -55,9 +55,13 @@ fi
 app_valida() { [[ "${1:-}" =~ ^[a-z0-9][a-z0-9-]{0,39}$ ]] || { echo "✗ «${1:-}» no sirve como nombre de app" >&2; exit 2; }; }
 
 # Sube `servidor/` del kit a <raíz>/_kit: así lo que corre allí es de esta versión.
+# 🔴 De root y sin el dueño de aquí: root lo ejecuta, y con el uid de esta
+# máquina (el 1000) quedaría a nombre del primer usuario del VPS (`ubuntu` en
+# muchas imágenes), que podría cambiarlo. Medido el 28-nov con el claude real:
+# sin `--no-same-owner`, un servidor que no tiene ese uid ni lo desempaqueta.
 subir() {
-  tar -C "$KIT/servidor" -cf - . | "${SSH[@]}" "$alias_" \
-    "mkdir -p $(q "$RAIZ/_kit") && chmod 700 $(q "$RAIZ") && tar -C $(q "$RAIZ/_kit") -xf -"
+  tar -C "$KIT/servidor" --exclude=__pycache__ --owner=0 --group=0 --numeric-owner -cf - . | "${SSH[@]}" "$alias_" \
+    "mkdir -p $(q "$RAIZ/_kit") && chmod 700 $(q "$RAIZ") && tar -C $(q "$RAIZ/_kit") --no-same-owner -xf -"
 }
 
 case "$orden" in

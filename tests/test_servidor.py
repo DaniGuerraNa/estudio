@@ -568,6 +568,18 @@ class TestDePuntaAPunta(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual((self.srv / "nota.txt").read_text(), "hola servidor\n")
 
+    def test_lo_que_se_sube_al_servidor_va_a_nombre_de_root(self):
+        """Root ejecuta `_kit`: a nombre del uid de esta máquina sería del
+        primer usuario del VPS. Y un servidor sin ese uid ni lo desempaquetaba
+        (medido con el claude real el 28-nov)."""
+        texto = ENVOLTORIO.read_text()
+        subir = texto[texto.index("subir() {"):texto.index("\n}\n", texto.index("subir() {"))]
+        self.assertIn("--owner=0 --group=0 --numeric-owner", subir)
+        self.assertIn("--no-same-owner -xf", subir)
+        r = subprocess.run(f"tar -C {SERVIDOR} --owner=0 --group=0 --numeric-owner -cf - . | tar -tvf -",
+                           shell=True, capture_output=True, text=True)
+        self.assertTrue(r.stdout and all(" 0/0 " in l for l in r.stdout.splitlines()), r.stdout[:300])
+
     def test_sin_la_llave_no_se_entra(self):
         otra = self.tmp / "otra"
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(otra)], check=True)
