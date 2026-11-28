@@ -4,6 +4,8 @@
 #   bash env.sh <app> desde-ejemplo        crea las claves que pide .env.ejemplo y aún no están
 #   bash env.sh <app> generar <CLAVE> [n]  un valor al azar de n bytes (32), que no sale de aquí
 #   bash env.sh <app> poner <CLAVE>        el valor por la entrada estándar (una línea)
+#   bash env.sh <app> fijar <CLAVE> <valor> un valor que NO es secreto (su dirección web):
+#                                          sólo en una clave vacía o que no está; nunca pisa
 #   bash env.sh <app> hay <CLAVE>          «sí» si tiene valor, «no» si no: nunca el valor
 #   bash env.sh <app> claves               qué claves tiene, con o sin valor: sin valores
 #
@@ -59,6 +61,19 @@ case "$orden" in
     [[ -n "${valor:-}" ]] || { mal "no llegó ningún valor: no se cambia nada"; exit 1; }
     poner_valor "$valor"
     bien "$clave puesta (no se enseña)" ;;
+  fijar)
+    # Lo que no es secreto —ALLOWED_HOSTS, la URL de la app— lo pone Claude,
+    # que no puede leer ni escribir el .env (medido con el claude real el
+    # 28-nov: sin esto le pedía a ella que pegara su propia dirección). Nunca
+    # sobre una clave con valor: ésa puede ser de ella.
+    validar_clave
+    valor="${4:-}"
+    [[ -n "$valor" && "$valor" != *$'\n'* && ${#valor} -le 500 ]] || { mal "fijar: un valor de una línea"; exit 2; }
+    if [[ -f "$f" ]] && grep -q "^$clave=." "$f"; then
+      mal "$clave ya tiene valor: no se pisa (si hay que cambiarlo, que lo ponga ella con la tarjeta)"; exit 1
+    fi
+    poner_valor "$valor"
+    bien "$clave=$valor" ;;
   hay)
     validar_clave
     if [[ -f "$f" ]] && grep -q "^$clave=." "$f"; then echo "sí"; else echo "no"; fi ;;
@@ -68,5 +83,5 @@ case "$orden" in
       [[ "$linea" =~ ^([A-Z_][A-Z0-9_]*)=(.*)$ ]] || continue
       if [[ -n "${BASH_REMATCH[2]}" ]]; then echo "${BASH_REMATCH[1]}: con valor"; else echo "${BASH_REMATCH[1]}: vacía"; fi
     done < "$f" ;;
-  *) mal "orden desconocida: desde-ejemplo, generar, poner, hay o claves"; exit 2 ;;
+  *) mal "orden desconocida: desde-ejemplo, generar, poner, fijar, hay o claves"; exit 2 ;;
 esac

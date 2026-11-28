@@ -5,9 +5,9 @@
 #   bash servidor.sh <alias> instalar docker|caddy|cortafuegos [--abrir 8080,9000 | --cerrar-los-demas]   sólo lo que falte
 #   bash servidor.sh <alias> preparar <app> [--memoria 256m] [--cpus 0.5]
 #   bash servidor.sh <alias> publicar <app>           git push de la rama actual a main; la levanta
-#   bash servidor.sh <alias> env <app> desde-ejemplo|generar|poner|hay|claves [CLAVE] [n]   (poner: --stdin si lo manda el estudio)
+#   bash servidor.sh <alias> env <app> desde-ejemplo|generar|poner|fijar|hay|claves [CLAVE] [n|valor]   (poner: --stdin si lo manda el estudio)
 #   bash servidor.sh <alias> reconstruir <app>        la levanta otra vez (tras escribir su .env)
-#   bash servidor.sh <alias> sitio <app> <dominio> [--contenedor N --dir D --red R]
+#   bash servidor.sh <alias> sitio <app> <dominio>|--prueba [--contenedor N --dir D --red R]
 #   bash servidor.sh <alias> estado <app>             en qué quedó y lo último que dijo
 #   bash servidor.sh <alias> quitar <app> [--borrar-datos]
 #
@@ -104,7 +104,18 @@ case "$orden" in
   reconstruir)
     app_valida "${1:-}"; subir; remoto bash "$RAIZ/_kit/construir.sh" "$1" ;;
   sitio)
-    app_valida "${1:-}"; subir; remoto bash "$RAIZ/_kit/sitio.sh" "$@" ;;
+    app_valida "${1:-}"
+    if [[ "${2:-}" == --prueba ]]; then
+      # Sin dominio: `<app>.<ip-con-guiones>.sslip.io`, que lleva a su IP. La
+      # IP la sabe ~/.ssh/config, no Claude (decisión 482): se arma aquí. Medido
+      # con el claude real el 28-nov: sin esto le pedía a ella la IP.
+      ip=$(ssh -G "$alias_" 2>/dev/null | awk '$1 == "hostname" {print $2; exit}')
+      [[ "$ip" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || {
+        echo "✗ su servidor no está dado de alta con una IP (es «${ip:-?}»): la dirección de prueba necesita una; usa su dominio" >&2; exit 1; }
+      set -- "$1" "$1.${ip//./-}.sslip.io" "${@:3}"
+      echo "· dirección de prueba: https://$2"
+    fi
+    subir; remoto bash "$RAIZ/_kit/sitio.sh" "$@" ;;
   estado)
     app_valida "${1:-}"
     remoto bash -c 'cut -d" " -f2- "$0/estado" 2>/dev/null || echo "no está en este servidor"; tail -n 20 "$0/ultimo.log" 2>/dev/null; true' "$RAIZ/$1" ;;
