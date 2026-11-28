@@ -265,9 +265,10 @@ body.te-toca .estado-claude { color: var(--toca); }
 .adjuntos { display: flex; gap: 8px; flex-wrap: wrap; padding: 0 16px 8px; }
 .adjuntos .adj { position: relative; width: 64px; height: 64px; border-radius: var(--r-chico); border: 1px solid var(--borde); background: var(--hundido); overflow: hidden; flex: none; }
 .adjuntos .adj img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.adjuntos .quitar { position: absolute; top: 3px; right: 3px; width: 22px; height: 22px; border-radius: 50%; border: 0; padding: 0; font-size: 12px; line-height: 22px; background: var(--texto); color: var(--lienzo); opacity: .85; }
+.adjuntos .quitar { position: absolute; top: 3px; right: 3px; width: 26px; height: 26px; border-radius: 50%; border: 0; padding: 0; font-size: 13px; line-height: 26px; background: var(--texto); color: var(--lienzo); opacity: .85; }
 .adjuntos .quitar:hover { opacity: 1; }
 .aviso-adjunto { margin: 0 16px 8px; padding: 8px 11px; border-radius: var(--r-chico); background: var(--malo-suave); color: var(--malo); font-size: 13px; overflow-wrap: anywhere; }
+.aviso-adjunto.subiendo { background: var(--hundido); color: var(--texto-2); }
 .charla-dentro.soltando .escribir { background: var(--acento-suave); }
 .charla-dentro.soltando .escribir textarea { border-color: var(--acento); }
 .msg .fotos { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; margin-top: 6px; }

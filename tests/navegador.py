@@ -475,7 +475,7 @@ def imagenes(fallos, ancho, pg, tmp, ruta, capturas):
     entrada = llamadas[-1]["stdin"] if llamadas else ""
     comprobar(fallos, ancho, "Te adjunto estas imágenes: estudio/adjuntos/" in entrada and "míralas con Read" in entrada,
               "Claude recibe la ruta de cada imagen")
-    guardadas = sorted(x.suffix for x in (ruta / "estudio/adjuntos").iterdir())
+    guardadas = sorted(x.suffix for x in (ruta / "estudio/adjuntos").iterdir() if not x.name.startswith("."))
     comprobar(fallos, ancho, guardadas == [".jpg", ".png"], f"guardadas con su tipo de verdad ({guardadas})")
     desborde(fallos, ancho, pg, "las miniaturas del historial")
     time.sleep(0.3); pg.screenshot(path=str(capturas / f"{ancho}-2c-imagenes-mandadas.png"))

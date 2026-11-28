@@ -605,10 +605,22 @@ def guardar_adjunto(p: Proyecto, datos: bytes) -> str:
             raise ValueError("Es un SVG, y esos no se aceptan porque pueden llevar código dentro. Mándala como PNG o JPG (una captura de pantalla sirve).")
         raise ValueError("No es una imagen PNG, JPG, WebP o GIF (lo miré por dentro, no por el nombre).")
     p.adjuntos.mkdir(parents=True, exist_ok=True)
+    # Fuera de git también en un proyecto añadido, cuyo .gitignore no es del
+    # estudio: un `*` dentro de la carpeta vale en cualquier repositorio.
+    propio = p.adjuntos / ".gitignore"
+    if not propio.exists():
+        propio.write_text("# Las imágenes que mandas en el chat: no van a git.\n*\n", encoding="utf-8")
     fecha = datetime.now().strftime("%Y-%m-%d")
     with p.cerrojo():
         usados = [int(m.group(1)) for x in p.adjuntos.iterdir()
                   if (m := re.match(rf"^{fecha}-(\d+)\.", x.name))]
+        # El último número dado se apunta: si Claude borra la última imagen,
+        # su número no se reparte otra vez (el historial apuntaría a otra).
+        ultimo = p.adjuntos / ".ultimo"
+        with contextlib.suppress(OSError, ValueError):
+            dia, num = ultimo.read_text(encoding="utf-8").split()
+            if dia == fecha:
+                usados.append(int(num))
         n = max(usados, default=0) + 1
         if n > 9999:
             raise ValueError("Hoy ya se adjuntaron demasiadas imágenes en este proyecto.")
@@ -619,6 +631,7 @@ def guardar_adjunto(p: Proyecto, datos: bytes) -> str:
             f.flush()
             os.fsync(f.fileno())
         os.replace(temporal, p.adjuntos / nombre)
+        ultimo.write_text(f"{fecha} {n}\n", encoding="utf-8")
     return nombre
 
 
@@ -632,7 +645,8 @@ def validar_adjuntos(p: Proyecto, adjuntos) -> list[str]:
     if len(nombres) > ADJUNTOS_POR_MENSAJE:
         raise ValueError(f"Caben {ADJUNTOS_POR_MENSAJE} imágenes por mensaje.")
     for x in nombres:
-        if not p.ruta_adjunto(x):
+        # Tal cual los dio el estudio: ni `%2E` ni nada que haya que decodificar.
+        if not ADJUNTO_VALIDO.match(x) or not p.ruta_adjunto(x):
             raise ValueError("Una de las imágenes ya no está; vuelve a adjuntarla.")
     return nombres
 
@@ -2341,7 +2355,10 @@ class Manejador(BaseHTTPRequestHandler):
             return self._error(404, "No existe")
         if not self._origen_presente():
             return self._error(403, "Esto sólo se hace desde la página del estudio")
-        largo = int(self.headers.get("Content-Length") or 0)
+        try:
+            largo = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            raise ValueError("La imagen no llegó bien; vuelve a intentarlo.") from None
         if largo > ADJUNTO_MAXIMO:
             # Se lee y se tira, a trozos y sin guardarlo: cortar a mitad de
             # envío le daría al navegador un «error de red» en vez del motivo.
@@ -2352,7 +2369,11 @@ class Manejador(BaseHTTPRequestHandler):
                 while quedan > 0 and (trozo := self.rfile.read(min(quedan, 1 << 20))):
                     quedan -= len(trozo)
             return self._error(413, "Pesa más de 10 MB, que es el máximo por imagen.")
-        nombre = guardar_adjunto(p, self.rfile.read(largo) if largo > 0 else b"")
+        datos = self.rfile.read(largo) if largo > 0 else b""
+        if len(datos) != max(largo, 0):
+            # Cortada a mitad: los bytes mágicos van al principio y pasarían.
+            raise ValueError("La imagen llegó a medias; vuelve a intentarlo.")
+        nombre = guardar_adjunto(p, datos)
         return self._json({"ok": True, "nombre": nombre, "ruta": f"estudio/adjuntos/{nombre}"})
 
     def _post(self):
