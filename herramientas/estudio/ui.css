@@ -137,7 +137,7 @@ section#conversacion.activa { display: grid; grid-template-columns: minmax(0, 1f
 .publicar .fila a.boton { color: var(--texto); }
 .publicar .pub-servidor { margin: -4px 0 10px; }
 .publicar .fila button { font-size: 13.5px; }
-.pub-confirmar { margin-top: 10px; display: grid; gap: 8px; border: 1px solid var(--malo); background: var(--malo-suave); border-radius: 10px; padding: 10px 12px; }
+.pub-confirmar { margin-top: 10px; display: grid; gap: 8px; border: 1px solid var(--malo); background: var(--malo-suave); border-radius: var(--r-chico); padding: 10px 12px; }
 .boton.peligro { border-color: var(--malo); color: var(--malo); }
 /* La tarjeta del servidor y la del dato suyo (C-0517): dentro del chat. */
 .tarjeta-servidor .cuerpo-srv, .tarjeta-valor form { display: grid; gap: 8px; }
@@ -147,15 +147,15 @@ section#conversacion.activa { display: grid; grid-template-columns: minmax(0, 1f
 .tarjeta-servidor .fila { display: flex; gap: 8px; flex-wrap: wrap; }
 .tarjeta-servidor .ir-a, .tarjeta-servidor .cta { justify-self: start; }
 .lista-srv { display: grid; gap: 6px; }
-.lista-srv .srv { display: flex; align-items: center; justify-content: space-between; gap: 10px; border: 1px solid var(--borde); border-radius: 10px; padding: 8px 10px; background: var(--lienzo); }
+.lista-srv .srv { display: flex; align-items: center; justify-content: space-between; gap: 10px; border: 1px solid var(--borde); border-radius: var(--r-chico); padding: 8px 10px; background: var(--lienzo); }
 .lista-srv .srv.elegido { border-color: var(--azul); }
 .lista-srv .srv span { display: grid; min-width: 0; }
 .lista-srv .srv small { color: var(--texto-3); overflow-wrap: anywhere; }
-.copiar { display: grid; gap: 6px; border: 1px dashed var(--borde); border-radius: 10px; padding: 9px 10px; }
+.copiar { display: grid; gap: 6px; border: 1px dashed var(--borde); border-radius: var(--r-chico); padding: 9px 10px; }
 .copiar code.llave { display: block; padding: 7px 9px; overflow-wrap: anywhere; word-break: break-all; max-height: 7.5em; overflow: auto; user-select: all; }
 .copiar .boton { justify-self: start; font-size: 13px; padding: 6px 11px; }
 .revisa.publicada .cta { text-decoration: none; justify-self: start; overflow-wrap: anywhere; }
-.permiso-abierto { display: flex; align-items: center; gap: 10px; margin: 0 16px 8px; padding: 7px 10px; border-radius: 10px; background: var(--ambar-suave); color: var(--texto); font-size: 12.5px; }
+.permiso-abierto { display: flex; align-items: center; gap: 10px; margin: 0 16px 8px; padding: 7px 10px; border-radius: var(--r-chico); background: var(--ambar-suave); color: var(--texto); font-size: 12.5px; }
 .permiso-abierto .boton { margin-left: auto; padding: 3px 9px; font-size: 12px; flex: none; }
 .centro-charla .permiso-abierto { margin-left: 28px; margin-right: 28px; }
 .placa-permisos { font-size: 11.5px; padding: 3px 9px; white-space: nowrap; }

@@ -52,9 +52,11 @@
 
 - Mientras tu clic en «Publicar» tiene abierto el permiso de tu servidor
   (dos horas como mucho), el chat lo dice, con «Cerrar ahora». Claude entra
-  en él sólo por las órdenes del kit: `ssh`, `scp`, `rsync` y `git push` a
-  pelo se le niegan siempre.
-- En local, Claude ya no puede leer ni escribir un `.env`. La app arranca con
+  en él por las órdenes del kit: `ssh`, `scp`, `rsync`, `git push` y
+  `python -c` se le niegan siempre. Es una barrera para lo evidente, no una
+  jaula: corre con tu usuario, y un programa escrito a propósito podría
+  saltársela.
+- En local, a Claude se le niega leer y escribir un `.env`. La app arranca con
   valores de desarrollo por omisión; lo de verdad vive sólo en tu servidor.
 - `git push` ya no se niega en el `.claude/settings.json` del proyecto: se
   niega en cada turno, y lo hace `servidor.sh` al publicar. Los proyectos

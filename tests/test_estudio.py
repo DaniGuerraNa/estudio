@@ -717,12 +717,23 @@ class TestPermisos(unittest.TestCase):
             # Ni sus propios permisos: el estado del proyecto ni lo del estudio.
             self.assertIn("Edit(./estudio/estado.json)", a["deny"])
             self.assertIn(f"Edit(/{(Path(d) / 'home').resolve()}/**)", a["deny"])
+            # Ni el kit (con «Sin pedir permiso» reescribiría el cerrojo), ni `python -c`.
+            self.assertIn(f"Edit(/{estudio.KIT.resolve()}/**)", a["deny"])
+            self.assertIn("Bash(.venv/bin/python -c:*)", a["deny"])
             # El permiso no está en el proyecto, donde Claude escribe.
             self.assertNotIn("estudio-mi-vps", (Path(d) / "app/estudio/estado.json").read_text())
             # Cerrado (o pasado su plazo), es como si no lo hubiera.
             estudio.cerrar_permiso(p)
             a = estudio.ajustes_turno(p)["permissions"]
             self.assertFalse([r for r in a["allow"] if "servidor.sh" in r])
+
+    def test_solo_el_mensaje_de_claude_code_sobre_saltarse_permisos_apaga_el_ajuste(self):
+        for dice in ("--dangerously-skip-permissions cannot be used with root/sudo privileges for security reasons",
+                     "bypassPermissions mode is disabled by your organization's policy"):
+            self.assertTrue(estudio.NO_ADMITE_BYPASS.search(dice), dice)
+        for dice in ("Error: could not find the project root", "EACCES: permission denied, open '/root/.npmrc'",
+                     "sudo: a terminal is required"):
+            self.assertFalse(estudio.NO_ADMITE_BYPASS.search(dice), dice)
 
     def test_lo_concedido_que_no_pasa_por_concedible_no_se_vuelve_regla(self):
         with tempfile.TemporaryDirectory() as d:
