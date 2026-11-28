@@ -497,7 +497,8 @@ class TestAdjuntos(ConServidor):
 
     def carpeta(self):
         d = self.tmp / "app/estudio/adjuntos"
-        return sorted(x.name for x in d.iterdir()) if d.exists() else []
+        # Su .gitignore y el último número dado son del estudio; lo demás, imágenes o restos.
+        return sorted(x.name for x in d.iterdir() if x.name not in (".gitignore", ".ultimo")) if d.exists() else []
 
     def test_el_tipo_sale_de_los_bytes_y_el_nombre_lo_pone_el_estudio(self):
         hoy = datetime.now().strftime("%Y-%m-%d")
@@ -561,8 +562,8 @@ class TestAdjuntos(ConServidor):
         self.assertTrue(self.srv.llamadas()[0]["stdin"].startswith(f"Te adjunto esta imagen: estudio/adjuntos/{nombre}; mírala con Read."))
 
     def test_un_mensaje_no_nombra_imagenes_que_no_guardo_el_estudio_ni_mas_de_6(self):
-        (self.tmp / "app/estudio/estado.json").read_text()
-        for malos in (["../estado.json"], ["2026-01-01-1.png"], ["estudio/adjuntos/x.png"], "no-es-lista", [3]):
+        bueno = self.subir(MUESTRAS["png"])[1]["nombre"]
+        for malos in (["../estado.json"], [bueno.replace(".", "%2E")], ["2026-01-01-1.png"], ["estudio/adjuntos/x.png"], "no-es-lista", [3]):
             codigo, _ = self.srv.post(self.api("mensaje"), {"texto": "mira", "adjuntos": malos})
             self.assertEqual(codigo, 400, malos)
         nombres = [self.subir(MUESTRAS["png"])[1]["nombre"] for _ in range(7)]
@@ -589,6 +590,32 @@ class TestAdjuntos(ConServidor):
                      "a/../../secreto.png", "2026-01-01-7.png", "2026-01-01-8.png", "foto.png", nombre + ".html"):
             codigo, _ = self.srv.get(f"/p/{self.pid}/adjuntos/{ruta}")
             self.assertEqual(codigo, 404, ruta)
+
+    def test_una_imagen_cortada_a_mitad_no_se_guarda(self):
+        datos = MUESTRAS["png"]
+        with socket.create_connection(("127.0.0.1", self.srv.puerto), timeout=10) as so:
+            so.sendall((f"POST {self.api('adjunto')} HTTP/1.1\r\nHost: 127.0.0.1:{self.srv.puerto}\r\n"
+                        f"Origin: http://127.0.0.1:{self.srv.puerto}\r\nContent-Length: {len(datos) + 500}\r\n\r\n").encode() + datos)
+            so.shutdown(socket.SHUT_WR)
+            respuesta = b"".join(iter(lambda: so.recv(4096), b""))
+        self.assertIn(b" 400 ", respuesta.split(b"\r\n")[0])
+        self.assertIn("a medias", respuesta.decode())
+        self.assertEqual(self.carpeta(), [])
+
+    def test_un_numero_no_se_repite_aunque_borren_la_ultima(self):
+        hoy = datetime.now().strftime("%Y-%m-%d")
+        primera = self.subir(MUESTRAS["png"])[1]["nombre"]
+        (self.tmp / "app/estudio/adjuntos" / primera).unlink()
+        self.assertEqual(self.subir(MUESTRAS["png"])[1]["nombre"], f"{hoy}-2.png")
+
+    def test_las_imagenes_no_van_a_git_tampoco_en_un_proyecto_anadido(self):
+        # Un proyecto añadido no tiene el .gitignore del estudio.
+        (self.tmp / "app/.gitignore").write_text("")
+        nombre = self.subir(MUESTRAS["png"])[1]["nombre"]
+        r = subprocess.run(["git", "-C", str(self.tmp / "app"), "status", "--porcelain", "--untracked-files=all"],
+                           capture_output=True, text=True)
+        self.assertNotIn("adjuntos", r.stdout)
+        self.assertTrue(nombre)
 
     def test_las_imagenes_no_van_a_git(self):
         gi = (self.tmp / "app/.gitignore").read_text().splitlines()
