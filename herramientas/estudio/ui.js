@@ -258,7 +258,8 @@
   function pintar(ev) {
     ({ texto: pintarTexto, revisa: pintarTarjeta, decide: pintarTarjeta, elige: pintarEleccion, trabajando: pintarTrabajando,
       esperando: pintarEsperando, corte: pintarCorte, aviso: pintarAviso,
-      servidor: pintarServidor, valor: pintarValor, publicada: pintarPublicada, copias: pintarCopias }[ev.tipo] || (() => {}))(ev);
+      servidor: pintarServidor, valor: pintarValor, publicada: pintarPublicada, copias: pintarCopias,
+      confirmar: pintarConfirmar }[ev.tipo] || (() => {}))(ev);
     if (ev.quien !== 'tu' && ev.tipo !== 'trabajando' && !document.body.classList.contains('en-conversacion') && !$('#charla').classList.contains('abierta') && primeraCargaHecha) {
       sinLeer++; $('#sin-leer').textContent = sinLeer; $('#sin-leer').hidden = false;
     }
@@ -552,7 +553,13 @@
     for (const [k3, t] of Object.entries(tarjetas)) {
       const resp = e.respondidas[k3];
       if (resp === undefined) continue;
-      if (t.ev.tipo === 'valor') {
+      if (t.ev.tipo === 'confirmar') {
+        if (!t.el.classList.contains('vista')) {
+          t.el.classList.add('vista');
+          $('.que', t.el).textContent = resp === 'sí' ? '✓ Dijiste que sí' : 'Dijiste que no';
+          const f = $('.fila', t.el); if (f) f.remove();
+        }
+      } else if (t.ev.tipo === 'valor') {
         if (!t.el.classList.contains('vista')) {
           t.el.classList.add('vista');
           $('.que', t.el).textContent = '✓ Guardado en tu servidor';
@@ -908,7 +915,7 @@
     }
     cuerpo.appendChild(parrafo('En tu servidor, la última: ' + cuando(cp.ultima) + (cp.programada ? ' (se hace sola cada noche)' : '') + '.', 'chico'));
     if (cp.donde === 'computadora') {
-      cuerpo.appendChild(parrafo('Fuera del servidor: en tu computadora, en la carpeta respaldos/ de este proyecto. Cada día que el estudio esté abierto me traigo la última.'));
+      cuerpo.appendChild(parrafo('Fuera del servidor: en tu computadora, en la carpeta de copias del estudio (no dentro del proyecto). Cada día que el estudio esté abierto me traigo la última.'));
       if (cp.en_tu_computadora) cuerpo.appendChild(parrafo('✓ La última que traje: ' + cuando(cp.en_tu_computadora) + '.', 'bien'));
       fila().appendChild(boton('Traer una ahora', 'boton', async () => {
         try { await api('/api/copias', { accion: 'traer' }); fugaz('Copia traída a tu computadora'); await sondear(); } catch (e) { fugaz(e.message); }
@@ -944,6 +951,23 @@
       try { t.drive = await api('/api/copias', { accion: 'drive_estado' }); } catch (e) { continue; }
     }
     t.firma = null; pintarCopiasCuerpo(t); sondear();
+  }
+
+  // Su sí antes de algo que pisa sus datos o para su app (restaurar, adoptar).
+  function pintarConfirmar(ev) {
+    const m = nuevoMsg('claude');
+    const c = document.createElement('div'); c.className = 'revisa decide tarjeta-servidor tarjeta-confirmar';
+    c.innerHTML = '<span class="que"></span><span class="t"></span><div class="fila"></div>';
+    $('.que', c).textContent = ev.que || 'Te pido un sí';
+    $('.t', c).textContent = ev.titulo || '¿Lo hago?';
+    if (ev.texto) $('.t', c).after(parrafo(ev.texto));
+    const responder_ = (si) => async () => {
+      try { await api('/api/servidor', { accion: 'confirmar', tarjeta: ev.n, si }); await sondear(); alFinal(); } catch (e) { fugaz(e.message); }
+    };
+    $('.fila', c).appendChild(boton(ev.accion_servidor === 'adoptar' ? 'Sí, pásala' : 'Sí, restáurala', 'cta', responder_(true)));
+    $('.fila', c).appendChild(boton('No', 'boton', responder_(false)));
+    m.appendChild(c);
+    tarjetas[ev.n] = { ev, el: c };
   }
 
   function pintarPublicada(ev) {

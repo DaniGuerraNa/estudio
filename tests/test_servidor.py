@@ -573,6 +573,10 @@ if args[:1] == ["exec"]:
     if args[1] == "-i":
         with open(os.path.join(carpeta, f"restaurado-{args[2]}.sql"), "wb") as f:
             f.write(sys.stdin.buffer.read())
+        if os.path.exists(os.path.join(carpeta, "psql-falla")):
+            sys.stderr.write('ERROR:  role "postgres" already exists\nERROR:  relation "polizas" does not exist\n')
+        else:
+            sys.stderr.write('ERROR:  current user cannot be dropped\n')
         sys.exit(0)
     orden = args[-1]
     if "pg_dumpall" in orden or "mysqldump" in orden:
@@ -759,6 +763,127 @@ class TestRespaldo(unittest.TestCase):
         self.assertEqual(sqlite3.connect(self.db).execute("select count(*) from clientes").fetchone()[0], 3)
         self.assertNotEqual(self.respaldo("adoptar", "demo", "--proyecto", "no-existe").returncode, 0)
 
+    def test_un_archivo_montado_suelto_tambien_entra_y_vuelve(self):
+        suelto = self.app / "clientes.db"
+        con = sqlite3.connect(suelto)
+        con.execute("create table c (n text)")
+        con.execute("insert into c values ('Ana')")
+        con.commit()
+        con.close()
+        self.contenedores([contenedor("c1", "estudio-demo", "web", "estudio-demo-web", self.app,
+                                      [{"Type": "bind", "Source": str(suelto), "Destination": "/app/clientes.db"}])])
+        self.assertEqual(self.respaldo("ahora", "demo").returncode, 0)
+        [nombre] = self.copias()
+        sqlite3.connect(suelto).execute("delete from c").connection.commit()
+        time.sleep(1.1)
+        r = self.respaldo("restaurar", "demo", nombre)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(sqlite3.connect(suelto).execute("select count(*) from c").fetchone()[0], 1)
+
+    def test_restaurar_no_sigue_un_enlace_hacia_fuera_de_sus_datos(self):
+        self.assertEqual(self.respaldo("ahora", "demo").returncode, 0)
+        [nombre] = self.copias()
+        fuera = self.tmp / "fuera"
+        fuera.mkdir()
+        shutil.rmtree(self.datos / "polizas")
+        (self.datos / "polizas").symlink_to(fuera)
+        time.sleep(1.1)
+        r = self.respaldo("restaurar", "demo", nombre)
+        self.assertFalse((fuera / "ana.pdf").exists(), "escribió fuera de sus datos por un enlace")
+        self.assertIn("compose -p estudio-demo start", (self.tmp / "docker.log").read_text())
+
+    def test_postgres_que_falla_al_restaurar_lo_dice_aunque_psql_salga_con_0(self):
+        pg = self.tmp / "volumenes" / "estudio-demo_pgdata"
+        pg.mkdir(parents=True)
+        self.contenedores([contenedor("c2", "estudio-demo", "db", "postgres:16", self.app,
+                                      [{"Type": "volume", "Name": "estudio-demo_pgdata", "Source": str(pg),
+                                        "Destination": "/var/lib/postgresql/data"}])])
+        self.assertEqual(self.respaldo("ahora", "demo").returncode, 0)
+        [nombre] = self.copias()
+        (self.tmp / "psql-falla").write_text("")
+        time.sleep(1.1)
+        r = self.respaldo("restaurar", "demo", nombre)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('relation "polizas" does not exist', r.stderr)
+        self.assertNotIn("already exists", r.stderr)
+
+    def test_lo_que_no_es_una_base_no_se_confunde_con_una(self):
+        import respaldo
+        for imagen in ("postgres:16", "bitnami/postgresql:16", "postgis/postgis:16-3.4", "library/postgres@sha256:ab"):
+            self.assertTrue(respaldo.POSTGRES.search(imagen), imagen)
+        for imagen in ("mysql:8", "mariadb:11", "mysql/mysql-server:8.0"):
+            self.assertTrue(respaldo.MYSQL.search(imagen), imagen)
+        for imagen in ("postgrest/postgrest", "prodrigestivill/postgres-backup-local", "prom/mysqld-exporter",
+                       "estudio-demo-web"):
+            self.assertFalse(respaldo.POSTGRES.search(imagen) or respaldo.MYSQL.search(imagen), imagen)
+
+    def test_mysql_vuelca_sus_bases_y_no_el_esquema_del_sistema(self):
+        self.contenedores([contenedor("c2", "estudio-demo", "db", "mysql:8", self.app, [])])
+        self.assertEqual(self.respaldo("ahora", "demo").returncode, 0)
+        log = (self.tmp / "docker.log").read_text()
+        self.assertIn("--databases $dbs", log)
+        self.assertIn("mysql|information_schema|performance_schema|sys", log)
+        self.assertNotIn("--all-databases", log)
+
+    def test_adoptar_no_se_lleva_una_carpeta_de_casa_ni_para_sin_copiar_todo(self):
+        casa = self.tmp / "root"
+        casa.mkdir()
+        self.contenedores([contenedor("v1", "viajes", "web", "viajes-web", "/root",
+                                      [{"Type": "bind", "Source": "/root/datos", "Destination": "/datos"}])])
+        r = self.respaldo("adoptar", "demo", "--proyecto", "viajes")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("demasiado general", r.stderr)
+        vieja = self.tmp / "opt-viajes"
+        (vieja / "datos").mkdir(parents=True)
+        otra = self.tmp / "otra-carpeta"
+        otra.mkdir()
+        self.contenedores([contenedor("v1", "viajes", "web", "viajes-web", vieja,
+                                      [{"Type": "bind", "Source": str(vieja / "datos"), "Destination": "/datos"},
+                                       {"Type": "bind", "Source": str(otra), "Destination": "/subidas"},
+                                       {"Type": "bind", "Source": "/etc/localtime", "Destination": "/etc/localtime"}])])
+        r = self.respaldo("adoptar", "demo", "--proyecto", "viajes")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn(str(otra), r.stderr)
+        self.assertNotIn("stop", (self.tmp / "docker.log").read_text(), "la paró sin poder copiarlo todo")
+
+    def test_adoptar_comenta_sólo_el_cron_de_su_carpeta(self):
+        vieja = self.tmp / "app"
+        (vieja / "datos").mkdir(parents=True)
+        (vieja / "datos" / "x.txt").write_text("x")
+        self.contenedores([contenedor("v1", "viajes", "web", "viajes-web", vieja,
+                                      [{"Type": "bind", "Source": str(vieja / "datos"), "Destination": "/datos"}])])
+        (self.tmp / "crontab").write_text(f"* * * * * cd {vieja} && docker compose up -d\n"
+                                          f"* * * * * cd {vieja}2 && docker compose up -d\n")
+        r = self.respaldo("adoptar", "demo", "--proyecto", "viajes")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        cron = (self.tmp / "crontab").read_text().splitlines()
+        self.assertTrue(cron[0].startswith("# estudio-adoptar:"))
+        self.assertFalse(cron[1].startswith("#"), "comentó la de otra carpeta que empieza igual")
+        log = (self.tmp / "docker.log").read_text().splitlines()
+        # Primero lo que escribe, después la copia, y al final todo.
+        self.assertLess(log.index("compose -p viajes stop web"), log.index("compose -p viajes stop"))
+
+    def test_conectar_drive_otra_vez_corta_el_que_se_quedo_esperando(self):
+        puerto = puerto_libre()
+        entorno = {**os.environ, **self.entorno, "RCLONE_FALSO_PUERTO": str(puerto), "RCLONE_FALSO_ESPERA": "60",
+                   "ESTUDIO_ESPERA_DRIVE": "2"}
+        primero = subprocess.Popen([sys.executable, str(SERVIDOR / "respaldo.py"), "drive-conectar"], env=entorno,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertTrue(primero.stdout.readline().startswith("URL "))
+        # Ella cerró la página: a los 2 s (su plazo) se corta solo y lo dice.
+        resto, _ = primero.communicate(timeout=20)
+        self.assertIn("FALLO", resto)
+        self.assertFalse((self.raiz / "_drive" / "authorize.pid").exists())
+        # Y el puerto queda libre para el siguiente.
+        segundo = subprocess.Popen([sys.executable, str(SERVIDOR / "respaldo.py"), "drive-conectar"],
+                                   env={**entorno, "ESTUDIO_ESPERA_DRIVE": "30"},
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        url = segundo.stdout.readline().strip()[4:]
+        import urllib.request
+        urllib.request.urlopen(url, timeout=10).read()
+        resto, _ = segundo.communicate(timeout=30)
+        self.assertEqual(resto.strip(), "LISTO")
+
     def test_programar_deja_un_temporizador_de_systemd_cada_noche(self):
         r = self.respaldo("programar", "demo", "--utc", "09:30")
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -912,6 +1037,64 @@ exit 0
         self.assertIn(f"otro-git:      {clon} ← github.com/ella/viajes", r.stdout)
         self.assertNotIn("SECRETO", r.stdout)
         self.assertIn("cron-root:     1 línea(s): docker compose git pull", r.stdout)
+
+
+class TestInstalarRclone(ConRaiz):
+    """Ubuntu 22.04 trae rclone 1.53 en apt, y `authorize` con el alcance
+    llegó en la 1.56 (revisor, 28-nov): entonces el .deb oficial, comprobado
+    contra su SHA256SUMS."""
+
+    def setUp(self):
+        super().setUp()
+        if not Path("/etc/os-release").read_text().count("ID=ubuntu") + \
+                Path("/etc/os-release").read_text().count("ID=debian"):
+            self.skipTest("instalar.sh sólo arranca en Ubuntu o Debian")
+        if not shutil.which("curl") or not shutil.which("sha256sum"):
+            self.skipTest("sin curl o sha256sum")
+        t = self.tmp
+        (t / "dpkg" / "updates").mkdir(parents=True)
+        self.apt_log = t / "apt.log"
+        self.web = t / "rclone.org"
+        (self.web / "v1.68.2").mkdir(parents=True)
+        (self.web / "version.txt").write_text("rclone v1.68.2\n")
+        self.deb = self.web / "v1.68.2" / "rclone-v1.68.2-linux-amd64.deb"
+        self.deb.write_bytes(b"un deb de mentira")
+        falsos = {
+            "id": '[ "$1" = "-u" ] && echo 0 || echo root',
+            "fuser": "exit 1", "pgrep": "exit 1",
+            "dpkg": '[ "$1" = --print-architecture ] && echo amd64; exit 0',
+            "apt-get": f"""echo "apt-get $*" >> {self.apt_log}
+case "$*" in
+  *"install -y rclone"*) printf '#!/bin/sh\\necho "rclone v1.53.3-DEV"\\n' > {self.bin}/rclone; chmod 755 {self.bin}/rclone ;;
+  *".deb"*) printf '#!/bin/sh\\necho "rclone v1.68.2"\\n' > {self.bin}/rclone; chmod 755 {self.bin}/rclone ;;
+esac
+exit 0""",
+        }
+        for nombre, cuerpo in falsos.items():
+            (self.bin / nombre).write_text(f"#!/bin/sh\n{cuerpo}\n")
+            (self.bin / nombre).chmod(0o755)
+        self.entorno.update(ESTUDIO_DPKG_DIR=str(t / "dpkg"), ESTUDIO_ESPERA_APT="3", ESTUDIO_PAUSA_APT="1",
+                            ESTUDIO_RCLONE_URL=f"file://{self.web}")
+
+    def sumas(self, contenido: bytes):
+        import hashlib
+        (self.web / "v1.68.2" / "SHA256SUMS").write_text(
+            f"-----BEGIN PGP SIGNED MESSAGE-----\n{hashlib.sha256(contenido).hexdigest()}  rclone-v1.68.2-linux-amd64.deb\n")
+
+    def test_si_apt_lo_trae_viejo_pone_el_oficial_comprobado(self):
+        self.sumas(self.deb.read_bytes())
+        r = self.orden("instalar.sh", "rclone")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("es viejo (1.53)", r.stdout)
+        self.assertIn("rclone listo (rclone v1.68.2)", r.stdout)
+        self.assertIn("rclone-v1.68.2-linux-amd64.deb", self.apt_log.read_text())
+
+    def test_si_no_coincide_con_su_sha256sums_no_lo_instala(self):
+        self.sumas(b"otra cosa")
+        r = self.orden("instalar.sh", "rclone")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("no coincide", r.stderr)
+        self.assertNotIn(".deb", self.apt_log.read_text())
 
 
 class TestEnvFijar(ConRaiz):
@@ -1305,8 +1488,16 @@ class TestDePuntaAPunta(unittest.TestCase):
         r = self.s("respaldo", "pedidos", "lista")
         self.assertRegex(r.stdout, r"pedidos-\d{8}T\d{6}Z-a-mano\.tar\.gz")
         self.assertIn("última copia", self.s("respaldo", "pedidos", "estado").stdout)
+        # Restaurar y adoptar no entran con el permiso de publicar: piden su sí.
+        for args in (("restaurar", "pedidos-20261128T033000Z-noche.tar.gz"), ("adoptar", "--proyecto", "viajes")):
+            r = self.s("respaldo", "pedidos", *args)
+            self.assertEqual(r.returncode, 1)
+            self.assertIn(f"confirmar --que {args[0]}", r.stderr)
+        self.permiso("restaurar")
         self.assertEqual(self.s("respaldo", "pedidos", "restaurar", "../../etc/shadow").returncode, 2)
+        self.permiso("adoptar")
         self.assertEqual(self.s("respaldo", "pedidos", "adoptar", "--proyecto", "x;rm").returncode, 2)
+        self.permiso("publicar")
         # Su dominio: el registro exacto, con la IP de su config (no la teclea nadie).
         r = self.s("dns", "viajes.ejemplo.invalid")
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -1390,6 +1581,47 @@ class TestLoQueYaContesto(unittest.TestCase):
             self.estudio.publicar(self.p, "estudio-x")
         self.assertIn("copias: drive", encolar.call_args[0][1]["texto"])
         self.assertIn("dominio: tiene", encolar.call_args[0][1]["texto"])
+
+    def test_preguntas_de_su_app_que_se_parecen_no_cambian_lo_que_contesto(self):
+        """El caso del revisor (28-nov): una copia del pasaporte, un código de
+        póliza y la URL de su Instagram no son las copias, el código ni el dominio."""
+        self.contesta("Las copias fuera del servidor", ["En tu Google Drive (Recomendada)", "En tu computadora"],
+                      "En tu Google Drive")
+        self.contesta("¿Dónde vive el código?", ["GitHub privado (Recomendada)", "Sólo en el servidor"], "GitHub privado")
+        self.contesta("¿Con qué dirección se abrirá tu app?", ["Ya tengo uno", "Comprar uno"], "Ya tengo uno")
+        antes = {k: v["valor"] for k, v in self.estudio.decisiones(self.p).items()}
+        self.assertEqual(antes, {"copias": "drive", "codigo": "github", "dominio": "tiene"})
+        self.contesta("¿Pedimos una copia del pasaporte al cliente?", ["Sí, que la suba desde su computadora", "No"],
+                      "Sí, que la suba desde su computadora")
+        self.contesta("¿Qué pide el formulario?", ["Código de póliza", "Fecha"], "Código de póliza")
+        self.contesta("¿Enlazamos la URL de su Instagram?", ["Sí", "Todavía no"], "Todavía no")
+        self.contesta("¿Guardamos un respaldo del chat?", ["Quizá"], "Quizá")
+        self.assertEqual({k: v["valor"] for k, v in self.estudio.decisiones(self.p).items()}, antes)
+
+    def test_restaurar_y_adoptar_piden_su_si_aparte_del_de_publicar(self):
+        e = self.estudio
+        alias = "estudio-x"
+        self.p.cambiar(lambda st: st.update(servidor=alias, publicacion={"servidor": alias, "estado": "publicada"}))
+        with unittest.mock.patch.object(e.servidores, "de", return_value={"alias": alias, "nombre": "X"}), \
+                unittest.mock.patch.object(e, "encolar") as encolar:
+            e.abrir_permiso(self.p, alias, "publicar")
+            self.assertTrue(e.puede_entrar(self.p, alias, "respaldo")[0])
+            ok, motivo = e.puede_entrar(self.p, alias, "respaldo-restaurar")
+            self.assertFalse(ok)
+            self.assertIn("confirmar --que restaurar", motivo)
+            t = e.poner_tarjeta_confirmar(self.p, "restaurar", "Vuelvo a poner la copia de anoche: hoy se borraron clientes.")
+            e.confirmar(self.p, t["n"], False)
+            self.assertIn("dijo que NO", encolar.call_args[0][1]["texto"])
+            self.assertFalse(e.puede_entrar(self.p, alias, "respaldo-restaurar")[0])
+            with self.assertRaises(ValueError):
+                e.confirmar(self.p, t["n"], True)   # ya contestada
+            t = e.poner_tarjeta_confirmar(self.p, "restaurar", "Otra vez, ahora sí.")
+            e.confirmar(self.p, t["n"], True)
+            self.assertTrue(e.puede_entrar(self.p, alias, "respaldo-restaurar")[0])
+            self.assertFalse(e.puede_entrar(self.p, alias, "respaldo-adoptar")[0])
+            self.assertFalse(e.puede_entrar(self.p, alias, "publicar")[0])
+        texto = ENVOLTORIO.read_text()
+        self.assertIn('que_pide="respaldo-$2"', texto)
 
     def test_las_de_ahora_llevan_clave_y_la_ultima_manda(self):
         ev = self.p.evento("claude", "elige", titulo="Una pregunta", texto="", clave="copias",
@@ -1507,16 +1739,24 @@ class TestCopiasDesdeElEstudio(unittest.TestCase):
         self.elegir("computadora")
         self.assertEqual(servidores.respaldo("estudio-mi-vps", "ahora", self.app).returncode, 0)
         self.estudio.revisar_copias(self.p, forzar=True)
-        locales = list((self.proyecto / "respaldos").glob("*.tar.gz"))
+        # 🔴 Fuera del proyecto: son datos de sus clientes y ahí trabaja Claude.
+        carpeta = self.estudio.carpeta_copias_local(self.p)
+        self.assertFalse(str(carpeta).startswith(str(self.proyecto)))
+        self.assertFalse((self.proyecto / "respaldos").exists())
+        locales = list(carpeta.glob("*.tar.gz"))
         self.assertEqual(len(locales), 1)
         self.assertEqual(stat.S_IMODE(locales[0].stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(carpeta.stat().st_mode), 0o700)
         with tarfile.open(locales[0]) as t:
             self.assertIn("respaldo.json", t.getnames())
-        self.assertEqual((self.proyecto / "respaldos" / ".gitignore").read_text().splitlines()[-1], "*")
         self.assertTrue(self.estudio.vista_copias(self.p)["en_tu_computadora"])
-        # Sin copia nueva no se vuelve a bajar.
+        # Sin copia nueva no se vuelve a bajar, y no quedan medias descargas.
         self.estudio.revisar_copias(self.p, forzar=True)
-        self.assertEqual(len(list((self.proyecto / "respaldos").glob("*.tar.gz"))), 1)
+        self.assertEqual(len(list(carpeta.glob("*.tar.gz"))), 1)
+        self.assertFalse(list(carpeta.glob(".bajando*")))
+        # Quitada, no se le pregunta nada a su servidor.
+        self.p.cambiar(lambda e: e["publicacion"].update(estado="quitada"))
+        self.assertIsNone(self.estudio.revisar_copias(self.p, forzar=True))
 
     def test_si_llevan_dias_sin_hacerse_lo_dice_en_llano_una_vez_al_dia(self):
         self.elegir("drive")

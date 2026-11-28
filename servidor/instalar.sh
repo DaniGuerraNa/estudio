@@ -279,17 +279,39 @@ case "$pieza" in
     bien "swap de $tam_mb MB en $archivo: tiene $mem_mb MB de memoria, y construir la app puede pedir más" ;;
 
   rclone)
-    # Lo que sube cada copia de la noche a su Google Drive. El de apt basta:
-    # `authorize` con el alcance en base64 llegó en la 1.56, y Ubuntu 24.04 y
-    # Debian 12 traen la 1.60.
-    if ! command -v rclone >/dev/null; then
-      preparar_apt; "${APT[@]}" update; "${APT[@]}" install -y rclone
+    # Lo que sube cada copia de la noche a su Google Drive. `authorize` con el
+    # alcance en base64 llegó en la 1.56: Ubuntu 24.04 y Debian 12 traen la
+    # 1.60 en apt, pero Ubuntu 22.04 trae la 1.53 (lo vio el revisor). Si la
+    # de apt no llega, el .deb oficial de rclone.org, comprobado contra su
+    # SHA256SUMS. Sin `curl | sh`.
+    version_rclone() { rclone version 2>/dev/null | sed -nE '1s/^rclone v?([0-9]+)\.([0-9]+).*/\1 \2/p'; }
+    nueva_bastante() { local v; v=$(version_rclone); read -r mayor menor <<<"${v:-0 0}"; (( mayor > 1 || (mayor == 1 && menor >= 56) )); }
+    if ! nueva_bastante; then
+      preparar_apt
+      apuntar_del_kit rclone
+      "${APT[@]}" update
+      command -v rclone >/dev/null || "${APT[@]}" install -y rclone || true
     fi
-    v=$(rclone version 2>/dev/null | sed -nE '1s/^rclone v?([0-9]+)\.([0-9]+).*/\1 \2/p')
-    read -r mayor menor <<<"${v:-0 0}"
-    if (( mayor < 1 || (mayor == 1 && menor < 56) )); then
-      mal "rclone es demasiado viejo (${v:-?}): hace falta 1.56 o más nuevo"; exit 1
+    if ! nueva_bastante; then
+      nota "el rclone de este sistema es viejo ($(version_rclone | tr ' ' .)): pongo el oficial de rclone.org"
+      "${APT[@]}" install -y ca-certificates curl
+      arq=$(dpkg --print-architecture)
+      [[ "$arq" =~ ^(amd64|arm64|armhf|386)$ ]] || { mal "no sé qué rclone poner en $arq"; exit 1; }
+      [[ "$arq" == armhf ]] && arq=arm-v7
+      base_rclone=${ESTUDIO_RCLONE_URL:-https://downloads.rclone.org}
+      ver=$(curl -fsSL "$base_rclone/version.txt" | awk '{print $2}')
+      [[ "$ver" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { mal "rclone.org no dijo su versión"; exit 1; }
+      tmp_rclone=$(mktemp -d)
+      deb="rclone-$ver-linux-$arq.deb"
+      curl -fsSL "$base_rclone/$ver/$deb" -o "$tmp_rclone/$deb"
+      curl -fsSL "$base_rclone/$ver/SHA256SUMS" -o "$tmp_rclone/SHA256SUMS"
+      if ! (cd "$tmp_rclone" && grep -E "  $deb\$" SHA256SUMS | sha256sum -c --status); then
+        rm -rf "$tmp_rclone"; mal "el rclone descargado no coincide con su SHA256SUMS: no lo instalo"; exit 1
+      fi
+      "${APT[@]}" install -y "$tmp_rclone/$deb"
+      rm -rf "$tmp_rclone"
     fi
+    nueva_bastante || { mal "no hay un rclone de 1.56 o más nuevo: sin él no se conecta Google Drive"; exit 1; }
     bien "rclone listo ($(rclone version 2>/dev/null | head -1))" ;;
 
   *) mal "pieza desconocida: docker, caddy, cortafuegos, swap o rclone"; exit 2 ;;

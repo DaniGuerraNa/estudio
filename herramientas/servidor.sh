@@ -50,7 +50,11 @@ remoto() {
 # Dentro de un turno (ESTUDIO_TURNO) no vale una terminal: una pty se fabrica
 # (`script -qc …`) y no es una persona tecleando.
 if [[ ! -t 0 || -n "${ESTUDIO_TURNO:-}" ]]; then
-  "${ESTUDIO_PYTHON:-python3}" "$KIT/herramientas/estudio.py" permiso-servidor "$alias_" "$orden" || exit 1
+  # Restaurar una copia o adoptar la app vieja pisan o paran algo suyo: piden
+  # su sí a ESO (estudio.py confirmar), no les basta el de publicar.
+  que_pide="$orden"
+  [[ "$orden" == respaldo && "${2:-}" =~ ^(restaurar|adoptar)$ ]] && que_pide="respaldo-$2"
+  "${ESTUDIO_PYTHON:-python3}" "$KIT/herramientas/estudio.py" permiso-servidor "$alias_" "$que_pide" || exit 1
   for a in "$@"; do
     [[ "$a" != --borrar-datos ]] || { echo "✗ borrar los datos de su app no se hace desde el chat: lo hace ella a mano en una terminal" >&2; exit 1; }
   done
@@ -112,10 +116,13 @@ case "$orden" in
     gh=$(git config --get-regexp '^remote\.[^.]+\.(push)?url$' 2>/dev/null \
          | awk '$2 ~ /github\.com[:\/]/ {sub(/^remote\./, "", $1); sub(/\.(push)?url$/, "", $1); print $1; exit}' || true)
     rama=$(git symbolic-ref --short -q HEAD || true)
+    # A la rama que sigue allí (su `master` local puede ir a `main`), o a la suya.
+    sigue=$(git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null || true)
+    [[ -n "$gh" && "$sigue" == "$gh/"* ]] && rama_gh=${sigue#"$gh/"} || rama_gh=$rama
     if [[ -n "$gh" && -n "$rama" ]]; then
       if GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=15" \
-           timeout 90 git push -q "$gh" "HEAD:refs/heads/$rama" >/dev/null 2>&1; then
-        echo "· también guardado en su GitHub ($gh, rama $rama)"
+           timeout 90 git push -q "$gh" "HEAD:refs/heads/$rama_gh" >/dev/null 2>&1; then
+        echo "· también guardado en su GitHub ($gh, rama $rama_gh)"
       else
         echo "· no se pudo guardar en su GitHub ($gh): la app sí está publicada. Si su GitHub tiene cambios que este proyecto no, o pide entrar de nuevo, díselo en llano"
       fi

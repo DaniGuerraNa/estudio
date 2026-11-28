@@ -74,9 +74,11 @@
     que crea, y el permiso se queda en tu servidor: ni en tu computadora ni
     en el chat.
   - **en tu computadora**: el estudio se trae la última cada día que está
-    abierto, a la carpeta `respaldos/` del proyecto, que nunca va a git.
+    abierto, a su carpeta de copias, fuera del proyecto (ni Claude ni git
+    las tocan).
   Si llevan días sin hacerse, el bloque «Publicar» y el chat te lo dicen.
-  Restaurar una copia es una orden de Claude, cuando se lo pidas.
+  Para volver a una copia, pídeselo a Claude: te pide tu sí en una tarjeta y
+  antes guarda lo que hay ahora.
 - **Tu dominio, con lo exacto que hay que poner.** Claude te da el registro
   tal cual (tipo, nombre y la dirección de tu servidor) y te dice cuándo ya
   apunta.
@@ -91,9 +93,11 @@
   código, como copia fuera de tu computadora. La app se sigue publicando
   directo a tu servidor.
 - **Si tu servidor ya tenía tu app** (la montó un Claude de antes, quizá
-  bajándola de GitHub), el estudio la ve y no la pisa. Con tu sí, Claude la
-  pasa al esquema del estudio: copia sus datos, para la vieja sin borrarla y
-  los pone en la nueva.
+  bajándola de GitHub), el estudio la ve y no la pisa. Con tu sí en una
+  tarjeta, Claude la pasa al esquema del estudio: copia sus datos, para la
+  vieja sin borrarla y los pone en la nueva.
+- **Ubuntu 22.04 también puede guardar las copias en Google Drive**: su
+  rclone es viejo, y el kit pone el oficial, comprobado.
 
 - Mientras tu clic en «Publicar» tiene abierto el permiso de tu servidor
   (dos horas como mucho), el chat lo dice, con «Cerrar ahora». Claude entra

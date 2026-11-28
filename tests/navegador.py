@@ -350,6 +350,17 @@ def main():
                     copias.locator(".bien", has_text="Google Drive está conectado").wait_for(timeout=30000)
                     copias.scroll_into_view_if_needed()
                     time.sleep(0.3); pg.screenshot(path=str(capturas / f"{ancho}-7k-copias-conectado.png"))
+                    # Restaurar pide su sí en una tarjeta; con «No» no se abre nada.
+                    orden("confirmar", "--proyecto", str(ruta), "--que", "restaurar", "--texto",
+                          "Vuelvo a poner la copia de anoche: hoy se borraron dos clientes. Antes guardo lo de ahora.")
+                    conf = pg.locator(".tarjeta-confirmar").last
+                    conf.wait_for(timeout=5000)
+                    desborde(fallos, ancho, pg, "la tarjeta de confirmar")
+                    conf.scroll_into_view_if_needed()
+                    time.sleep(0.3); pg.screenshot(path=str(capturas / f"{ancho}-7l-confirmar.png"))
+                    conf.locator("button", has_text="No").click()
+                    conf.locator(".que", has_text="Dijiste que no").wait_for(timeout=8000)
+                    comprobar(fallos, ancho, conf.locator("button").count() == 0, "contestada, sin botones")
                 # «Sin pedir permiso»: antes de encenderlo, su aviso.
                 if ancho > 900:
                     pg.locator("#sin-permisos").click()
