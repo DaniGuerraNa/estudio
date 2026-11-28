@@ -462,6 +462,182 @@ class TestSeguridad(ConServidor):
         self.assertNotIn("secreta", crudo)
 
 
+def png_de_verdad(ancho=2, alto=2, color=(200, 30, 30)) -> bytes:
+    """Un PNG válido, hecho a mano: así la prueba no depende de Pillow."""
+    import zlib
+    fila = b"\x00" + bytes(color) * ancho
+    def trozo(tipo, datos):
+        return struct.pack(">I", len(datos)) + tipo + datos + struct.pack(">I", zlib.crc32(tipo + datos) & 0xFFFFFFFF)
+    return (b"\x89PNG\r\n\x1a\n" + trozo(b"IHDR", struct.pack(">IIBBBBB", ancho, alto, 8, 2, 0, 0, 0))
+            + trozo(b"IDAT", zlib.compress(fila * alto)) + trozo(b"IEND", b""))
+
+
+MUESTRAS = {
+    "png": png_de_verdad(),
+    "jpg": b"\xff\xd8\xff\xe0\x00\x10JFIF\x00" + b"\x00" * 32,
+    "gif": b"GIF89a\x01\x00\x01\x00\x00\x00\x00;",
+    "webp": b"RIFF\x1a\x00\x00\x00WEBPVP8L" + b"\x00" * 16,
+}
+SVG = b'<?xml version="1.0"?>\n<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'
+
+
+class TestAdjuntos(ConServidor):
+    """Las imágenes que ella pega en el chat para que Claude las vea (28-nov)."""
+
+    def subir(self, datos: bytes, cabeceras=None, tipo="image/png"):
+        h = {"Host": f"127.0.0.1:{self.srv.puerto}", "Origin": f"http://127.0.0.1:{self.srv.puerto}", "Content-Type": tipo}
+        h.update(cabeceras or {})
+        h = {k: v for k, v in h.items() if v is not None}
+        req = urllib.request.Request(f"http://127.0.0.1:{self.srv.puerto}{self.api('adjunto')}", data=datos, headers=h, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=20) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as err:
+            return err.code, json.loads(err.read() or b"{}")
+
+    def carpeta(self):
+        d = self.tmp / "app/estudio/adjuntos"
+        return sorted(x.name for x in d.iterdir()) if d.exists() else []
+
+    def test_el_tipo_sale_de_los_bytes_y_el_nombre_lo_pone_el_estudio(self):
+        hoy = datetime.now().strftime("%Y-%m-%d")
+        for n, (ext, datos) in enumerate(MUESTRAS.items(), 1):
+            # El Content-Type que trae no cuenta: lo pone quien la manda.
+            codigo, r = self.subir(datos, tipo="application/octet-stream")
+            self.assertEqual(codigo, 200, r)
+            self.assertEqual(r["nombre"], f"{hoy}-{n}.{ext}")
+            self.assertEqual(r["ruta"], f"estudio/adjuntos/{hoy}-{n}.{ext}")
+            self.assertEqual((self.tmp / "app/estudio/adjuntos" / r["nombre"]).read_bytes(), datos)
+        self.assertEqual(len(self.carpeta()), 4, "ni temporales a medias ni nombres suyos")
+
+    def test_un_svg_o_un_texto_con_tipo_de_imagen_no_se_aceptan_y_se_dice_por_que(self):
+        codigo, r = self.subir(SVG, tipo="image/png")
+        self.assertEqual(codigo, 400)
+        self.assertIn("SVG", r["error"])
+        self.assertIn("código", r["error"])
+        for datos in (b"<html><script>alert(1)</script></html>", b"PK\x03\x04zip", b"\x89PN"):
+            codigo, r = self.subir(datos)
+            self.assertEqual(codigo, 400, datos)
+            self.assertIn("PNG, JPG, WebP o GIF", r["error"])
+        codigo, r = self.subir(b"")
+        self.assertEqual(codigo, 400)
+        self.assertIn("vacía", r["error"])
+        self.assertEqual(self.carpeta(), [])
+
+    def test_mas_de_10_mb_no_se_lee_ni_se_guarda(self):
+        codigo, r = self.subir(MUESTRAS["png"] + b"\x00" * estudio.ADJUNTO_MAXIMO)
+        self.assertEqual(codigo, 413)
+        self.assertIn("10 MB", r["error"])
+        self.assertEqual(self.carpeta(), [])
+        # Justo en el tope, sí.
+        codigo, r = self.subir(MUESTRAS["png"] + b"\x00" * (estudio.ADJUNTO_MAXIMO - len(MUESTRAS["png"])))
+        self.assertEqual(codigo, 200, r)
+
+    def test_subir_pide_el_origin_del_estudio(self):
+        for cabeceras in ({"Origin": "http://otra.web"}, {"Origin": "null"}, {"Origin": None}):
+            codigo, _ = self.subir(MUESTRAS["png"], cabeceras)
+            self.assertEqual(codigo, 403, cabeceras)
+        codigo, _ = self.subir(MUESTRAS["png"], {"Host": "malo.ejemplo"})
+        self.assertEqual(codigo, 403)
+        self.assertEqual(self.carpeta(), [])
+
+    def test_el_mensaje_le_lleva_a_claude_la_ruta_de_cada_imagen(self):
+        nombres = [self.subir(MUESTRAS["png"])[1]["nombre"], self.subir(MUESTRAS["jpg"])[1]["nombre"]]
+        codigo, cuerpo = self.srv.post(self.api("mensaje"), {"texto": "Así quiero el botón", "adjuntos": nombres})
+        self.assertEqual(codigo, 200, cuerpo)
+        self.esperar_fin_de_turno()
+        entrada = self.srv.llamadas()[0]["stdin"]
+        self.assertTrue(entrada.startswith("Así quiero el botón"))
+        self.assertIn(f"Te adjunto estas imágenes: estudio/adjuntos/{nombres[0]}, estudio/adjuntos/{nombres[1]}; míralas con Read.", entrada)
+        ev = next(e for e in self.eventos() if e["quien"] == "tu")
+        self.assertEqual(ev["adjuntos"], nombres)
+        self.assertEqual(ev["texto"], "Así quiero el botón")
+
+    def test_se_puede_mandar_solo_una_imagen_sin_texto(self):
+        nombre = self.subir(MUESTRAS["gif"])[1]["nombre"]
+        codigo, cuerpo = self.srv.post(self.api("mensaje"), {"texto": "", "adjuntos": [nombre]})
+        self.assertEqual(codigo, 200, cuerpo)
+        self.esperar_fin_de_turno()
+        self.assertTrue(self.srv.llamadas()[0]["stdin"].startswith(f"Te adjunto esta imagen: estudio/adjuntos/{nombre}; mírala con Read."))
+
+    def test_un_mensaje_no_nombra_imagenes_que_no_guardo_el_estudio_ni_mas_de_6(self):
+        (self.tmp / "app/estudio/estado.json").read_text()
+        for malos in (["../estado.json"], ["2026-01-01-1.png"], ["estudio/adjuntos/x.png"], "no-es-lista", [3]):
+            codigo, _ = self.srv.post(self.api("mensaje"), {"texto": "mira", "adjuntos": malos})
+            self.assertEqual(codigo, 400, malos)
+        nombres = [self.subir(MUESTRAS["png"])[1]["nombre"] for _ in range(7)]
+        codigo, cuerpo = self.srv.post(self.api("mensaje"), {"texto": "mira", "adjuntos": nombres})
+        self.assertEqual(codigo, 400)
+        self.assertIn("6 imágenes", json.loads(cuerpo)["error"])
+        self.assertEqual(self.srv.llamadas(), [])
+
+    def test_la_miniatura_se_sirve_solo_desde_adjuntos_y_sin_poder_ejecutar_nada(self):
+        nombre = self.subir(MUESTRAS["png"])[1]["nombre"]
+        req = urllib.request.Request(f"http://127.0.0.1:{self.srv.puerto}/p/{self.pid}/adjuntos/{nombre}")
+        with urllib.request.urlopen(req) as r:
+            self.assertEqual(r.headers["Content-Type"], "image/png")
+            self.assertEqual(r.headers["X-Content-Type-Options"], "nosniff")
+            self.assertIn("sandbox", r.headers["Content-Security-Policy"])
+            self.assertIn("default-src 'none'", r.headers["Content-Security-Policy"])
+            self.assertEqual(r.read(), MUESTRAS["png"])
+        (self.tmp / "app/secreto.png").write_bytes(MUESTRAS["png"])
+        adj = self.tmp / "app/estudio/adjuntos"
+        (adj / "2026-01-01-7.png").symlink_to(self.tmp / "app/secreto.png")
+        # Claude también escribe ahí: un HTML con nombre de imagen no se sirve.
+        (adj / "2026-01-01-8.png").write_bytes(b"<html><script>alert(1)</script></html>")
+        for ruta in ("../estado.json", "..%2Festado.json", "%2e%2e/estado.json", "..%2F..%2Fsecreto.png",
+                     "a/../../secreto.png", "2026-01-01-7.png", "2026-01-01-8.png", "foto.png", nombre + ".html"):
+            codigo, _ = self.srv.get(f"/p/{self.pid}/adjuntos/{ruta}")
+            self.assertEqual(codigo, 404, ruta)
+
+    def test_las_imagenes_no_van_a_git(self):
+        gi = (self.tmp / "app/.gitignore").read_text().splitlines()
+        self.assertIn("estudio/adjuntos/", gi)
+        nombre = self.subir(MUESTRAS["png"])[1]["nombre"]
+        r = subprocess.run(["git", "-C", str(self.tmp / "app"), "check-ignore", "-q", f"estudio/adjuntos/{nombre}"])
+        self.assertEqual(r.returncode, 0, "git la ignora")
+
+
+class TestAdjuntosSinServidor(unittest.TestCase):
+    def test_un_proyecto_de_antes_recibe_la_linea_del_gitignore_una_vez(self):
+        d = Path(tempfile.mkdtemp(prefix="estudio-adj-"))
+        try:
+            p = estudio.Proyecto(d)
+            p.preparar("Viejo")
+            (d / ".gitignore").write_text("estudio/estado.json\nestudio/app.log\n")
+            p.refrescar_del_kit()
+            p.refrescar_del_kit()
+            self.assertEqual((d / ".gitignore").read_text().splitlines().count("estudio/adjuntos/"), 1)
+            # Un .gitignore que no escribió el estudio no se toca.
+            (d / ".gitignore").write_text("mio\n")
+            p.refrescar_del_kit()
+            self.assertEqual((d / ".gitignore").read_text(), "mio\n")
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_claude_puede_leer_las_imagenes_en_cada_turno(self):
+        d = Path(tempfile.mkdtemp(prefix="estudio-adj-"))
+        try:
+            p = estudio.Proyecto(d)
+            p.preparar("X")
+            with mock.patch.dict(os.environ, {"ESTUDIO_HOME": str(d / "home")}):
+                a = estudio.ajustes_turno(p)["permissions"]
+            self.assertIn(f"Read(/{p.ruta}/estudio/adjuntos/**)", a["allow"])
+            # Ninguna regla de lectura negada las tapa.
+            leer = [r for r in a["deny"] if r.startswith("Read(")]
+            self.assertTrue(all("estudio" not in r and r not in ("Read(./**)", "Read(**)") for r in leer), leer)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_los_bytes_magicos_mandan_y_svg_no_es_imagen(self):
+        for ext, datos in MUESTRAS.items():
+            self.assertEqual(estudio.tipo_imagen(datos), ext)
+        self.assertIsNone(estudio.tipo_imagen(SVG))
+        self.assertIsNone(estudio.tipo_imagen(b"RIFF\x00\x00\x00\x00WAVEfmt "))
+        self.assertTrue(estudio._parece_svg(b"\xef\xbb\xbf  <svg>"))
+        self.assertFalse(estudio._parece_svg(MUESTRAS["png"]))
+
+
 def con_ssh_propio(base: Path) -> dict:
     """Un ~/.ssh de mentira para la prueba: `servidores` lo lee de ESTUDIO_SSH."""
     (base / "ssh").mkdir(mode=0o700, exist_ok=True)

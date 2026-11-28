@@ -142,7 +142,12 @@
     <div class="en-cola" id="en-cola" hidden></div>
     <div class="rapidas" id="rapidas"></div>
     <div class="contestando" id="contestando" hidden><span></span><button class="boton" id="dejar-contestar">✕</button></div>
+    <!-- Las imágenes que va a mandar: pegadas, soltadas o elegidas con 📎. -->
+    <div class="adjuntos" id="adjuntos" hidden></div>
+    <div class="aviso-adjunto" id="aviso-adjunto" role="alert" hidden></div>
     <div class="escribir">
+      <input type="file" id="elegir-imagen" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
+      <button class="boton clip" id="adjuntar" type="button" aria-label="Adjuntar imágenes" title="Adjuntar imágenes (también puedes pegarlas o soltarlas aquí)">📎</button>
       <textarea id="caja" rows="1" placeholder="Escríbele a Claude…"></textarea>
       <button class="cta" id="mandar" aria-label="Mandar">➤</button>
     </div>
