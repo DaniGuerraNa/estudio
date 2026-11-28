@@ -28,6 +28,7 @@ Sólo librería estándar, como `estudio.py`.
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import time
 import re
@@ -35,6 +36,7 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+import threading
 import unicodedata
 from pathlib import Path
 
@@ -479,3 +481,165 @@ def cambiar_direccion(alias: str, direccion: str) -> None:
     conocidos = carpeta() / "known_hosts"
     if conocidos.is_file():
         subprocess.run(["ssh-keygen", "-f", str(conocidos), "-R", alias], capture_output=True, timeout=15)
+
+
+# ── las copias de su app (C-0517, 28-nov): lo que hace el estudio, no Claude ──
+#
+# Con su clic («Conectar mi Google Drive», «Traer una copia») o cada día que el
+# estudio está encendido. Sin permiso de publicar: no se cambia su app, sólo
+# se leen sus copias o se conecta su Drive, y lo pide ella.
+
+KIT_SERVIDOR = Path(__file__).resolve().parent.parent / "servidor"
+#: El de `rclone authorize`: Google sólo devuelve a esa dirección.
+PUERTO_DRIVE = 53682
+COPIA = re.compile(r"[a-z0-9-]+-\d{8}T\d{6}Z-[a-z-]+\.tar\.gz")
+
+
+def raiz_servidor() -> str:
+    raiz = os.environ.get("ESTUDIO_SERVIDOR_RAIZ") or "/srv/estudio"
+    if not re.fullmatch(r"/[A-Za-z0-9/._-]+", raiz):
+        raise NoSePudo("ESTUDIO_SERVIDOR_RAIZ no es una ruta limpia")
+    return raiz
+
+
+def _ssh_lote(alias: str) -> list[str]:
+    if not es_alias(alias) or de(alias) is None:
+        raise NoSePudo("ese servidor no está agregado en esta computadora")
+    return _ssh_base() + ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15",
+                          "-o", "StrictHostKeyChecking=accept-new", "-o", "PermitLocalCommand=no"]
+
+
+def _traducir(salida: str) -> str:
+    for claves, texto in _TRADUCCION:
+        if any(c in salida for c in claves):
+            return texto
+    return (salida.strip().splitlines() or ["no contestó"])[-1][:200]
+
+
+def subir_kit(alias: str) -> None:
+    """Lo de `servidor/` del kit a `<raíz>/_kit`, como `servidor.sh` (de root)."""
+    raiz = raiz_servidor()
+    tar = subprocess.Popen(["tar", "-C", str(KIT_SERVIDOR), "--exclude=__pycache__", "--owner=0", "--group=0",
+                            "--numeric-owner", "-cf", "-", "."], stdout=subprocess.PIPE)
+    try:
+        r = subprocess.run(_ssh_lote(alias) + ["-o", "ClearAllForwardings=yes", alias,
+                                               f"mkdir -p {shlex.quote(raiz + '/_kit')} && chmod 700 {shlex.quote(raiz)} "
+                                               f"&& tar -C {shlex.quote(raiz + '/_kit')} --no-same-owner -xf -"],
+                           stdin=tar.stdout, capture_output=True, timeout=120)
+    finally:
+        if tar.stdout:
+            tar.stdout.close()
+        tar.wait()
+    if r.returncode != 0:
+        raise NoSePudo("no pude llegar a tu servidor: " + _traducir(r.stderr.decode(errors="replace")))
+
+
+def respaldo(alias: str, *args: str, salida=None, timeout: float = 600) -> subprocess.CompletedProcess:
+    """`respaldo.py <args>` en su servidor, como root."""
+    raiz = raiz_servidor()
+    linea = " ".join([f"ESTUDIO_RAIZ={shlex.quote(raiz)}", "python3", shlex.quote(raiz + "/_kit/respaldo.py"),
+                      *map(shlex.quote, args)])
+    return subprocess.run(_ssh_lote(alias) + ["-o", "ClearAllForwardings=yes", alias, linea],
+                          stdin=subprocess.DEVNULL, stdout=salida or subprocess.PIPE, stderr=subprocess.PIPE,
+                          timeout=timeout)
+
+
+def estado_copias(alias: str, app: str) -> dict:
+    r = respaldo(alias, "estado", app, "--json", timeout=60)
+    if r.returncode != 0:
+        raise NoSePudo(_traducir(r.stderr.decode(errors="replace")))
+    try:
+        return json.loads(r.stdout)
+    except ValueError:
+        raise NoSePudo("su servidor no contestó lo esperado") from None
+
+
+def _sello(nombre: str) -> str:
+    return (re.findall(r"\d{8}T\d{6}Z", nombre) or [""])[0]
+
+
+def traer_copia(alias: str, app: str, carpeta_local: Path, quedarse: int = 7) -> str:
+    """La última copia de su servidor a `carpeta_local` (600). Devuelve su nombre."""
+    carpeta_local.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(carpeta_local, 0o700)
+    # 🔴 Son los datos de sus clientes: nunca a git (ni a su GitHub), aunque
+    # el proyecto no lo creara el estudio y su .gitignore no lo diga.
+    ignora = carpeta_local / ".gitignore"
+    if not ignora.exists():
+        ignora.write_text("# Copias de la base de su app: no se versionan nunca (las trae el estudio).\n*\n")
+    parcial = carpeta_local / ".bajando.part"
+    fd = os.open(parcial, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            r = respaldo(alias, "enviar", app, salida=f, timeout=3600)
+        err = r.stderr.decode(errors="replace")
+        nombre = (err.strip().splitlines() or [""])[-1]
+        if r.returncode != 0 or not COPIA.fullmatch(nombre):
+            raise NoSePudo("no se pudo traer la copia: " + _traducir(err))
+        os.replace(parcial, carpeta_local / nombre)
+    finally:
+        parcial.unlink(missing_ok=True)
+    suyas = sorted(carpeta_local.glob(f"{app}-*.tar.gz"), key=lambda f: _sello(f.name))
+    for vieja in suyas[:-quedarse] if len(suyas) > quedarse else []:
+        vieja.unlink(missing_ok=True)
+    return nombre
+
+
+class ConexionDrive:
+    """`rclone authorize` en su servidor, con un túnel desde aquí para que su
+    navegador le dé el permiso a Google. 🔴 El token nace y se queda en el
+    servidor: por este ssh sólo vuelven `URL …`, `LISTO` o `FALLO …`."""
+
+    def __init__(self, alias: str, puerto_local: int = PUERTO_DRIVE, puerto_remoto: int = PUERTO_DRIVE):
+        self.alias, self.local, self.remoto = alias, puerto_local, puerto_remoto
+        self.estado, self.url, self.motivo = "empezando", None, None
+        self.proc: subprocess.Popen | None = None
+
+    def empezar(self, espera_url: float = 40) -> None:
+        subir_kit(self.alias)
+        raiz = raiz_servidor()
+        orden = _ssh_lote(self.alias) + [
+            "-o", "ExitOnForwardFailure=yes", "-L", f"127.0.0.1:{self.local}:127.0.0.1:{self.remoto}", self.alias,
+            f"ESTUDIO_RAIZ={shlex.quote(raiz)} python3 {shlex.quote(raiz + '/_kit/respaldo.py')} drive-conectar"]
+        self.proc = subprocess.Popen(orden, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                     text=True, start_new_session=True)
+        hay_url = threading.Event()
+        errores: list[str] = []
+        threading.Thread(target=lambda: errores.extend(self.proc.stderr), daemon=True).start()
+
+        def leer():
+            for linea in self.proc.stdout:
+                linea = linea.strip()
+                if linea.startswith("URL "):
+                    # En las pruebas los dos puertos difieren; en su máquina, no.
+                    self.url = linea[4:].replace(f"127.0.0.1:{self.remoto}/", f"127.0.0.1:{self.local}/", 1)
+                    self.estado = "esperando"
+                    hay_url.set()
+                elif linea == "LISTO":
+                    self.estado = "listo"
+                elif linea.startswith("FALLO "):
+                    self.estado, self.motivo = "fallo", linea[6:][:300]
+            self.proc.wait()
+            if self.estado not in ("listo", "fallo"):
+                err = "".join(errores)
+                if "forwarding" in err.lower() or "address already in use" in err.lower():
+                    self.motivo = (f"el puerto {self.local} de esta computadora está ocupado (¿otro rclone abierto?): "
+                                   "ciérralo y vuelve a probar")
+                else:
+                    self.motivo = _traducir(err) if err.strip() else "se cortó antes de terminar"
+                self.estado = "fallo"
+            hay_url.set()
+
+        threading.Thread(target=leer, daemon=True, name=f"drive-{self.alias}").start()
+        hay_url.wait(espera_url)
+        if self.estado == "empezando":
+            self.cancelar()
+            self.estado, self.motivo = "fallo", "tu servidor no contestó a tiempo"
+
+    def cancelar(self) -> None:
+        if self.proc and self.proc.poll() is None:
+            with contextlib.suppress(OSError):
+                os.killpg(self.proc.pid, 15)
+
+    def vista(self) -> dict:
+        return {"estado": self.estado, "url": self.url, "motivo": self.motivo}

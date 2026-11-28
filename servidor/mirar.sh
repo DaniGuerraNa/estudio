@@ -70,6 +70,47 @@ if [[ -d "$RAIZ" ]]; then
     [[ -f "$d/puerto" ]] || continue
     a=$(basename "$d")
     linea "app" "$a puerto $(cat "$d/puerto") · $(cut -d' ' -f2- "$d/estado" 2>/dev/null || echo '?')"
+    if [[ -f "$d/respaldos/ultimo.json" ]]; then
+      linea "copias" "$a: la última $(sed -nE 's/.*"fecha": "([^"]+)".*/\1/p' "$d/respaldos/ultimo.json" | head -1)$(
+        [[ -f /etc/systemd/system/estudio-respaldo-$a.timer ]] && echo ', cada noche' || echo ', sin programar')"
+    else
+      linea "copias" "$a: ninguna todavía"
+    fi
   done
+fi
+[[ -s "$RAIZ/_drive/rclone.conf" ]] && linea google-drive "conectado (las copias suben allí)"
+# Lo que montó otro (a mano o un Claude de antes): se dice, y no se pisa.
+# Sólo nombres y carpetas: nada de un .env, ni la URL de un remoto con su
+# usuario o token dentro.
+if hay docker && docker compose version >/dev/null 2>&1; then
+  otros=$(docker compose ls -a --format json 2>/dev/null | python3 -c '
+import json, sys
+try:
+    for p in json.load(sys.stdin):
+        n = p.get("Name", "")
+        if not n.startswith("estudio-"):
+            d = p.get("ConfigFiles", "?").split(",")[0].rsplit("/", 1)[0]
+            print("{} ({}) en {}".format(n, p.get("Status", "?"), d))
+except Exception:
+    pass' 2>/dev/null)
+  while IFS= read -r o; do [[ -n "$o" ]] && linea otro-compose "$o"; done <<<"$otros"
+fi
+if hay nginx; then
+  linea nginx "$(systemctl is-active nginx 2>/dev/null) · sitios: $(ls /etc/nginx/sites-enabled 2>/dev/null | tr '\n' ' ')"
+fi
+for base in ${ESTUDIO_BUSCAR_GIT:-/root /opt /srv /var/www /home/*}; do
+  for g in "$base"/*/.git "$base"/*/*/.git; do
+    [[ -d "$g" ]] || continue
+    case "$g" in "$RAIZ"/*) continue ;; esac
+    url=$(git --git-dir="$g" config --get remote.origin.url 2>/dev/null | sed -E 's#^[a-z+]+://([^@/]*@)?##; s#^[^@]*@##; s#\.git$##')
+    linea otro-git "$(dirname "$g")${url:+ ← $url}"
+  done
+done
+if hay crontab; then
+  n=$(crontab -l 2>/dev/null | grep -cvE '^\s*(#|$)' || true)
+  if [[ "${n:-0}" -gt 0 ]]; then
+    que=$(crontab -l 2>/dev/null | grep -vE '^\s*(#|$)' | grep -oE 'git pull|docker compose|docker-compose|pg_dump|sqlite3|rclone|backup|respaldo' | sort -u | tr '\n' ' ')
+    linea cron-root "$n línea(s)${que:+: ${que% }}"
+  fi
 fi
 exit 0

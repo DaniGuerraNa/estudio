@@ -65,8 +65,35 @@
   app publicada. Cada chat lo enseña con una placa.
 - Al elegir la tecnología, Claude te propone también dónde vive: directo en
   tu VPS o sólo en tu computadora por ahora.
+- **Copias de seguridad de tu app.** Cada noche tu servidor guarda una
+  copia de su base: la SQLite, o el volcado de su Postgres o MySQL, y los
+  demás archivos de sus datos. Se quedan las 14 últimas. Fuera del servidor,
+  eliges tú en una tarjeta:
+  - **en tu Google Drive** (la recomendada): pulsas «Conectar mi Google
+    Drive» y das el permiso en tu navegador. Sólo ve la carpeta «Estudio»
+    que crea, y el permiso se queda en tu servidor: ni en tu computadora ni
+    en el chat.
+  - **en tu computadora**: el estudio se trae la última cada día que está
+    abierto, a la carpeta `respaldos/` del proyecto, que nunca va a git.
+  Si llevan días sin hacerse, el bloque «Publicar» y el chat te lo dicen.
+  Restaurar una copia es una orden de Claude, cuando se lo pidas.
+- **Tu dominio, con lo exacto que hay que poner.** Claude te da el registro
+  tal cual (tipo, nombre y la dirección de tu servidor) y te dice cuándo ya
+  apunta.
 
 ### Qué cambia en lo que ya usabas
+
+- **Lo que ya contestaste no se vuelve a preguntar.** Si en la 0.9 Claude te
+  preguntó por el dominio, las copias o dónde vive el código, la 0.10 lo lee
+  de tus respuestas. Claude sólo te pregunta, con una opción recomendada, lo
+  que cuesta dinero o pide una cuenta tuya; lo demás lo decide él.
+- **Si tu proyecto ya tiene GitHub**, publicar también guarda allí el
+  código, como copia fuera de tu computadora. La app se sigue publicando
+  directo a tu servidor.
+- **Si tu servidor ya tenía tu app** (la montó un Claude de antes, quizá
+  bajándola de GitHub), el estudio la ve y no la pisa. Con tu sí, Claude la
+  pasa al esquema del estudio: copia sus datos, para la vieja sin borrarla y
+  los pone en la nueva.
 
 - Mientras tu clic en «Publicar» tiene abierto el permiso de tu servidor
   (dos horas como mucho), el chat lo dice, con «Cerrar ahora». Claude entra

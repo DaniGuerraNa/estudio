@@ -37,17 +37,30 @@ FALSO_SSH = Path(__file__).resolve().parent / "servidor_ssh_falso.py"
 CONTRASENA = "La-De-Root-Del-Proveedor-7731"
 
 
+def libre() -> int:
+    import socket
+    with socket.socket() as so:
+        so.bind(("127.0.0.1", 0))
+        return so.getsockname()[1]
+
+
 class SshFalso:
     """El servidor SSH de mentira, para que «Ya la pegué» entre de verdad."""
 
-    def __init__(self, python: str, tmp: Path):
+    def __init__(self, python: str, tmp: Path, puerto_rclone: int):
         self.ssh = tmp / "ssh"
         self.llaves = tmp / "authorized_keys"
         self.llaves.write_text("")
         (tmp / "vps").mkdir()
+        # En el «servidor», un rclone de mentira: «Conectar mi Google Drive».
+        binario = tmp / "bin-vps"
+        binario.mkdir()
+        (binario / "rclone").write_text(f"#!/bin/sh\nexec {sys.executable} {Path(__file__).parent / 'rclone_falso.py'} \"$@\"\n")
+        (binario / "rclone").chmod(0o755)
+        entorno = dict(os.environ, RCLONE_FALSO_PUERTO=str(puerto_rclone), RCLONE_FALSO_DRIVE=str(tmp / "drive"))
         # Como un VPS recién creado: root entra también con la contraseña del proveedor.
         self.proc = subprocess.Popen([python, str(FALSO_SSH), "--llaves", str(self.llaves), "--raiz", str(tmp / "vps"),
-                                      "--contrasena", CONTRASENA],
+                                      "--contrasena", CONTRASENA, "--bin", str(binario)], env=entorno,
                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
         self.puerto = int(self.proc.stdout.readline().strip())
 
@@ -94,9 +107,12 @@ def main():
     capturas.mkdir(parents=True, exist_ok=True)
     tmp = Path(tempfile.mkdtemp(prefix="estudio-nav-"))
     (tmp / "ssh").mkdir(mode=0o700)
+    puerto_rclone = libre()
     env = dict(os.environ, ESTUDIO_HOME=str(tmp / "home"), ESTUDIO_CLAUDE=str(FALSO), FALSO_LOG=str(tmp / "falso.jsonl"),
-               ESTUDIO_USO=str(tmp / "no-hay.json"), ESTUDIO_SSH=str(tmp / "ssh"))
-    ssh_falso = SshFalso(os.environ["ESTUDIO_PY_SSH"], tmp) if os.environ.get("ESTUDIO_PY_SSH") else None
+               ESTUDIO_USO=str(tmp / "no-hay.json"), ESTUDIO_SSH=str(tmp / "ssh"),
+               ESTUDIO_SERVIDOR_RAIZ=str(tmp / "vps" / "srv-estudio"), ESTUDIO_PUERTO_DRIVE=str(libre()),
+               ESTUDIO_PUERTO_DRIVE_SERVIDOR=str(puerto_rclone))
+    ssh_falso = SshFalso(os.environ["ESTUDIO_PY_SSH"], tmp, puerto_rclone) if os.environ.get("ESTUDIO_PY_SSH") else None
     orden = lambda *a: subprocess.run([sys.executable, str(ESTUDIO), *a], env=env, capture_output=True, text=True, check=True).stdout.strip()
     servidor = subprocess.Popen([sys.executable, str(ESTUDIO), "servir", "--puerto", str(PUERTO)], env=env,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -308,6 +324,32 @@ def main():
                     time.sleep(0.3); pg.screenshot(path=str(capturas / f"{ancho}-7f-lista.png"))
                     pub.scroll_into_view_if_needed()
                     time.sleep(0.3); pg.screenshot(path=str(capturas / f"{ancho}-7g-bloque-publicada.png"))
+                    # Las copias: ella elige dónde y conecta su Google Drive.
+                    orden("copias", "--proyecto", str(ruta), "--texto", "Tu app ya guarda una copia cada noche.")
+                    copias = pg.locator(".tarjeta-copias").last
+                    copias.wait_for(timeout=5000)
+                    comprobar(fallos, ancho, copias.locator(".opcion-srv", has_text="Recomendada").count() == 1,
+                              "las copias: dos caminos, uno recomendado")
+                    desborde(fallos, ancho, pg, "la tarjeta de las copias")
+                    copias.scroll_into_view_if_needed()
+                    time.sleep(0.3); pg.screenshot(path=str(capturas / f"{ancho}-7h-copias-elegir.png"))
+                    copias.locator(".opcion-srv", has_text="Google Drive").click()
+                    copias.locator("button", has_text="Conectar mi Google Drive").wait_for(timeout=8000)
+                    time.sleep(0.3); pg.screenshot(path=str(capturas / f"{ancho}-7i-copias-conectar.png"))
+                    copias.locator("button", has_text="Conectar mi Google Drive").click()
+                    enlace = copias.locator("a", has_text="Abrir Google y dar permiso")
+                    enlace.wait_for(timeout=40000)
+                    comprobar(fallos, ancho, (enlace.get_attribute("href") or "").startswith(
+                        f"http://127.0.0.1:{env['ESTUDIO_PUERTO_DRIVE']}/auth?state="), "el enlace de Google, por el túnel")
+                    desborde(fallos, ancho, pg, "el enlace de Google")
+                    time.sleep(0.3); pg.screenshot(path=str(capturas / f"{ancho}-7j-copias-google.png"))
+                    with ctx.expect_page() as nueva:
+                        enlace.click()
+                    nueva.value.wait_for_load_state()   # su «Permitir» en Google (el rclone falso)
+                    nueva.value.close()
+                    copias.locator(".bien", has_text="Google Drive está conectado").wait_for(timeout=30000)
+                    copias.scroll_into_view_if_needed()
+                    time.sleep(0.3); pg.screenshot(path=str(capturas / f"{ancho}-7k-copias-conectado.png"))
                 # «Sin pedir permiso»: antes de encenderlo, su aviso.
                 if ancho > 900:
                     pg.locator("#sin-permisos").click()
@@ -337,6 +379,14 @@ def main():
             comprobar(fallos, 1280, "Origen no admitido" not in pg.content() and "/p/" in pg.url,
                       f"«Proyecto nuevo» desde el formulario (acabó en {pg.url})")
             nav.close()
+        # El token de su Drive, sólo en su servidor (_drive/rclone.conf).
+        if ssh_falso:
+            conf = tmp / "vps" / "srv-estudio" / "_drive" / "rclone.conf"
+            comprobar(fallos, 390, conf.is_file(), "su Drive quedó conectado en el servidor")
+            token = b"ya29.token-de-prueba-que-no-debe-salir"
+            con_el = [str(f) for f in tmp.rglob("*") if f.is_file() and not f.is_symlink() and f != conf
+                      and token in f.read_bytes()]
+            comprobar(fallos, 390, not con_el, f"el token de Drive no está en ningún otro archivo {con_el}")
         # La contraseña de root no quedó en ningún archivo de la prueba.
         if ssh_falso:
             con_ella = [str(f) for f in tmp.rglob("*") if f.is_file() and not f.is_symlink()

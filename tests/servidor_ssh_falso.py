@@ -58,6 +58,10 @@ class Servidor(asyncssh.SSHServer):
     def change_password(self, username: str, old_password: str, new_password: str) -> bool:
         return False
 
+    # `ssh -L` (el túnel de «Conectar mi Google Drive»): sólo a 127.0.0.1.
+    def connection_requested(self, dest_host, dest_port, orig_host, orig_port):
+        return dest_host in ("127.0.0.1", "localhost")
+
     def kbdint_auth_supported(self) -> bool:
         return False
 
@@ -85,6 +89,8 @@ def crear(raiz: Path, programas: str | None):
             "HOME": str(raiz / "home"), "LANG": "C.UTF-8",
             "PATH": ((programas + ":") if programas else "") + os.environ.get("PATH", "/usr/bin:/bin"),
             "SSH_CONNECTION": f"127.0.0.1 0 127.0.0.1 {proceso.get_extra_info('sockname')[1]}",
+            # Lo que configura los programas falsos del «servidor» (rclone, systemd).
+            **{k: v for k, v in os.environ.items() if k.startswith(("RCLONE_FALSO_", "ESTUDIO_SYSTEMD_DIR", "ESTUDIO_ESPERA_"))},
         }
         hijo = await asyncio.create_subprocess_exec(
             "bash", "-c", orden, cwd=str(raiz), env=entorno,

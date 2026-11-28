@@ -9,6 +9,8 @@
 #   bash servidor.sh <alias> reconstruir <app>        la levanta otra vez (tras escribir su .env)
 #   bash servidor.sh <alias> sitio <app> <dominio>|--prueba [--contenedor N --dir D --red R]
 #   bash servidor.sh <alias> estado <app>             en qué quedó y lo último que dijo
+#   bash servidor.sh <alias> respaldo <app> ahora|programar|estado|lista|restaurar <copia>|adoptar --proyecto <compose>
+#   bash servidor.sh <alias> dns <dominio>            qué registro poner en el panel de su dominio, y si ya apunta
 #   bash servidor.sh <alias> quitar <app> [--borrar-datos]
 #
 # <alias> es el de ~/.ssh/config que dejó «Agregar mi servidor» en el chat
@@ -25,7 +27,7 @@ set -euo pipefail
 KIT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 RAIZ=${ESTUDIO_SERVIDOR_RAIZ:-/srv/estudio}
 alias_="${1:-}"; orden="${2:-}"
-shift 2 || { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+shift 2 || { sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 
 [[ "$alias_" =~ ^[a-z0-9][a-z0-9._-]{0,63}$ ]] || { echo "✗ «$alias_» no es un alias de ~/.ssh/config" >&2; exit 2; }
 [[ "$RAIZ" =~ ^/[A-Za-z0-9/._-]+$ ]] || { echo "✗ ESTUDIO_SERVIDOR_RAIZ no es una ruta absoluta limpia" >&2; exit 2; }
@@ -104,6 +106,20 @@ case "$orden" in
       rm -f "$salida"; exit 1
     fi
     rm -f "$salida"
+    # Su GitHub, si el proyecto ya tiene uno: la copia del código fuera de su
+    # computadora (lo eligió ella). El despliegue sigue yendo directo a su
+    # servidor; esto es aparte y nunca lo frena ni se fuerza.
+    gh=$(git config --get-regexp '^remote\.[^.]+\.(push)?url$' 2>/dev/null \
+         | awk '$2 ~ /github\.com[:\/]/ {sub(/^remote\./, "", $1); sub(/\.(push)?url$/, "", $1); print $1; exit}' || true)
+    rama=$(git symbolic-ref --short -q HEAD || true)
+    if [[ -n "$gh" && -n "$rama" ]]; then
+      if GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=15" \
+           timeout 90 git push -q "$gh" "HEAD:refs/heads/$rama" >/dev/null 2>&1; then
+        echo "· también guardado en su GitHub ($gh, rama $rama)"
+      else
+        echo "· no se pudo guardar en su GitHub ($gh): la app sí está publicada. Si su GitHub tiene cambios que este proyecto no, o pide entrar de nuevo, díselo en llano"
+      fi
+    fi
     remoto bash -c 'cut -d" " -f2- "$0/estado"' "$RAIZ/$1" ;;
   env)
     app_valida "${1:-}"
@@ -147,6 +163,67 @@ case "$orden" in
     remoto bash -c 'cut -d" " -f2- "$0/estado" 2>/dev/null || echo "no está en este servidor"; tail -n 20 "$0/ultimo.log" 2>/dev/null; true' "$RAIZ/$1" ;;
   quitar)
     app_valida "${1:-}"; subir; remoto bash "$RAIZ/_kit/quitar-app.sh" "$@" ;;
+  respaldo)
+    app_valida "${1:-}"
+    sub="${2:-estado}"
+    case "$sub" in
+      ahora|estado|lista)
+        subir; remoto python3 "$RAIZ/_kit/respaldo.py" "$sub" "$1" ;;
+      programar)
+        # Cada noche a las 3:30 de SU hora (la de esta computadora), dicha en
+        # UTC al servidor: los VPS suelen ir en UTC, y las 3:30 UTC son su tarde.
+        utc=$("${ESTUDIO_PYTHON:-python3}" - <<'HORA'
+from datetime import datetime, timezone
+local = datetime.now().astimezone().replace(hour=3, minute=30, second=0, microsecond=0)
+print(local.astimezone(timezone.utc).strftime("%H:%M"))
+HORA
+)
+        subir; remoto python3 "$RAIZ/_kit/respaldo.py" programar "$1" --utc "$utc" ;;
+      restaurar)
+        [[ "${3:-}" =~ ^[a-z0-9-]+-[0-9]{8}T[0-9]{6}Z-[a-z-]+\.tar\.gz$ ]] || {
+          echo "✗ respaldo $1 restaurar <copia>: el nombre de una copia (respaldo $1 lista)" >&2; exit 2; }
+        subir; remoto python3 "$RAIZ/_kit/respaldo.py" restaurar "$1" "$3" ;;
+      adoptar)
+        [[ "${3:-}" == --proyecto && "${4:-}" =~ ^[a-z0-9][a-z0-9_-]{0,63}$ ]] || {
+          echo "✗ respaldo $1 adoptar --proyecto <su proyecto de compose> (lo enseña mirar)" >&2; exit 2; }
+        subir; remoto python3 "$RAIZ/_kit/respaldo.py" adoptar "$1" --proyecto "$4" ;;
+      *) echo "✗ respaldo <app> ahora|programar|estado|lista|restaurar <copia>|adoptar --proyecto <compose>" >&2; exit 2 ;;
+    esac ;;
+  dns)
+    # Lo que tiene que poner en el panel de su dominio. La IP sale de
+    # ~/.ssh/config (decisión 482): ni ella la teclea ni Claude la apunta.
+    dominio=$(tr 'A-Z' 'a-z' <<<"${1:-}")
+    [[ "$dominio" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ ]] || {
+      echo "✗ dns <dominio>: p. ej. midominio.com o app.midominio.com" >&2; exit 2; }
+    ip=$(ssh -G "$alias_" 2>/dev/null | awk '$1 == "hostname" {print $2; exit}')
+    [[ "$ip" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || { echo "✗ su servidor no está dado de alta con una IP (es «${ip:-?}»)" >&2; exit 1; }
+    "${ESTUDIO_PYTHON:-python3}" - "$dominio" "$ip" <<'DNS'
+import socket, sys
+dominio, ip = sys.argv[1], sys.argv[2]
+partes = dominio.split(".")
+# «midominio.com» y «midominio.com.mx» son el dominio entero (@); lo de
+# delante, un subdominio. Sin lista pública de sufijos: los de dos niveles
+# más comunes en sus países.
+dos = len(partes) >= 3 and len(partes[-1]) == 2 and partes[-2] in ("com", "net", "org", "gob", "edu", "co", "gov", "nom")
+raiz = ".".join(partes[-3:] if dos else partes[-2:])
+nombre = "@" if dominio == raiz else dominio[: -len(raiz) - 1]
+print(f"En el panel de su dominio ({raiz}), un registro:")
+print(f"  Tipo: A    Nombre: {nombre}    Valor: {ip}    TTL: el que venga (o 300)")
+if nombre == "@":
+    print(f"  (y si quiere que también abra con www: Tipo: A  Nombre: www  Valor: {ip})")
+print("  Si su panel pide el nombre completo en vez de «" + nombre + "», es " + dominio + ".")
+try:
+    ahora = sorted({a[4][0] for a in socket.getaddrinfo(dominio, None, socket.AF_INET)})
+except OSError:
+    ahora = []
+if ip in ahora:
+    print(f"✓ {dominio} ya apunta a su servidor: ya se puede hacer sitio <app> {dominio}")
+elif ahora:
+    print(f"· {dominio} apunta ahora a {', '.join(ahora)}, no a su servidor: falta cambiar ese registro")
+else:
+    print(f"· {dominio} todavía no apunta a ningún sitio: tras ponerlo suele tardar de minutos a una hora")
+DNS
+    ;;
   *)
-    echo "✗ orden desconocida: mirar, instalar, preparar, publicar, env, reconstruir, sitio, estado o quitar" >&2; exit 2 ;;
+    echo "✗ orden desconocida: mirar, instalar, preparar, publicar, env, reconstruir, sitio, estado, quitar, respaldo o dns" >&2; exit 2 ;;
 esac

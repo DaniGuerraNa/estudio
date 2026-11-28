@@ -132,6 +132,7 @@ section#conversacion.activa { display: grid; grid-template-columns: minmax(0, 1f
 /* Publicar (C-0517): enlaces al hub con aspecto de botón. */
 .publicar .pub-estado { margin: 0 0 10px; font-size: 13.5px; overflow-wrap: anywhere; }
 .publicar .pub-estado.mal { color: var(--malo); }
+.publicar .pub-copias.mal { color: var(--malo); }
 .publicar .fila a { text-decoration: none; display: inline-block; font-size: 13.5px; }
 .publicar .fila a.cta { padding: 8px 14px; }
 .publicar .fila a.boton { color: var(--texto); }

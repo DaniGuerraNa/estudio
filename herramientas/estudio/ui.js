@@ -258,7 +258,7 @@
   function pintar(ev) {
     ({ texto: pintarTexto, revisa: pintarTarjeta, decide: pintarTarjeta, elige: pintarEleccion, trabajando: pintarTrabajando,
       esperando: pintarEsperando, corte: pintarCorte, aviso: pintarAviso,
-      servidor: pintarServidor, valor: pintarValor, publicada: pintarPublicada }[ev.tipo] || (() => {}))(ev);
+      servidor: pintarServidor, valor: pintarValor, publicada: pintarPublicada, copias: pintarCopias }[ev.tipo] || (() => {}))(ev);
     if (ev.quien !== 'tu' && ev.tipo !== 'trabajando' && !document.body.classList.contains('en-conversacion') && !$('#charla').classList.contains('abierta') && primeraCargaHecha) {
       sinLeer++; $('#sin-leer').textContent = sinLeer; $('#sin-leer').hidden = false;
     }
@@ -511,6 +511,7 @@
     $('#bloque-amano').hidden = !am.children.length;
     pintarPublicar(e);
     pintarPermiso(e);
+    tarjetasCopias.forEach(pintarCopiasCuerpo);
     $('#placa-permisos').hidden = !e.sin_permisos;
     if (document.activeElement !== $('#sin-permisos')) $('#sin-permisos').checked = !!e.sin_permisos;
     // La lista de servidores se vuelve a pedir cuando cambia lo que la afecta.
@@ -603,6 +604,14 @@
       : 'Todavía no está en ningún servidor.';
     est.className = 'pub-estado' + (pub && pub.estado === 'fallo' ? ' mal' : '');
     $('#pub-servidor').textContent = e.servidor ? 'Tu servidor: «' + e.servidor.nombre + '»' : '';
+    const cp = e.copias; const lc = $('#pub-copias');
+    lc.hidden = !(cp && (cp.aviso || cp.ultima));
+    if (cp) {
+      lc.className = 'sub chico pub-copias' + (cp.aviso ? ' mal' : '');
+      lc.textContent = cp.aviso ? '⚠ ' + cp.aviso : 'Copia de seguridad: ' + cuando(cp.ultima)
+        + (cp.donde === 'drive' && cp.drive_ultima === 'ok' ? ' · también en tu Google Drive' : '')
+        + (cp.donde === 'computadora' && cp.en_tu_computadora ? ' · y en tu computadora' : '');
+    }
     const acc = $('#pub-acciones');
     const firma = JSON.stringify([pub, e.servidor, !!e.permiso_servidor]);
     if (acc.dataset.firma === firma) return;
@@ -847,6 +856,94 @@
     };
     m.appendChild(c);
     tarjetas[ev.n] = { ev, el: c };
+  }
+
+  // ── las copias de seguridad (C-0517, 28-nov): dónde, y su Google Drive ──
+  // Ella elige y ella conecta: Claude sólo pone la tarjeta. El permiso de
+  // Google lo da en su navegador; el token nace en su servidor y se queda allí.
+  const tarjetasCopias = [];
+  function cuando(iso) {
+    if (!iso) return 'ninguna todavía';
+    const d = new Date(iso); const dias = Math.floor((Date.now() - d.getTime()) / 86400000);
+    const hh = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    if (dias <= 0 && new Date().toDateString() === d.toDateString()) return 'hoy a las ' + hh;
+    if (dias <= 1) return 'ayer a las ' + hh;
+    return 'hace ' + dias + ' días';
+  }
+  function pintarCopias(ev) {
+    const m = nuevoMsg('claude');
+    const c = document.createElement('div'); c.className = 'revisa decide tarjeta-servidor tarjeta-copias';
+    c.innerHTML = '<span class="que"></span><span class="t"></span><div class="cuerpo-srv"></div>';
+    $('.que', c).textContent = ev.que || 'Copias de seguridad';
+    $('.t', c).textContent = ev.titulo || '¿Dónde guardamos las copias?';
+    if (ev.texto) $('.t', c).after(parrafo(ev.texto));
+    m.appendChild(c);
+    const t = { ev, el: c, drive: null, firma: null };
+    tarjetasCopias.push(t);
+    pintarCopiasCuerpo(t);
+  }
+  function pintarCopiasCuerpo(t) {
+    const cp = (estado && estado.copias) || {};
+    const firma = JSON.stringify([cp.donde, cp.drive, cp.drive_ultima, cp.ultima, cp.en_tu_computadora, t.drive]);
+    if (t.firma === firma) return;
+    t.firma = firma;
+    const cuerpo = $('.cuerpo-srv', t.el); cuerpo.innerHTML = '';
+    const fila = () => { const f = document.createElement('div'); f.className = 'fila'; cuerpo.appendChild(f); return f; };
+    if (!cp.donde) {
+      cuerpo.appendChild(parrafo('Cada noche tu servidor guarda una copia de tu app (tus clientes, tus datos). Para no perderla si el servidor se pierde, guardo otra fuera de él. ¿Dónde?'));
+      const op = document.createElement('div'); op.className = 'opciones-srv';
+      const opcion = (titulo, texto, donde) => {
+        const b = document.createElement('button'); b.type = 'button'; b.className = 'opcion-srv';
+        b.innerHTML = '<b></b><span></span>'; $('b', b).textContent = titulo; $('span', b).textContent = texto;
+        b.onclick = async () => {
+          b.disabled = true;
+          try { await api('/api/copias', { accion: 'elegir', donde, tarjeta: t.ev.n }); await sondear(); } catch (e) { fugaz(e.message); b.disabled = false; }
+        };
+        op.appendChild(b);
+      };
+      opcion('En tu Google Drive (Recomendada)', 'Llega aunque tu computadora esté apagada. Sólo ve la carpeta «Estudio» que crea, nada más de tu Drive.', 'drive');
+      opcion('En tu computadora', 'Cada día que el estudio esté abierto me traigo la última. Sin cuenta nueva, pero sólo si la enciendes.', 'computadora');
+      cuerpo.appendChild(op);
+      return;
+    }
+    cuerpo.appendChild(parrafo('En tu servidor, la última: ' + cuando(cp.ultima) + (cp.programada ? ' (se hace sola cada noche)' : '') + '.', 'chico'));
+    if (cp.donde === 'computadora') {
+      cuerpo.appendChild(parrafo('Fuera del servidor: en tu computadora, en la carpeta respaldos/ de este proyecto. Cada día que el estudio esté abierto me traigo la última.'));
+      if (cp.en_tu_computadora) cuerpo.appendChild(parrafo('✓ La última que traje: ' + cuando(cp.en_tu_computadora) + '.', 'bien'));
+      fila().appendChild(boton('Traer una ahora', 'boton', async () => {
+        try { await api('/api/copias', { accion: 'traer' }); fugaz('Copia traída a tu computadora'); await sondear(); } catch (e) { fugaz(e.message); }
+      }));
+      return;
+    }
+    // Google Drive.
+    const d = t.drive || {};
+    const falla = /^fallo/.test(cp.drive_ultima || '');
+    if ((d.estado === 'listo' || cp.drive === 'conectado') && !falla) {
+      cuerpo.appendChild(parrafo('✓ Tu Google Drive está conectado: cada copia de la noche va también a su carpeta «Estudio».', 'bien'));
+      return;
+    }
+    if (d.estado === 'esperando' && d.url) {
+      cuerpo.appendChild(parrafo('Se abre Google: entra con tu cuenta y pulsa «Permitir». Después vuelve aquí; yo me doy cuenta solo.'));
+      const a = document.createElement('a'); a.className = 'cta'; a.href = d.url; a.target = '_blank'; a.rel = 'noopener noreferrer';
+      a.textContent = '↗ Abrir Google y dar permiso'; fila().appendChild(a);
+      return;
+    }
+    cuerpo.appendChild(parrafo('Para guardarlas en tu Google Drive, dale permiso una vez. Sólo podré ver la carpeta «Estudio» que creo yo.'));
+    if (d.estado === 'fallo' && d.motivo) cuerpo.appendChild(parrafo(d.motivo, 'mal'));
+    else if (falla) cuerpo.appendChild(parrafo('La última vez no llegó a tu Drive: vuelve a conectarlo.', 'mal'));
+    fila().appendChild(boton('Conectar mi Google Drive', 'cta', async (b) => {
+      b.textContent = 'Preparando tu servidor…';
+      try { t.drive = await api('/api/copias', { accion: 'drive' }); } catch (e) { t.drive = { estado: 'fallo', motivo: e.message }; }
+      t.firma = null; pintarCopiasCuerpo(t);
+      if (t.drive.estado === 'esperando') esperarDrive(t);
+    }));
+  }
+  async function esperarDrive(t) {
+    for (let i = 0; i < 300 && t.drive && t.drive.estado === 'esperando'; i++) {
+      await new Promise((r) => setTimeout(r, 2000));
+      try { t.drive = await api('/api/copias', { accion: 'drive_estado' }); } catch (e) { continue; }
+    }
+    t.firma = null; pintarCopiasCuerpo(t); sondear();
   }
 
   function pintarPublicada(ev) {
