@@ -2,7 +2,7 @@
 # Publicar una app del estudio en SU servidor, una orden cada vez.
 #
 #   bash servidor.sh <alias> mirar                    qué hay en el servidor (no cambia nada)
-#   bash servidor.sh <alias> instalar docker|caddy|cortafuegos   sólo lo que falte
+#   bash servidor.sh <alias> instalar docker|caddy|cortafuegos [--abrir 8080,9000 | --cerrar-los-demas]   sólo lo que falte
 #   bash servidor.sh <alias> preparar <app> [--memoria 256m] [--cpus 0.5]
 #   bash servidor.sh <alias> publicar <app>           git push de la rama actual a main; la levanta
 #   bash servidor.sh <alias> env <app> desde-ejemplo|generar|poner|hay|claves [CLAVE] [n]
@@ -50,7 +50,7 @@ case "$orden" in
   mirar)
     "${SSH[@]}" "$alias_" "ESTUDIO_RAIZ=$(q "$RAIZ") bash -s" < "$KIT/servidor/mirar.sh" ;;
   instalar)
-    subir; remoto bash "$RAIZ/_kit/instalar.sh" "${1:-}" ;;
+    subir; remoto bash "$RAIZ/_kit/instalar.sh" "$@" ;;
   preparar)
     app_valida "${1:-}"; subir; remoto bash "$RAIZ/_kit/preparar-app.sh" "$@" ;;
   publicar)

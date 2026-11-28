@@ -3,7 +3,7 @@
 #
 #   bash instalar.sh docker        Docker y su compose
 #   bash instalar.sh caddy         el proxy con HTTPS, si el 80 y el 443 están libres
-#   bash instalar.sh cortafuegos   ufw con SSH, 80 y 443 abiertos
+#   bash instalar.sh cortafuegos   ufw con SSH, 80 y 443 abiertos [--abrir 8080,9000 | --cerrar-los-demas]
 #
 # Sirve en Ubuntu (24.04 o más nuevo) y en Debian 12. No usa cloud-init: todo
 # va por SSH, con permiso orden por orden.
@@ -15,7 +15,7 @@
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/comun.sh"
 
-pieza="${1:-}"
+pieza="${1:-}"; shift || true
 [[ "$(id -u)" == 0 ]] || { mal "esto se corre como root"; exit 1; }
 . /etc/os-release
 case "${ID:-}" in
@@ -88,13 +88,38 @@ case "$pieza" in
     for p in $(printf '%s\n' "$entrada" "$sshd_p" 22 | grep -E '^[0-9]+$' | sort -u); do
       ufw allow "$p/tcp" >/dev/null
     done
-    ufw allow 80/tcp >/dev/null
-    ufw allow 443/tcp >/dev/null
     if ufw status | grep -q "Status: active"; then
+      ufw allow 80/tcp >/dev/null
+      ufw allow 443/tcp >/dev/null
       bien "ufw ya estaba activo: añadidos SSH, 80 y 443 si faltaban; nada más cambia"
     else
+      # 🔴 Encenderlo cierra todo lo demás. En un servidor que ya tiene cosas,
+      # lo que escucha hacia fuera en otro puerto se cortaría: se dice antes y
+      # se elige (decisión 470 del hub, convivir con lo que hay).
+      abrir="" ; cerrar=no
+      while [[ $# -gt 0 ]]; do
+        case "$1" in
+          --abrir) [[ "${2:-}" =~ ^[0-9]+(,[0-9]+)*$ ]] || { mal "--abrir lleva puertos separados por comas"; exit 2; }
+                   abrir="${2//,/ }"; shift 2 ;;
+          --cerrar-los-demas) cerrar=si; shift ;;
+          *) mal "opción desconocida: $1"; exit 2 ;;
+        esac
+      done
+      conocidos=" $(printf '%s ' "$entrada" "$sshd_p" 22 80 443 $abrir) "
+      otros=$(ss -ltnH 2>/dev/null | awk '{print $4}' | grep -vE '^(127\.|\[::1\]|::1:)' \
+              | sed -nE 's/.*:([0-9]+)$/\1/p' | sort -un | while read -r p; do
+                [[ "$conocidos" == *" $p "* ]] || printf '%s ' "$p"; done)
+      if [[ -n "$otros" && "$cerrar" != si ]]; then
+        mal "hay servicios escuchando hacia fuera en: ${otros% }. Encender el cortafuegos los cortaría."
+        nota "si tienen que seguir abiertos: instalar cortafuegos --abrir $(tr ' ' ',' <<<"${otros% }")"
+        nota "si nadie de fuera los usa: instalar cortafuegos --cerrar-los-demas"
+        exit 3
+      fi
+      ufw allow 80/tcp >/dev/null
+      ufw allow 443/tcp >/dev/null
+      for p in $abrir; do ufw allow "$p/tcp" >/dev/null; done
       ufw --force enable >/dev/null
-      bien "ufw activo con SSH, 80 y 443 abiertos"
+      bien "ufw activo con SSH, 80 y 443 abiertos${abrir:+, y también $abrir}"
     fi
     ufw status | sed 's/^/  /' ;;
 

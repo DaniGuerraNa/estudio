@@ -685,6 +685,15 @@ class TestPermisos(unittest.TestCase):
                       "cat a > b", "curl x", "cat .claude/settings.json", "", "x" * 400):
             self.assertFalse(estudio.concedible(orden), orden)
 
+    def test_publicar_no_se_concede_desde_el_chat_ni_envuelto(self):
+        """`git push`, `ssh` y `scp` están en el `deny` del turno, que sólo mira
+        el principio de la orden; el botón no puede abrir lo que ese deny no ve
+        (C-0517, decisión 468: publicar es cosa de la ventana del hub)."""
+        for orden in ("env git push origin main", 'bash -c "git push x"', "nohup scp a b:c",
+                      "bash herramientas/servidor.sh estudio-x publicar app", "./servidor.sh estudio-x mirar",
+                      "env ssh estudio-x true"):
+            self.assertFalse(estudio.concedible(orden), orden)
+
 
 _PERDIDAS = Path(tempfile.gettempdir()) / f"estudio-sesiones-perdidas-{os.getpid()}"
 

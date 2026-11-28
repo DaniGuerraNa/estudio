@@ -15,7 +15,9 @@ Por eso cada puerto va sólo a 127.0.0.1 y al que se le dio a la app.
 Lo que no deja pasar, cada cosa con su motivo en llano:
 - `privileged`, `cap_add`, `devices`, `security_opt` sin confinar;
 - la red, el pid, el ipc o los usuarios del servidor (`network_mode: host`…);
-- el socket de Docker y cualquier carpeta fuera de la de la app;
+- el socket de Docker y cualquier carpeta fuera de la de la app, también
+  por un volumen con `driver_opts.device`, un `secrets`/`configs` con
+  `file:`, `volumes_from` o `sysctls`;
 - un puerto publicado fuera de 127.0.0.1 o distinto del suyo;
 - una red de fuera que no sea la del proxy que se le configuró.
 
@@ -63,6 +65,10 @@ def revisar(config: dict, carpeta: str, puerto: int, red: str | None = None) -> 
             valor = str(s.get(clave) or "")
             if valor == "host" or valor.startswith("container:"):
                 errores.append(f"{nombre}: `{clave}: {valor}` comparte el del servidor o el de otro contenedor")
+        if s.get("volumes_from"):
+            errores.append(f"{nombre}: `volumes_from` monta lo de otro contenedor del servidor")
+        if s.get("sysctls"):
+            errores.append(f"{nombre}: `sysctls` cambia el núcleo del servidor; una app no lo necesita")
         construir = s.get("build")
         contexto = construir.get("context") if isinstance(construir, dict) else construir
         if contexto and not dentro(str(contexto), carpeta):
@@ -91,6 +97,17 @@ def revisar(config: dict, carpeta: str, puerto: int, red: str | None = None) -> 
     for nombre, n in (config.get("networks") or {}).items():
         if isinstance(n, dict) and n.get("external") and (n.get("name") or nombre) != red:
             errores.append(f"red «{n.get('name') or nombre}»: es de fuera de la app")
+    # Las puertas de atrás: montan algo del servidor sin pasar por los
+    # `volumes` del servicio (lo vio el revisor de C-0517).
+    for nombre, v in (config.get("volumes") or {}).items():
+        opciones = (v or {}).get("driver_opts") if isinstance(v, dict) else None
+        if isinstance(opciones, dict) and opciones.get("device") and not dentro(str(opciones["device"]), carpeta):
+            errores.append(f"volumen «{nombre}»: monta {opciones['device']}, fuera de la carpeta de la app")
+    for clase in ("secrets", "configs"):
+        for nombre, d in (config.get(clase) or {}).items():
+            archivo = d.get("file") if isinstance(d, dict) else None
+            if archivo and not dentro(str(archivo), carpeta):
+                errores.append(f"{clase} «{nombre}»: lee {archivo}, fuera de la carpeta de la app")
     return errores
 
 
