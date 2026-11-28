@@ -402,10 +402,10 @@ class Proyecto:
         ajustes = self.ruta / ".claude/settings.json"
         if ajustes.is_file():
             # Los proyectos de antes de la 0.10 negaban `git push` en su
-            # settings.json, y un `deny` de ahí gana a la regla exacta de su
-            # servidor en el turno de publicar (C-0517). Y llevaban `Write(…)`, que nunca casa
-            # (Claude Code lo avisa al arrancar; `Edit(…)` ya lo cubre). Sólo se
-            # quitan esas reglas: lo demás es suyo.
+            # settings.json: ahora lo niega cada turno (decisión 483 del hub) y
+            # lo sube `servidor.sh`, así que ahí sólo estorba. Y llevaban
+            # `Write(…)`, que nunca casa (Claude Code lo avisa al arrancar;
+            # `Edit(…)` ya lo cubre). Sólo se quitan esas reglas: lo demás es suyo.
             with contextlib.suppress(ValueError, OSError, AttributeError, TypeError):
                 datos = json.loads(ajustes.read_text(encoding="utf-8"))
                 deny = datos["permissions"]["deny"]
