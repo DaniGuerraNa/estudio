@@ -6,7 +6,8 @@ Python que lo tenga:
     python tests/navegador.py [carpeta-de-capturas]
 
 Recorre, a 1440, 1280 y 390 px: el inicio (las dos preguntas sin modelo),
-mandar un mensaje, una tarjeta «Revisar →» que lleva a la página y hace latir
+mandar un mensaje, pegar y soltar imágenes (un SVG se rechaza) y ver sus
+miniaturas en el historial, una tarjeta «Revisar →» que lleva a la página y hace latir
 lo cambiado, contestar dentro de la página, la mudanza del chat y publicar
 dentro del chat (la tarjeta del servidor, su llave con «Copiar», comprobar,
 «Publicar en …», el dato suyo y «Lista en …»). Falla si hay un error de
@@ -155,6 +156,7 @@ def main():
                 pg.wait_for_function("document.body.classList.contains('te-toca')")
                 comprobar(fallos, ancho, pg.locator(".trabajando.acabado").count() >= 1, "la caja trabajando queda hecha")
                 time.sleep(0.5); pg.screenshot(path=str(capturas / f"{ancho}-2-conversacion.png"))
+                imagenes(fallos, ancho, pg, tmp, ruta, capturas)
                 # Claude deja una página y una tarjeta que lleva a ella.
                 (ruta / "estudio/paginas/maqueta.html").write_text(MAQUETA, encoding="utf-8")
                 orden("pagina", "--proyecto", str(ruta), "--id", "maqueta", "--titulo", "Maqueta para probar", "--icono", "📱", "--grupo", "Iteración 1")
@@ -417,6 +419,77 @@ def main():
     if errores or fallos:
         sys.exit(1)
     print("✓ navegador: 1440, 1280 y 390 px sin errores")
+
+
+# Un evento de pegar o de soltar con archivos de verdad (File en un
+# DataTransfer), como los que manda el navegador al pulsar Ctrl+V.
+PEGAR = """async ([tipo, nombre, evento]) => {
+  let f;
+  if (tipo === 'image/svg+xml') {
+    f = new File(['<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'], nombre, { type: tipo });
+  } else {
+    const c = document.createElement('canvas'); c.width = 240; c.height = 140;
+    const g = c.getContext('2d'); g.fillStyle = 'rgb(210,30,30)'; g.fillRect(0, 0, 240, 140);
+    const blob = await new Promise((r) => c.toBlob(r, tipo));
+    f = new File([blob], nombre, { type: tipo });
+  }
+  const dt = new DataTransfer(); dt.items.add(f);
+  if (evento === 'paste') {
+    document.querySelector('#caja').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+  } else {
+    const zona = document.querySelector('#charla-dentro');
+    zona.dispatchEvent(new DragEvent('dragover', { dataTransfer: dt, bubbles: true, cancelable: true }));
+    zona.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }));
+  }
+}"""
+
+
+def imagenes(fallos, ancho, pg, tmp, ruta, capturas):
+    """Pegar una imagen, soltar otra, que un SVG se rechace en llano, mandar y
+    ver las miniaturas en el historial; Claude recibe la ruta de cada una."""
+    pg.evaluate(PEGAR, ["image/png", "captura.png", "paste"])
+    pg.wait_for_selector("#adjuntos .adj img")
+    pg.evaluate(PEGAR, ["image/jpeg", "foto.jpg", "drop"])
+    pg.wait_for_selector("#adjuntos .adj:nth-child(2)")
+    pg.evaluate(PEGAR, ["image/svg+xml", "logo.svg", "paste"])
+    aviso = pg.locator("#aviso-adjunto")
+    comprobar(fallos, ancho, aviso.is_visible() and "SVG" in aviso.inner_text(), "un SVG se rechaza y se dice por qué")
+    comprobar(fallos, ancho, pg.locator("#adjuntos .adj").count() == 2, "el SVG no entra en la fila")
+    desborde(fallos, ancho, pg, "las imágenes por mandar")
+    time.sleep(0.3); pg.screenshot(path=str(capturas / f"{ancho}-2b-imagenes-por-mandar.png"))
+    # La ✕ quita una; se vuelve a pegar para mandar dos.
+    pg.locator("#adjuntos .adj .quitar").last.click()
+    comprobar(fallos, ancho, pg.locator("#adjuntos .adj").count() == 1, "la ✕ la quita")
+    pg.evaluate(PEGAR, ["image/jpeg", "foto.jpg", "drop"])
+    pg.wait_for_selector("#adjuntos .adj:nth-child(2)")
+    antes = len((tmp / "falso.jsonl").read_text().splitlines()) if (tmp / "falso.jsonl").exists() else 0
+    pg.fill("#caja", "Así quiero el color")
+    pg.click("#mandar")
+    pg.wait_for_selector(".msg.tu .fotos img")
+    pg.wait_for_selector(".msg.tu .fotos a:nth-child(2) img")
+    # La CSP del estudio no deja a Playwright sondear con eval: se mira desde aquí.
+    for _ in range(50):
+        if pg.evaluate("[...document.querySelectorAll('.msg.tu .fotos img')].every((i) => i.complete && i.naturalWidth > 0)"):
+            break
+        time.sleep(0.1)
+    comprobar(fallos, ancho, pg.evaluate("[...document.querySelectorAll('.msg.tu .fotos img')].every((i) => i.naturalWidth > 0)"),
+              "las miniaturas se cargan de verdad")
+    comprobar(fallos, ancho, pg.locator(".msg.tu .fotos img").count() == 2, "las dos miniaturas en el historial")
+    comprobar(fallos, ancho, pg.locator("#adjuntos").is_hidden(), "la fila por mandar se vacía")
+    for _ in range(150):
+        llamadas = [json.loads(x) for x in (tmp / "falso.jsonl").read_text().splitlines()][antes:]
+        if llamadas:
+            break
+        time.sleep(0.1)
+    pg.wait_for_selector(".msg.claude .burbuja:has-text('Te adjunto')", timeout=15000)
+    pg.wait_for_selector("body.te-toca", timeout=15000)
+    entrada = llamadas[-1]["stdin"] if llamadas else ""
+    comprobar(fallos, ancho, "Te adjunto estas imágenes: estudio/adjuntos/" in entrada and "míralas con Read" in entrada,
+              "Claude recibe la ruta de cada imagen")
+    guardadas = sorted(x.suffix for x in (ruta / "estudio/adjuntos").iterdir() if not x.name.startswith("."))
+    comprobar(fallos, ancho, guardadas == [".jpg", ".png"], f"guardadas con su tipo de verdad ({guardadas})")
+    desborde(fallos, ancho, pg, "las miniaturas del historial")
+    time.sleep(0.3); pg.screenshot(path=str(capturas / f"{ancho}-2c-imagenes-mandadas.png"))
 
 
 def comprobar(fallos, ancho, cierto, que):

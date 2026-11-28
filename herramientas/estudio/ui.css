@@ -259,6 +259,23 @@ body.te-toca .estado-claude { color: var(--toca); }
 .escribir { display: flex; gap: 8px; padding: 12px 16px 16px; border-top: 1px solid var(--borde); align-items: flex-end; }
 .escribir textarea { min-height: 44px; max-height: 140px; }
 .escribir .cta { padding: 11px 14px; }
+/* Las imágenes para Claude: antes de mandarlas, en una fila con su ✕; ya
+   mandadas, encima de la hora de su mensaje. */
+.escribir .clip { padding: 10px 11px; flex: none; line-height: 1; }
+.adjuntos { display: flex; gap: 8px; flex-wrap: wrap; padding: 0 16px 8px; }
+.adjuntos .adj { position: relative; width: 64px; height: 64px; border-radius: var(--r-chico); border: 1px solid var(--borde); background: var(--hundido); overflow: hidden; flex: none; }
+.adjuntos .adj img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.adjuntos .quitar { position: absolute; top: 3px; right: 3px; width: 26px; height: 26px; border-radius: 50%; border: 0; padding: 0; font-size: 13px; line-height: 26px; background: var(--texto); color: var(--lienzo); opacity: .85; }
+.adjuntos .quitar:hover { opacity: 1; }
+.aviso-adjunto { margin: 0 16px 8px; padding: 8px 11px; border-radius: var(--r-chico); background: var(--malo-suave); color: var(--malo); font-size: 13px; overflow-wrap: anywhere; }
+.aviso-adjunto.subiendo { background: var(--hundido); color: var(--texto-2); }
+.charla-dentro.soltando .escribir { background: var(--acento-suave); }
+.charla-dentro.soltando .escribir textarea { border-color: var(--acento); }
+.msg .fotos { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; margin-top: 6px; }
+.msg .fotos a { display: block; border-radius: var(--r-chico); overflow: hidden; border: 1px solid var(--borde); background: var(--hundido); }
+.msg .fotos img { display: block; width: 120px; height: 120px; object-fit: cover; }
+.centro-charla .adjuntos { padding-left: 28px; padding-right: 28px; }
+.centro-charla .aviso-adjunto { margin-left: 28px; margin-right: 28px; }
 .abrir-charla { display: none; }
 /* «Revisar →» lleva al sitio exacto y lo hace latir */
 .resalta { animation: resalta 1.2s ease 3; border-radius: 12px; }
@@ -327,6 +344,9 @@ form.tarjeta button { justify-self: start; }
   .centro-charla .mensajes { padding: 14px 16px; }
   .centro-charla .msg { max-width: 92%; }
   .centro-charla .escribir, .centro-charla .rapidas, .centro-charla .en-cola, .centro-charla .contestando { padding-left: 16px; padding-right: 16px; }
+  .centro-charla .adjuntos { padding-left: 16px; padding-right: 16px; }
+  .centro-charla .aviso-adjunto { margin-left: 16px; margin-right: 16px; }
+  .msg .fotos img { width: 96px; height: 96px; }
   .centro-charla .permiso-abierto { margin-left: 16px; margin-right: 16px; }
   .info-charla { order: -1; padding: 12px 16px; }
   .info-charla .solo-pc { display: none !important; }

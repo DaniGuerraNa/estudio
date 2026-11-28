@@ -79,6 +79,13 @@
   Si llevan días sin hacerse, el bloque «Publicar» y el chat te lo dicen.
   Para volver a una copia, pídeselo a Claude: te pide tu sí en una tarjeta y
   antes guarda lo que hay ahora.
+- **Imágenes en el chat.** Pega una captura (Ctrl+V), suelta imágenes en
+  la conversación o elígelas con 📎, y Claude las ve. Antes de mandarlas
+  salen en miniatura con una ✕ para quitarlas. Sirven PNG, JPG, WebP y GIF,
+  hasta 10 MB cada una y 6 por mensaje; si una no vale, te dice por qué (un
+  SVG, por ejemplo, no se acepta porque puede llevar código dentro). Quedan
+  en `estudio/adjuntos/` del proyecto, fuera de git: si alguna tiene que ir
+  en la app, Claude la copia a su sitio.
 - **Tu dominio, con lo exacto que hay que poner.** Claude te da el registro
   tal cual (tipo, nombre y la dirección de tu servidor) y te dice cuándo ya
   apunta.
