@@ -571,7 +571,7 @@ if args[:2] == ["volume", "inspect"]:
     print(v); sys.exit(0)
 if args[:1] == ["exec"]:
     if args[1] == "-i":
-        with open(os.path.join(carpeta, f"restaurado-{args[2]}.sql"), "wb") as f:
+        with open(os.path.join(carpeta, f"restaurado-{args[2]}.sql"), "ab") as f:
             f.write(sys.stdin.buffer.read())
         if os.path.exists(os.path.join(carpeta, "psql-falla")):
             sys.stderr.write('ERROR:  role "postgres" already exists\nERROR:  relation "polizas" does not exist\n')
@@ -723,6 +723,8 @@ class TestRespaldo(unittest.TestCase):
         time.sleep(1.1)
         self.assertEqual(self.respaldo("restaurar", "demo", nombre).returncode, 0)
         self.assertIn("INSERT INTO clientes", (self.tmp / "restaurado-estudio-demo-db-1.sql").read_text())
+        # Y la contraseña de su .env de ahora vuelve a mandar (sin salir del contenedor).
+        self.assertIn("ALTER ROLE :\"u\" WITH PASSWORD :'pw';", (self.tmp / "restaurado-estudio-demo-db-1.sql").read_text())
         # Con la base parada, no se inventa una copia: falla y lo apunta.
         self.contenedores([contenedor("c2", "estudio-demo", "db", "postgres:16", self.app,
                                       [{"Type": "volume", "Name": "estudio-demo_pgdata", "Source": str(pg),
