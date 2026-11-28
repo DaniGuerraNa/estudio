@@ -886,7 +886,7 @@ ROTULOS_SERVIDOR = {
     "estado": "Mirando cómo quedó tu app", "quitar": "Quitando tu app del servidor",
 }
 ROTULOS_INSTALAR = {"docker": "Instalando Docker", "caddy": "Instalando Caddy, el que pone el HTTPS",
-                    "cortafuegos": "Preparando el cortafuegos"}
+                    "cortafuegos": "Preparando el cortafuegos", "swap": "Dándole memoria de reserva"}
 
 
 def rotulo_servidor(cmd: str) -> str | None:

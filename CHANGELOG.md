@@ -31,6 +31,15 @@
   cortafuegos, sólo lo que falte). Si ya tiene cosas, no se reinstala ni se
   toca nada de lo suyo, y el cortafuegos no se enciende sin preguntarte por
   lo que ya escucha hacia fuera.
+- **Si la instalación se corta** (se cae la conexión, se cierra el portátil,
+  se reinicia el servidor), volver a pulsar «Publicar» la termina: el kit
+  acaba lo que quedó a medias y espera si el servidor está instalando sus
+  propias actualizaciones. Un Docker que ya tenías sigue sin tocarse.
+- **Memoria de reserva (swap)** en un servidor de menos de 2 GB que no tiene,
+  para que construir la app no se quede sin memoria.
+- **Si quitas la app y rehaces el proyecto**, publicar con el mismo nombre ya
+  no se atasca: si es la misma app, Claude la reemplaza, conservando su
+  `.env` y sus datos.
 - **Cada app con su carpeta, su puerto y sus límites** en el servidor
   (`/srv/estudio/<app>/`, sólo en 127.0.0.1, 256 MB y media CPU por
   servicio), y su compose se revisa antes de levantarla.

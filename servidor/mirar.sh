@@ -59,6 +59,11 @@ hay tailscale && linea tailscale "sí (no se toca)"
 hay git && linea git "$(git --version | awk '{print $3}')" || linea git "no"
 hay python3 && linea python3 "$(python3 -c 'import sys; print(sys.version.split()[0])')" || linea python3 "no"
 linea memoria "$(awk '/MemTotal/ {t=$2} /MemAvailable/ {a=$2} END {printf "%d MB libres de %d MB", a/1024, t/1024}' /proc/meminfo 2>/dev/null)"
+linea swap "$(awk '/SwapTotal/ {printf "%d MB", $2/1024}' /proc/meminfo 2>/dev/null)"
+# Una instalación cortada a medias: `instalar` la termina sola antes de seguir.
+if [[ -n "$(dpkg --audit 2>/dev/null)" || -n "$(ls -A /var/lib/dpkg/updates 2>/dev/null)" ]]; then
+  linea apt "una instalación anterior quedó a medias (instalar la termina)"
+fi
 linea disco "$(df -h / 2>/dev/null | awk 'NR==2 {print $4 " libres en /"}')"
 if [[ -d "$RAIZ" ]]; then
   for d in "$RAIZ"/*/; do

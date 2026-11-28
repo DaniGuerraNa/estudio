@@ -4,7 +4,7 @@
 #   bash servidor.sh <alias> mirar                    qué hay en el servidor (no cambia nada)
 #   bash servidor.sh <alias> instalar docker|caddy|cortafuegos [--abrir 8080,9000 | --cerrar-los-demas]   sólo lo que falte
 #   bash servidor.sh <alias> preparar <app> [--memoria 256m] [--cpus 0.5]
-#   bash servidor.sh <alias> publicar <app>           git push de la rama actual a main; la levanta
+#   bash servidor.sh <alias> publicar <app> [--desde-cero]   git push de la rama actual a main; la levanta
 #   bash servidor.sh <alias> env <app> desde-ejemplo|generar|poner|fijar|hay|claves [CLAVE] [n|valor]   (poner: --stdin si lo manda el estudio)
 #   bash servidor.sh <alias> reconstruir <app>        la levanta otra vez (tras escribir su .env)
 #   bash servidor.sh <alias> sitio <app> <dominio>|--prueba [--contenedor N --dir D --red R]
@@ -79,9 +79,30 @@ case "$orden" in
     if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
       echo "✗ hay cambios sin guardar en git: haz commit antes de publicar (se publica lo guardado)" >&2; exit 1
     fi
+    # El repositorio del servidor es sólo el destino: la fuente es su
+    # proyecto. Si allí hay otra historia (quitó la app y la rehizo, medido
+    # en un VPS real el 28-nov), no se fuerza a ciegas —podría ser otra app
+    # con el mismo nombre—: se dice, y `--desde-cero` la reemplaza. El .env
+    # y datos/ no están en git: siguen.
+    forzar=""
+    case "${2:-}" in
+      "") ;;
+      --desde-cero) forzar=+ ;;
+      *) echo "✗ publicar <app> [--desde-cero]" >&2; exit 2 ;;
+    esac
     subir
     # Lo que dice el gancho del servidor llega aquí con «remote:» delante.
-    GIT_SSH_COMMAND="${SSH[*]}" git push "$alias_:$RAIZ/$1/repo.git" "HEAD:refs/heads/main"
+    salida=$(mktemp)
+    if ! GIT_SSH_COMMAND="${SSH[*]}" git push "$alias_:$RAIZ/$1/repo.git" "${forzar}HEAD:refs/heads/main" 2>&1 | tee "$salida"; then
+      if [[ -z "$forzar" ]] && grep -qE "non-fast-forward|fetch first|\[rejected\]" "$salida"; then
+        rm -f "$salida"
+        echo "✗ en tu servidor ya hay una versión de «$1» que no sale de este proyecto: la quitaste y rehiciste el proyecto, o es otra app con el mismo nombre." >&2
+        echo "  Si es esta misma app: publicar $1 --desde-cero la reemplaza, sin tocar su .env ni sus datos." >&2
+        exit 3
+      fi
+      rm -f "$salida"; exit 1
+    fi
+    rm -f "$salida"
     remoto bash -c 'cut -d" " -f2- "$0/estado"' "$RAIZ/$1" ;;
   env)
     app_valida "${1:-}"
