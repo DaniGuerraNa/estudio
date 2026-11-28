@@ -310,6 +310,172 @@ class TestEnv(ConRaiz):
             self.assertNotEqual(self.orden("env.sh", "demo", "generar", mala).returncode, 0, mala)
 
 
+class TestInstalarCortado(ConRaiz):
+    """`instalar` cortado a mitad (se cae la conexión, se reinicia el VPS) y
+    vuelto a lanzar lo termina. Medido en un Debian 12 de 1 GB que se congeló
+    desempaquetando Docker: después apt decía «dpkg was interrupted» y el kit
+    confundía su propio Docker a medias con uno de ella (28-nov)."""
+
+    def setUp(self):
+        super().setUp()
+        if not Path("/etc/os-release").read_text().count("ID=ubuntu") + \
+                Path("/etc/os-release").read_text().count("ID=debian"):
+            self.skipTest("instalar.sh sólo arranca en Ubuntu o Debian")
+        self.dpkg_dir = self.tmp / "dpkg"
+        (self.dpkg_dir / "updates").mkdir(parents=True)
+        self.apt_log = self.tmp / "apt.log"
+        self.docker_log = self.log
+        (self.bin / "docker").unlink()  # el VPS empieza sin Docker…
+        # …y sin el de esta máquina: un PATH sólo con lo que usa instalar.sh.
+        sistema = self.tmp / "sistema"
+        sistema.mkdir()
+        for prog in ("bash", "sh", "env", "cat", "ls", "rm", "mkdir", "chmod", "touch", "sleep", "awk", "sed",
+                     "grep", "head", "tail", "printf", "seq", "date", "mktemp", "tr", "cut", "sort", "df",
+                     "dirname", "mv", "cp", "python3", "ss", "readlink"):
+            if shutil.which(prog):
+                (sistema / prog).symlink_to(shutil.which(prog))
+        self.entorno["PATH"] = f"{self.bin}:{sistema}"
+        t = self.tmp
+        falsos = {
+            "id": '[ "$1" = "-u" ] && echo 0 || echo root',
+            "systemctl": "exit 0",
+            # Ocupado mientras exista la marca «ocupado».
+            "pgrep": f'[ -f {t}/ocupado ] && {{ n=$(cat {t}/ocupado); [ "$n" -gt 0 ] && {{ echo $((n-1)) > {t}/ocupado; exit 0; }}; }}; exit 1',
+            "fuser": "exit 1",
+            # dpkg: «a medias» mientras haya algo en updates/; --configure -a lo termina.
+            "dpkg": f"""case "$1" in
+  --audit) [ -n "$(ls -A {self.dpkg_dir}/updates)" ] && echo "docker.io: a medio configurar" ;;
+  --configure) echo "dpkg $*" >> {self.apt_log}; rm -f {self.dpkg_dir}/updates/* ;;
+esac
+exit 0""",
+            # apt-get install docker.io: deja docker SIN compose, apunta que
+            # dpkg está a medias y se queda «desempaquetando» (aquí se le mata);
+            # sin la marca «lento», lo termina de una.
+            "apt-get": f"""echo "apt-get $*" >> {self.apt_log}
+for a in "$@"; do
+  if [ "$a" = docker.io ] || [ "$a" = docker-ce ]; then
+    printf '#!/bin/sh\\n[ "$1" = compose ] && [ ! -f {t}/compose ] && exit 1\\necho "Docker version 0-falso"; exit 0\\n' > {self.bin}/docker
+    chmod 755 {self.bin}/docker
+    touch {self.dpkg_dir}/updates/0001
+    [ -f {t}/lento ] && sleep 60
+    touch {t}/compose; rm -f {self.dpkg_dir}/updates/*
+  fi
+done
+exit 0""",
+        }
+        for nombre, cuerpo in falsos.items():
+            (self.bin / nombre).write_text(f"#!/bin/sh\n{cuerpo}\n")
+            (self.bin / nombre).chmod(0o755)
+        self.entorno.update(ESTUDIO_DPKG_DIR=str(self.dpkg_dir), ESTUDIO_ESPERA_APT="3", ESTUDIO_PAUSA_APT="1")
+
+    def apt(self):
+        return self.apt_log.read_text() if self.apt_log.exists() else ""
+
+    def test_matado_a_mitad_de_apt_la_siguiente_vez_lo_termina_y_completa_su_docker(self):
+        (self.tmp / "lento").touch()
+        proc = subprocess.Popen(["bash", str(SERVIDOR / "instalar.sh"), "docker"], env={**os.environ, **self.entorno},
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+        try:
+            fin = time.time() + 20
+            while not (self.dpkg_dir / "updates" / "0001").exists() and time.time() < fin:
+                time.sleep(0.1)
+            self.assertTrue((self.bin / "docker").exists(), "no llegó a desempaquetar")
+        finally:
+            os.killpg(proc.pid, 9)  # el corte: el VPS se congela o se cae la conexión
+            proc.communicate()
+        self.assertFalse((self.tmp / "compose").exists())
+        (self.tmp / "lento").unlink()
+        r = self.orden("instalar.sh", "docker")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("quedó a medias; la termino", r.stdout)
+        self.assertIn("dpkg --configure -a", self.apt())
+        self.assertIn("lo completo", r.stdout)
+        self.assertTrue((self.tmp / "compose").exists())
+        # Y una tercera vez, ya no hay nada que hacer.
+        r = self.orden("instalar.sh", "docker")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("ya están", r.stdout)
+
+    def test_un_docker_suyo_sin_compose_no_se_toca(self):
+        (self.bin / "docker").write_text('#!/bin/sh\n[ "$1" = compose ] && exit 1\necho "Docker version 1-suyo"\n')
+        (self.bin / "docker").chmod(0o755)
+        r = self.orden("instalar.sh", "docker")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("no se toca un Docker que ya estaba", r.stderr)
+        self.assertNotIn("install", self.apt())
+
+    def test_con_apt_ocupado_espera_y_lo_dice(self):
+        (self.tmp / "ocupado").write_text("3")
+        r = self.orden("instalar.sh", "docker")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("instalando sus propias actualizaciones", r.stdout)
+        self.assertIn("install", self.apt())
+
+    def test_si_apt_sigue_ocupado_pasado_el_tope_lo_dice_y_no_instala(self):
+        (self.tmp / "ocupado").write_text("100000")
+        r = self.orden("instalar.sh", "docker")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("vuelve a intentarlo en un rato", r.stderr)
+        self.assertNotIn("install", self.apt())
+
+
+class TestSwap(ConRaiz):
+    def setUp(self):
+        super().setUp()
+        if not Path("/etc/os-release").read_text().count("ID=ubuntu") + \
+                Path("/etc/os-release").read_text().count("ID=debian"):
+            self.skipTest("instalar.sh sólo arranca en Ubuntu o Debian")
+        self.registro = self.tmp / "swap.log"
+        for nombre, cuerpo in {"id": '[ "$1" = "-u" ] && echo 0 || echo root',
+                               "fallocate": 'eval f=\\${$#}; : > "$f"',
+                               "mkswap": f'echo "mkswap $*" >> {self.registro}',
+                               "swapon": f'echo "swapon $*" >> {self.registro}'}.items():
+            (self.bin / nombre).write_text(f"#!/bin/sh\n{cuerpo}\n")
+            (self.bin / nombre).chmod(0o755)
+        self.meminfo = self.tmp / "meminfo"
+        self.archivo = self.tmp / "swapfile"
+        self.fstab = self.tmp / "fstab"
+        self.fstab.write_text("UUID=x / ext4 defaults 0 1\n")
+        self.entorno.update(ESTUDIO_MEMINFO=str(self.meminfo), ESTUDIO_SWAPFILE=str(self.archivo),
+                            ESTUDIO_FSTAB=str(self.fstab))
+
+    def memoria(self, mem_mb, swap_mb):
+        self.meminfo.write_text(f"MemTotal: {mem_mb * 1024} kB\nSwapTotal: {swap_mb * 1024} kB\n")
+
+    def test_un_vps_de_1_gb_sin_swap_la_recibe_y_queda_en_fstab(self):
+        self.memoria(960, 0)
+        r = self.orden("instalar.sh", "swap")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("swap de 2048 MB", r.stdout)
+        self.assertTrue(self.archivo.exists())
+        self.assertEqual(stat.S_IMODE(self.archivo.stat().st_mode), 0o600)
+        self.assertIn(f"{self.archivo} none swap sw 0 0", self.fstab.read_text())
+        self.assertIn(f"swapon {self.archivo}", self.registro.read_text())
+
+    def test_con_swap_o_con_memoria_de_sobra_no_se_toca_nada(self):
+        for mem, swap in ((960, 2300), (4000, 0)):
+            self.memoria(mem, swap)
+            r = self.orden("instalar.sh", "swap")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertFalse(self.archivo.exists())
+        self.assertEqual(self.fstab.read_text(), "UUID=x / ext4 defaults 0 1\n")
+
+    def test_un_swapfile_que_no_es_del_kit_no_se_toca_y_el_suyo_cortado_se_enciende(self):
+        self.memoria(960, 0)
+        self.archivo.write_text("de ella")
+        r = self.orden("instalar.sh", "swap")
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(self.archivo.read_text(), "de ella")
+        # El del kit, cortado entre crearlo y encenderlo: se enciende.
+        self.archivo.unlink()
+        self.assertEqual(self.orden("instalar.sh", "swap").returncode, 0)
+        self.fstab.write_text("UUID=x / ext4 defaults 0 1\n")
+        r = self.orden("instalar.sh", "swap")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("había quedado a medias", r.stdout)
+        self.assertIn(f"{self.archivo} none swap sw 0 0", self.fstab.read_text())
+
+
 class TestEnvFijar(ConRaiz):
     def test_fijar_pone_lo_que_no_es_secreto_y_nunca_pisa_un_valor(self):
         d = self.preparada()
@@ -636,6 +802,40 @@ class TestDePuntaAPunta(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("dominio", r.stderr)
         self.assertNotIn("sslip", r.stdout)
+
+    def test_un_proyecto_rehecho_con_el_mismo_nombre_no_se_atasca_y_conserva_env_y_datos(self):
+        """Quitó la app y rehízo el proyecto: otra historia de git. Antes el
+        push daba «non-fast-forward» y se quedaba ahí (VPS real, 28-nov)."""
+        self.permiso("publicar")
+        self.s("preparar", "pedidos")
+        self.s("publicar", "pedidos")
+        self.assertEqual(self.s("env", "pedidos", "desde-ejemplo").returncode, 0)
+        self.assertEqual(self.s("env", "pedidos", "generar", "SECRET_KEY").returncode, 0)
+        app = self.raiz / "pedidos" / "app"
+        (app / "datos").mkdir()
+        (app / "datos" / "base.db").write_text("sus citas\n")
+        antes = (app / ".env").read_text()
+        # El proyecto, rehecho de cero: otra historia, el mismo nombre.
+        shutil.rmtree(self.proyecto / ".git")
+        correr(["git", "init", "-q", "-b", "main"], self.entorno, cwd=self.proyecto)
+        (self.proyecto / "NUEVO.md").write_text("rehecho\n")
+        correr(["git", "add", "-A"], self.entorno, cwd=self.proyecto)
+        correr(["git", "commit", "-q", "-m", "de nuevo"], self.entorno, cwd=self.proyecto)
+        r = self.s("publicar", "pedidos")
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertIn("--desde-cero", r.stderr)
+        self.assertFalse((app / "NUEVO.md").exists())
+        app_viva = AppContestando(int((self.raiz / "pedidos" / "puerto").read_text()))
+        try:
+            r = self.s("publicar", "pedidos", "--desde-cero")
+        finally:
+            app_viva.parar()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("la app contesta", r.stdout)
+        self.assertTrue((app / "NUEVO.md").is_file())
+        self.assertEqual((app / ".env").read_text(), antes)
+        self.assertEqual((app / "datos" / "base.db").read_text(), "sus citas\n")
+        self.assertNotEqual(self.s("publicar", "pedidos", "--otra-cosa").returncode, 0)
 
     def test_lo_que_se_sube_al_servidor_va_a_nombre_de_root(self):
         """Root ejecuta `_kit`: a nombre del uid de esta máquina sería del

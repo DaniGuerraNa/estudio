@@ -4,6 +4,14 @@
 #   bash instalar.sh docker        Docker y su compose
 #   bash instalar.sh caddy         el proxy con HTTPS, si el 80 y el 443 están libres
 #   bash instalar.sh cortafuegos   ufw con SSH, 80 y 443 abiertos [--abrir 8080,9000 | --cerrar-los-demas]
+#   bash instalar.sh swap          1 o 2 GB de swap, sólo si el servidor tiene menos de 2 GB y ninguna
+#
+# 🔴 Cortarlo en cualquier punto (se cae la conexión, se cierra el portátil,
+# se reinicia el VPS) y volver a lanzarlo lo termina: antes de cada apt se
+# recupera un dpkg interrumpido y se espera al lock, y lo que empezó a
+# instalar el kit lo apunta antes en <raíz>/.del-kit/, para completarlo
+# después sin confundirlo con lo que ya tenía la persona (medido el 28-nov en
+# un Debian 12 de 1 GB que se congeló a mitad de apt).
 #
 # Sirve en Ubuntu (24.04 o más nuevo) y en Debian 12. No usa cloud-init: todo
 # va por SSH, con permiso orden por orden.
@@ -24,6 +32,53 @@ case "${ID:-}" in
 esac
 export DEBIAN_FRONTEND=noninteractive
 
+DPKG=${ESTUDIO_DPKG_DIR:-/var/lib/dpkg}
+DEL_KIT="$RAIZ/.del-kit"
+APT=(apt-get -q -o DPkg::Lock::Timeout="${ESTUDIO_ESPERA_APT:-600}"
+     -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
+
+# Lo que el kit empezó a instalar: se apunta ANTES de tocar apt, así un corte
+# a mitad deja dicho que es suyo.
+apuntar_del_kit() { mkdir -p "$DEL_KIT"; chmod 700 "$RAIZ" "$DEL_KIT"; : > "$DEL_KIT/$1"; }
+es_del_kit() { [[ -f "$DEL_KIT/$1" ]]; }
+
+# apt o dpkg trabajando: lo más normal en un VPS recién creado es
+# unattended-upgrades instalando lo de seguridad del primer arranque.
+apt_ocupado() {
+  if command -v fuser >/dev/null; then
+    fuser "$DPKG/lock-frontend" "$DPKG/lock" /var/lib/apt/lists/lock >/dev/null 2>&1 && return 0
+  fi
+  pgrep -x 'apt|apt-get|dpkg|unattended-upgr' >/dev/null 2>&1
+}
+esperar_apt() {
+  local tope=${ESTUDIO_ESPERA_APT:-600} pausa=${ESTUDIO_PAUSA_APT:-5} t=0
+  while apt_ocupado; do
+    if (( t == 0 )); then nota "el servidor está instalando sus propias actualizaciones; espero a que termine (hasta $(( (tope + 59) / 60 )) min)…"; fi
+    if (( t >= tope )); then
+      mal "el servidor lleva más de $(( (tope + 59) / 60 )) min instalando sus actualizaciones: vuelve a intentarlo en un rato"; exit 1
+    fi
+    sleep "$pausa"; t=$((t + pausa))
+  done
+}
+
+dpkg_a_medias() {
+  [[ -n "$(dpkg --audit 2>/dev/null || true)" ]] || [[ -n "$(ls -A "$DPKG/updates" 2>/dev/null || true)" ]]
+}
+# Antes de cualquier apt: si una instalación anterior se cortó, terminarla.
+# Sin esto apt sale con «dpkg was interrupted» y el kit no sale de ahí.
+preparar_apt() {
+  esperar_apt
+  if dpkg_a_medias; then
+    nota "una instalación anterior quedó a medias; la termino"
+    dpkg --configure -a --force-confdef --force-confold || true
+    "${APT[@]}" -f install -y || true
+    if dpkg_a_medias; then
+      mal "una instalación anterior quedó a medias y no se pudo terminar sola: hay que mirarlo a mano (dpkg --configure -a)"; exit 1
+    fi
+    bien "terminada la instalación que había quedado a medias"
+  fi
+}
+
 ocupado() {  # quién escucha en un puerto, o nada
   ss -ltnpH "sport = :$1" 2>/dev/null | sed -n 's/.*users:(("\([^"]*\)".*/\1/p' | head -1
 }
@@ -33,24 +88,27 @@ case "$pieza" in
     if docker compose version >/dev/null 2>&1; then
       bien "Docker y compose ya están: $(docker --version)"; exit 0
     fi
-    if command -v docker >/dev/null; then
+    preparar_apt
+    if command -v docker >/dev/null && ! es_del_kit docker; then
       mal "hay Docker pero sin compose: no se toca un Docker que ya estaba; instala su compose a mano"
       exit 1
     fi
-    apt-get update -q
+    if command -v docker >/dev/null; then nota "el Docker que empecé a instalar quedó a medias: lo completo"; fi
+    apuntar_del_kit docker
+    "${APT[@]}" update
     if [[ "$ID" == ubuntu ]]; then
       # Los paquetes de Ubuntu: sin repositorios de fuera que añadir.
-      apt-get install -y -q docker.io docker-compose-v2
+      "${APT[@]}" install -y docker.io docker-compose-v2
     else
       # Debian 12 no trae compose v2: el repositorio oficial de Docker.
-      apt-get install -y -q ca-certificates curl
+      "${APT[@]}" install -y ca-certificates curl
       install -m 0755 -d /etc/apt/keyrings
       curl -fsSL "https://download.docker.com/linux/debian/gpg" -o /etc/apt/keyrings/docker.asc
       chmod a+r /etc/apt/keyrings/docker.asc
       echo "deb [signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian $VERSION_CODENAME stable" \
         > /etc/apt/sources.list.d/docker.list
-      apt-get update -q
-      apt-get install -y -q docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+      "${APT[@]}" update
+      "${APT[@]}" install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
     fi
     systemctl enable --now docker >/dev/null 2>&1 || true
     docker compose version >/dev/null && bien "Docker instalado: $(docker --version)" ;;
@@ -59,15 +117,18 @@ case "$pieza" in
     if command -v caddy >/dev/null && systemctl is-enabled caddy >/dev/null 2>&1; then
       nota "Caddy del sistema ya está"
     else
+      preparar_apt
       for p in 80 443; do
         quien=$(ocupado "$p")
-        if [[ -n "$quien" ]]; then
+        # Un Caddy que el kit dejó a medias ya escucha: es el nuestro, se completa.
+        if [[ -n "$quien" ]] && ! { [[ "$quien" == caddy ]] && es_del_kit caddy; }; then
           mal "el puerto $p ya lo usa «$quien»: no se instala otro proxy. La app se enchufa al que hay (sitio.sh --contenedor)"
           exit 3
         fi
       done
-      apt-get update -q
-      apt-get install -y -q caddy
+      apuntar_del_kit caddy
+      "${APT[@]}" update
+      "${APT[@]}" install -y caddy
     fi
     mkdir -p /etc/caddy/estudio
     if ! grep -qs "import /etc/caddy/estudio/\*.caddy" /etc/caddy/Caddyfile; then
@@ -81,7 +142,7 @@ case "$pieza" in
     bien "Caddy listo: cada app tendrá su dominio con HTTPS" ;;
 
   cortafuegos)
-    command -v ufw >/dev/null || { apt-get update -q; apt-get install -y -q ufw; }
+    command -v ufw >/dev/null || { preparar_apt; apuntar_del_kit ufw; "${APT[@]}" update; "${APT[@]}" install -y ufw; }
     # El puerto por el que se está entrando AHORA, y el de sshd: los dos abiertos.
     entrada=$(awk '{print $4}' <<<"${SSH_CONNECTION:-}")
     # Sin `|| true`, un `sshd -T` que falla (otra ruta, o un sshd en un
@@ -128,5 +189,36 @@ case "$pieza" in
     fi
     ufw status | sed 's/^/  /' ;;
 
-  *) mal "pieza desconocida: docker, caddy o cortafuegos"; exit 2 ;;
+  swap)
+    # Construir una imagen en 1 GB sin swap acaba en el OOM killer. Sólo un
+    # archivo nuevo, y sólo si no hay ninguna: la que ya tenga no se toca.
+    mem_mb=$(( $(awk '/^MemTotal:/ {print $2}' "${ESTUDIO_MEMINFO:-/proc/meminfo}") / 1024 ))
+    swap_kb=$(awk '/^SwapTotal:/ {print $2}' "${ESTUDIO_MEMINFO:-/proc/meminfo}")
+    if (( swap_kb > 0 )); then bien "ya tiene swap ($(( swap_kb / 1024 )) MB): no se toca"; exit 0; fi
+    if (( mem_mb >= 2000 )); then bien "con $mem_mb MB de memoria no hace falta swap"; exit 0; fi
+    archivo=${ESTUDIO_SWAPFILE:-/swapfile}
+    tam_mb=$(( mem_mb < 1500 ? 2048 : 1024 ))
+    libre_mb=$(df -Pm "$(dirname "$archivo")" | awk 'NR == 2 {print $4}')
+    if (( libre_mb < tam_mb + 2048 )); then
+      nota "sólo hay $libre_mb MB libres en disco: no se crea swap (construir puede quedarse sin memoria)"; exit 0
+    fi
+    fstab=${ESTUDIO_FSTAB:-/etc/fstab}
+    if [[ -e "$archivo" ]] && es_del_kit swap; then
+      # Lo dejó el kit y el corte llegó antes de encenderlo.
+      swapon "$archivo"
+      grep -qs "^$archivo " "$fstab" || printf '%s none swap sw 0 0\n' "$archivo" >> "$fstab"
+      bien "swap en $archivo encendida (había quedado a medias)"; exit 0
+    fi
+    [[ -e "$archivo" ]] && { mal "ya hay un $archivo que no está en uso: no se toca"; exit 1; }
+    apuntar_del_kit swap
+    # Al lado y renombrado: un corte a mitad no deja un /swapfile a medias.
+    fallocate -l "${tam_mb}M" "$archivo.estudio" 2>/dev/null || dd if=/dev/zero of="$archivo.estudio" bs=1M count="$tam_mb" status=none
+    chmod 600 "$archivo.estudio"
+    mkswap "$archivo.estudio" >/dev/null
+    mv "$archivo.estudio" "$archivo"
+    swapon "$archivo"
+    grep -qs "^$archivo " "$fstab" || printf '%s none swap sw 0 0\n' "$archivo" >> "$fstab"
+    bien "swap de $tam_mb MB en $archivo: tiene $mem_mb MB de memoria, y construir la app puede pedir más" ;;
+
+  *) mal "pieza desconocida: docker, caddy, cortafuegos o swap"; exit 2 ;;
 esac

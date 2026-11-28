@@ -203,6 +203,22 @@ r test -s "$RAIZ/$APP/app/datos/visitas" && r test -f "$RAIZ/$APP/app/.env" \
   && bien "sus datos y su .env siguen allí" || falla "¿se borraron sus datos o su .env?"
 cerrar_permiso
 
+titulo "9 · el proyecto rehecho, con el mismo nombre"
+permiso publicar
+rm -rf "$P/.git"; git -C "$P" init -q -b main; echo 3 > "$P/VERSION"
+git -C "$P" add -A; git -C "$P" -c user.name=Prueba -c user.email=p@x commit -qm "rehecho"
+s publicar "$APP" >/dev/null 2>&1; codigo=$?
+[[ $codigo == 3 ]] && bien "otra historia: lo dice y no la pisa" || falla "otra historia: salió con $codigo"
+s publicar "$APP" --desde-cero >/dev/null 2>&1 && bien "--desde-cero la reemplaza" || falla "--desde-cero"
+s sitio "$APP" "$dominio" >/dev/null 2>&1 || true
+cuerpo=$(curl -fsS --max-time 10 "https://$dominio/" 2>/dev/null)
+grep -q "version 3" <<<"$cuerpo" && grep -q "API_KEY puesta" <<<"$cuerpo" \
+  && bien "el código nuevo, con su .env de antes" || falla "tras --desde-cero: «$cuerpo»"
+r test -s "$RAIZ/$APP/app/datos/visitas" && bien "sus datos siguen" || falla "¿se borraron sus datos?"
+permiso quitar
+s quitar "$APP" >/dev/null 2>&1 || true
+cerrar_permiso
+
 echo
 echo "Resultado: $ok bien, $mal mal. Carpeta de la prueba: $T"
 echo "Los datos de la app siguen en el servidor ($RAIZ/$APP): bórralos a mano si quieres,"

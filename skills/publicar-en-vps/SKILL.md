@@ -85,9 +85,10 @@ Al empezar: `estudio publicacion --estado preparando`.
 | Orden | Qué hace |
 |---|---|
 | `mirar` | Qué hay: sistema, si se entra como root, Docker, quién ocupa el 80 y el 443, Caddy, ufw, Tailscale, memoria, otras apps. **No cambia nada.** Siempre lo primero. Si la línea `usuario` dice que NO es root, para y dile que el servidor tiene que dejar entrar a root (en su panel, al crearlo). |
-| `instalar docker\|caddy\|cortafuegos` | Sólo lo que falte. Del cortafuegos sólo **añade** SSH, 80 y 443: nunca lo apaga ni borra una regla. Si está apagado y hay otros puertos escuchando hacia fuera, se para y pide `--abrir <puertos>` o `--cerrar-los-demas`. |
+| `instalar docker\|caddy\|cortafuegos\|swap` | Sólo lo que falte. Si una instalación anterior se cortó (se cayó la conexión, se reinició el servidor), la termina sola: vuelve a lanzar la misma orden. `swap` da memoria de reserva a un servidor de menos de 2 GB que no tiene. Del cortafuegos sólo **añade** SSH, 80 y 443: nunca lo apaga ni borra una regla. Si está apagado y hay otros puertos escuchando hacia fuera, se para y pide `--abrir <puertos>` o `--cerrar-los-demas`. |
 | `preparar <app>` | Su carpeta `/srv/estudio/<app>/`, el repositorio al que se sube y su puerto propio. |
 | `publicar <app>` | Sube lo guardado en git; el servidor lo construye y lo levanta. |
+| `publicar <app> --desde-cero` | Sólo si `publicar` dice que allí hay otra versión que no sale de este proyecto. Si ella quitó la app y rehízo el proyecto, la reemplaza (su `.env` y sus datos siguen). Si puede ser otra app suya con el mismo nombre, pregúntale antes en una línea. |
 | `env <app> desde-ejemplo` | Las claves de `.env.ejemplo` que falten, con su valor de ejemplo. |
 | `env <app> generar <CLAVE>` | Un valor al azar (contraseñas, `SECRET_KEY`): se queda allí, no sale. |
 | `env <app> fijar <CLAVE> <valor>` | Lo que **no** es secreto y ya sabes (su dirección web, `ALLOWED_HOSTS`, la URL de la app): si la clave está vacía o con su valor de `.env.ejemplo`; nunca pisa uno suyo. No le pidas a ella que lo pegue. |
@@ -105,7 +106,7 @@ Después, `reconstruir`.
 
 ### El camino de un VPS vacío
 
-1. `mirar`. Si falta Docker, `instalar docker`. Si el 80 y el 443 están
+1. `mirar`. Si `swap` dice 0 MB y la memoria es menos de 2 GB, `instalar swap`. Si falta Docker, `instalar docker`. Si el 80 y el 443 están
    libres y no hay Caddy, `instalar caddy`. Si ufw no está o no tiene 80 y
    443, `instalar cortafuegos`. Si ufw está apagado y `mirar` enseña en
    `escuchando` otros puertos que el 22, el 80 y el 443, encenderlo los
