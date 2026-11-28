@@ -1,5 +1,25 @@
 # Cambios del kit estudio
 
+## 0.9 — 2026-11-28
+
+### Qué tienes que hacer
+
+- Reiniciar el estudio para que cargue la versión nueva: en el hub,
+  pantalla Estudio, «Preparar con Claude».
+
+### Qué cambia
+
+- **Se acabó el «ejecutando una orden» de 30 minutos.** Si Claude dejaba
+  algo corriendo en segundo plano (la app de prueba), Claude Code, al morir
+  eso, se abría otro turno él solo para volver a arrancarlo, una y otra vez,
+  hasta el plazo. Medido con el `claude` real: ahora el turno acaba con su
+  respuesta y lo que venga después no se pinta ni se espera.
+- **Se ve en qué está trabajando.** En vez de «Ejecutando una orden» sale lo
+  que hace, con las palabras de Claude («Levantar la app de prueba»),
+  cuántos minutos lleva en ese paso y, debajo, los pasos que ya hizo. A
+  partir de 5 minutos en el mismo paso dice que, si parece atorado, se
+  puede «Parar».
+
 ## 0.8 — 2026-11-27
 
 Probada con el `claude` real: una sesión perdida, la app de prueba entre

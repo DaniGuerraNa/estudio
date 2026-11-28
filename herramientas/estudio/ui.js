@@ -117,11 +117,16 @@
     if (!caja) {
       cerrarEstados();
       const m = nuevoMsg('claude');
-      m.innerHTML = '<div class="trabajando"><span></span><div class="progreso"><i></i></div></div>';
+      m.innerHTML = '<div class="trabajando"><span></span><div class="progreso"><i></i></div><div class="pasos"></div></div>';
       caja = cajas[ev.turno] = $('.trabajando', m);
+      caja.pasos = [];
     } else {
       // No se repite una caja por herramienta: la misma se actualiza y baja.
       mensajes.appendChild(caja.parentNode);
+      // Lo que ya hizo, debajo y en tenue: que se vea que avanza (27-nov).
+      const previo = caja.firstChild.textContent.replace(/^(⚙️|✓) /, '');
+      if (previo && previo !== 'Pensando' && previo !== ev.texto && caja.pasos[caja.pasos.length - 1] !== previo) caja.pasos.push(previo);
+      $('.pasos', caja).textContent = caja.pasos.slice(-3).map((x) => '✓ ' + x).join(' · ');
     }
     caja.firstChild.textContent = (caja.classList.contains('acabado') ? '✓ ' : '⚙️ ') + ev.texto;
   }
@@ -512,7 +517,13 @@
 
     // El estado de Claude: uno a la vez.
     let tipo, texto;
-    if (e.trabajando) { tipo = ''; texto = minuscula(e.rotulo || 'Trabajando'); }
+    if (e.trabajando) {
+      tipo = ''; texto = minuscula(e.rotulo || 'Trabajando');
+      // Desde cuándo en este paso: sin eso, un paso largo parecía atascado.
+      const min = e.rotulo_desde ? Math.floor((Date.now() - Date.parse(e.rotulo_desde)) / 60000) : 0;
+      if (min >= 1) texto += ' · ' + min + ' min';
+      if (min >= 5) texto += '. Si crees que se atoró, «Parar»';
+    }
     else if (e.interrumpido) { tipo = 'libre'; texto = 'se interrumpió'; cerrarEstados(); }
     else { tipo = 'esperando'; texto = 'esperando tu respuesta'; }
     if (!e.trabajando) $$('.trabajando:not(.acabado)', mensajes).forEach((x) => { x.classList.add('acabado'); x.firstChild.textContent = x.firstChild.textContent.replace(/^⚙️ /, '✓ '); });

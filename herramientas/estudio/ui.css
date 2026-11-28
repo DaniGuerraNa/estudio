@@ -161,6 +161,8 @@ body.te-toca .estado-claude { color: var(--toca); }
 .revisa.vista { border-left-color: var(--ok); }
 .revisa.vista .que { color: var(--ok); }
 .revisa .fila .boton { font-size: 13px; padding: 6px 11px; }
+.trabajando .pasos { font-size: 12px; color: var(--texto-3); overflow-wrap: anywhere; }
+.trabajando .pasos:empty { display: none; }
 .aviso-chat { border: 1px solid var(--ambar); background: var(--ambar-suave); border-radius: 12px; padding: 10px 13px; font-size: 13.5px; display: grid; gap: 8px; }
 .aviso-chat .orden-permiso { font-family: ui-monospace, monospace; font-size: 12.5px; background: var(--superficie); color: var(--texto); border-radius: 6px; padding: 4px 8px; overflow-wrap: anywhere; }
 .aviso-chat .ir-a { justify-self: start; border: 0; background: var(--ambar); color: var(--blanco); font-weight: 650; font-size: 13px; padding: 6px 12px; border-radius: 8px; }

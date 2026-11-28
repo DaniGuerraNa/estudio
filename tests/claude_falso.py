@@ -9,6 +9,9 @@ Palabras que cambian lo que hace, si van en el mensaje:
   PIDE     igual, con una orden que se puede conceder (make build)
   TARJETA  usa la orden del estudio ($ESTUDIO_CLI) para dejar una tarjeta
   ERROR    el resultado es is_error
+  PASOS    dos órdenes con su descripción, con una pausa entre ellas
+  BUCLE    tras el resultado sigue vivo y abre otro turno solo, como el real
+           cuando una tarea en segundo plano le avisa (medido el 27-nov)
 """
 import json
 import os
@@ -52,6 +55,10 @@ emitir({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed", "re
 emitir({"type": "assistant", "message": {"content": [{"type": "thinking", "thinking": "borrador que no se enseña"}], "usage": uso}})
 emitir({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Write", "input": {"file_path": os.path.join(os.getcwd(), "app/models.py")}}], "usage": uso}})
 emitir({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Write", "input": {"file_path": os.path.join(os.getcwd(), "app/models.py")}}], "usage": uso}})
+if "PASOS" in entrada:
+    for desc in ("instalar las dependencias", "levantar la app de prueba"):
+        emitir({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": "make x", "description": desc}}], "usage": uso}})
+        time.sleep(3)
 if "LENTO" in entrada:
     time.sleep(60)
 if "TARJETA" in entrada:
@@ -64,3 +71,10 @@ if "PIDE" in entrada:
 emitir({"type": "result", "subtype": "success", "is_error": "ERROR" in entrada, "result": "Fallo simulado" if "ERROR" in entrada else "Listo",
         "session_id": sid, "total_cost_usd": 0.01, "usage": uso,
         "modelUsage": {modelo: {"contextWindow": 200000, "inputTokens": 6}}, "permission_denials": negados})
+if "BUCLE" in entrada:
+    for _ in range(30):
+        time.sleep(1)
+        emitir({"type": "system", "subtype": "task_notification"})
+        emitir({"type": "system", "subtype": "init", "session_id": sid, "model": modelo})
+        emitir({"type": "assistant", "message": {"content": [{"type": "text", "text": "La app se había apagado y ya la volví a encender"}], "usage": uso}})
+        emitir({"type": "result", "subtype": "success", "is_error": False, "result": "otra vez", "session_id": sid, "usage": uso})
