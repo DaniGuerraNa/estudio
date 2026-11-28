@@ -77,6 +77,24 @@
           <h4>A mano</h4>
           <div class="enlaces-info" id="amano"></div>
         </div>
+        <!-- Publicar en su servidor (C-0517): se hace en el hub, que abre una
+             sesión de Claude que le pide permiso para cada orden. Desde aquí
+             sólo se enlaza: el estudio no le habla al hub. -->
+        <div class="tarjeta solo-mitad publicar" id="bloque-publicar" hidden>
+          <h4>Publicar</h4>
+          <p class="pub-estado" id="pub-estado">Todavía no está en ningún servidor.</p>
+          <div class="fila" id="pub-acciones"></div>
+          <details class="pub-agregar" id="pub-agregar">
+            <summary>➕ Agregar mi servidor</summary>
+            <form id="form-servidor" class="pub-form">
+              <label>Nombre del servidor<input name="nombre" maxlength="40" placeholder="mi servidor" autocomplete="off" required></label>
+              <label>Dirección (la IP que te dio el proveedor)<input name="direccion" maxlength="120" placeholder="203.0.113.10" autocomplete="off" inputmode="url" required></label>
+              <p class="sub chico">Sigues en el hub: te da una llave para pegar en el panel de tu proveedor y comprueba que entra. La dirección se queda en tu computadora, no en el proyecto.</p>
+              <button class="cta">Seguir en el hub →</button>
+            </form>
+          </details>
+          <p class="sub chico" id="pub-sin-hub" hidden>Publicar se hace con el hub de esta computadora, y este estudio no sabe dónde está. Se arregla en el hub, pantalla Estudio: «Preparar con Claude».</p>
+        </div>
         <div class="tarjeta sesion solo-pc" id="bloque-sesion">
           <h4>Sesión de Claude</h4>
           <div class="modelo"><span>Modelo</span><b id="modelo-nombre">Opus · el más reciente</b></div>

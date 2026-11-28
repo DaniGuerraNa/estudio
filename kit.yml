@@ -10,7 +10,7 @@
 
 id: estudio
 nombre: Estudio — construir una aplicación con Claude, en visual
-version: "0.9"
+version: "0.10"
 descripcion: >
   Para que alguien que no es desarrolladora construya una aplicación con
   Claude Code en iteraciones muy visuales: reglas de alcance (una aplicación,
@@ -35,6 +35,11 @@ expone:
   - id: despliegue#publicar-en-vps
     tipo: skill
     ruta: skills/publicar-en-vps/SKILL.md
+  # Las órdenes para publicar en su VPS: el envoltorio de aquí y lo que se
+  # sube al servidor (servidor/). Se usan desde el kit, no se copian.
+  - id: despliegue#publicar-en-su-servidor
+    tipo: script
+    ruta: herramientas/servidor.sh
   - id: aplicacion#reglas-de-alcance
     tipo: documento
     ruta: metodo/reglas-de-alcance.md
@@ -46,7 +51,8 @@ consume: []
 
 requiere:
   # python3 (3.10 o más) corre el estudio, sólo con la librería estándar.
-  # git, para el proyecto. docker sólo hace falta al publicar.
+  # git, para el proyecto. ssh y ssh-keygen, para publicar en su servidor
+  # (docker hace falta allí, no aquí).
   binarios: [claude, python3, git]
 
 # ── Qué escribe en el consumidor ─────────────────────────────────────────────

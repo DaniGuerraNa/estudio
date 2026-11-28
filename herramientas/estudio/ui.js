@@ -506,6 +506,7 @@
       a.onclick = (ev) => { ev.preventDefault(); ir('recorrido'); }; am.appendChild(a);
     }
     $('#bloque-amano').hidden = !am.children.length;
+    pintarPublicar(e);
 
     // Sesión de Claude
     const nombre = e.modelo_nombre ? e.modelo_nombre + (e.modelo === 'opus' && /^Opus/.test(e.modelo_nombre) ? ' · el más reciente' : '') : (e.modelo === 'opus' ? 'Opus · el más reciente' : e.modelo);
@@ -552,6 +553,52 @@
     }
     for (const a of avisos) a.fila.hidden = !a.activo();
   }
+
+  // ── publicar en su servidor (C-0517): enlaces al hub, nunca un POST ──
+  const ESTADO_PUB = {
+    preparando: (s) => 'Publicando en «' + s + '»…',
+    publicada: (s) => 'Publicada en «' + s + '».',
+    fallo: (s) => 'No se pudo publicar en «' + s + '».',
+    quitada: (s) => 'Quitada de «' + s + '». Su código y sus datos siguen allí.',
+  };
+  function enlaceHub(texto, clase, extra) {
+    const a = document.createElement('a');
+    a.className = clase; a.textContent = texto; a.target = '_blank'; a.rel = 'noopener';
+    a.href = estado.hub_publicar + (extra || '');
+    return a;
+  }
+  function pintarPublicar(e) {
+    const b = $('#bloque-publicar');
+    b.hidden = !(e.indice || []).length;
+    if (b.hidden) return;
+    const pub = e.publicacion;
+    const est = $('#pub-estado');
+    est.textContent = pub ? (ESTADO_PUB[pub.estado] || ESTADO_PUB.preparando)(pub.servidor) + (pub.nota ? ' ' + pub.nota : '')
+      : 'Todavía no está en ningún servidor.';
+    est.className = 'pub-estado' + (pub && pub.estado === 'fallo' ? ' mal' : '');
+    const acc = $('#pub-acciones'); acc.innerHTML = '';
+    const hayHub = !!e.hub_publicar;
+    $('#pub-sin-hub').hidden = hayHub;
+    $('#pub-agregar').hidden = !hayHub;
+    if (!hayHub) return;
+    if (pub && pub.estado === 'publicada' && /^https?:\/\//.test(pub.url || '')) {
+      const a = document.createElement('a'); a.className = 'cta'; a.href = pub.url; a.target = '_blank'; a.rel = 'noopener noreferrer';
+      a.textContent = '↗ Abrir la app publicada'; acc.appendChild(a);
+    }
+    const publicada = pub && pub.estado !== 'quitada';
+    acc.appendChild(enlaceHub(publicada ? '🚀 Publicar los cambios' : '🚀 Publicar', publicada && pub.estado === 'publicada' ? 'boton' : 'cta',
+      pub && pub.servidor ? '&servidor=' + encodeURIComponent(pub.servidor) : ''));
+    if (publicada) acc.appendChild(enlaceHub('Quitar del servidor', 'boton', '&quitar=1&servidor=' + encodeURIComponent(pub.servidor)));
+  }
+  $('#form-servidor').onsubmit = (ev) => {
+    ev.preventDefault();
+    if (!estado || !estado.hub_publicar) return;
+    const f = new FormData(ev.target);
+    // Un GET al hub con lo escrito: allí se ve otra vez y se confirma con su botón.
+    const url = estado.hub_publicar + '&nombre=' + encodeURIComponent(f.get('nombre').trim())
+      + '&direccion=' + encodeURIComponent(f.get('direccion').trim()) + '#servidor';
+    window.open(url, '_blank', 'noopener');
+  };
 
   // ── sondeo: simple, y aguanta reinicios ──
   let ocupado = false, primeraCargaHecha = false;

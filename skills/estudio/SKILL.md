@@ -209,8 +209,9 @@ estudio iteracion --titulo "1 · El cliente hace un pedido" --etapa definir|maqu
   lo hace ella o se le pide. Los permisos sólo dejan pasar órdenes concretas
   (pruebas, `git` de lectura, `add` y `commit`, `docker compose
   up|build|logs|ps`, `npx playwright screenshot`, esta orden del estudio) y
-  niegan `git push`, `rm -rf`, `sudo`, `docker compose down -v` y tocar
-  `.claude/` o `.git/`. Son una barrera para lo evidente, no una garantía: no
+  niegan `git push`, `ssh`, `scp`, `rm -rf`, `sudo`, `docker compose down -v`
+  y tocar `.claude/` o `.git/`. Publicar no se hace desde aquí: se prepara
+  (skill `publicar-en-vps`, parte A) y ella lo lanza con la tarjeta «Publicar». Son una barrera para lo evidente, no una garantía: no
   busques rodeos (`python3 -c`, otro intérprete) para lo que está negado. Si
   algo no te deja, díselo con una tarjeta.
 - Si ella pulsa **«Parar»**, tu turno se corta; con «Retomar» te llega
