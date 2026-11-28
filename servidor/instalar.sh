@@ -44,11 +44,37 @@ es_del_kit() { [[ -f "$DEL_KIT/$1" ]]; }
 
 # apt o dpkg trabajando: lo más normal en un VPS recién creado es
 # unattended-upgrades instalando lo de seguridad del primer arranque.
+# 🔴 No `pgrep -x unattended-upgr`: Linux corta el nombre a 15 letras y
+# `unattended-upgrade-shutdown --wait-for-signal`, que en Debian corre SIEMPRE
+# esperando al apagado, también se llama así. Con eso el kit esperaba en vano
+# y se rendía (VPS real de Debian 12 sin `fuser`, 28-nov). Se mira el cerrojo
+# de verdad (dpkg usa fcntl), y el actualizador por su orden completa.
+lock_tomado() {
+  command -v python3 >/dev/null || return 1
+  python3 - "$@" <<'PY'
+import fcntl, os, sys
+for ruta in sys.argv[1:]:
+    try:
+        fd = os.open(ruta, os.O_RDWR)
+    except OSError:
+        continue
+    try:
+        fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        sys.exit(0)
+    finally:
+        os.close(fd)
+sys.exit(1)
+PY
+}
 apt_ocupado() {
   if command -v fuser >/dev/null; then
     fuser "$DPKG/lock-frontend" "$DPKG/lock" /var/lib/apt/lists/lock >/dev/null 2>&1 && return 0
+  else
+    lock_tomado "$DPKG/lock-frontend" "$DPKG/lock" /var/lib/apt/lists/lock && return 0
   fi
-  pgrep -x 'apt|apt-get|dpkg|unattended-upgr' >/dev/null 2>&1
+  pgrep -x 'apt|apt-get|dpkg' >/dev/null 2>&1 && return 0
+  pgrep -f '^/usr/bin/python3 /usr/bin/unattended-upgrade( |$)' >/dev/null 2>&1
 }
 esperar_apt() {
   local tope=${ESTUDIO_ESPERA_APT:-600} pausa=${ESTUDIO_PAUSA_APT:-5} t=0
