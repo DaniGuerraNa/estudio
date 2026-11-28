@@ -33,6 +33,7 @@ set -uo pipefail
 KIT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 PY=${ESTUDIO_PYTHON:-python3}
 SH="$KIT/herramientas/servidor.sh"
+RAIZ=${ESTUDIO_SERVIDOR_RAIZ:-/srv/estudio}
 
 if [[ "${1:-}" == --agregar ]]; then
   [[ -n "${2:-}" && -n "${3:-}" ]] || { echo "uso: $0 --agregar <nombre> <ip>" >&2; exit 2; }
@@ -90,6 +91,8 @@ cat > "$P/app.py" <<'APP'
 import http.server, os
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        with open("/datos/visitas", "a") as f:   # algo suyo en sus datos, que quitar no borra
+            f.write("1\n")
         version = open("VERSION").read().strip() if os.path.exists("VERSION") else "1"
         cuerpo = ("hola desde la prueba; SECRET_KEY " + ("puesta" if os.environ.get("SECRET_KEY") else "FALTA")
                   + "; API_KEY " + ("puesta" if os.environ.get("API_KEY") else "FALTA")
@@ -179,7 +182,7 @@ r ss -ltnH | awk '{print $4}' | grep -qE "^127\.0\.0\.1:$puerto$" && bien "la ap
 r ss -ltnH | awk '{print $4}' | grep -qE "^(0\.0\.0\.0|\*|\[::\]):$puerto$" && falla "la app escucha hacia fuera" || true
 lim=$(r docker inspect --format '{{.HostConfig.Memory}} {{.HostConfig.NanoCpus}}' "estudio-$APP-web-1" 2>/dev/null)
 [[ "$lim" =~ ^[1-9][0-9]*\ [1-9][0-9]*$ ]] && bien "límites de memoria y CPU: $lim" || falla "sin límites: «$lim»"
-modo=$(r stat -c %a "/srv/estudio/$APP/app/.env" 2>/dev/null)
+modo=$(r stat -c %a "$RAIZ/$APP/app/.env" 2>/dev/null)
 [[ "$modo" == 600 ]] && bien ".env en 600" || falla ".env en «$modo»"
 
 titulo "7 · el cerrojo"
@@ -193,11 +196,12 @@ titulo "8 · quitar"
 s quitar "$APP" && bien "quitar" || falla "quitar"
 sleep 3
 curl -fsS --max-time 10 "https://$dominio/" >/dev/null 2>&1 && falla "el sitio sigue contestando" || bien "el sitio ya no contesta"
-r test -d "/srv/estudio/$APP/datos" && bien "sus datos siguen allí" || falla "¿se borraron sus datos?"
+r test -s "$RAIZ/$APP/app/datos/visitas" && r test -f "$RAIZ/$APP/app/.env" \
+  && bien "sus datos y su .env siguen allí" || falla "¿se borraron sus datos o su .env?"
 cerrar_permiso
 
 echo
 echo "Resultado: $ok bien, $mal mal. Carpeta de la prueba: $T"
-echo "Los datos de la app siguen en el servidor (/srv/estudio/$APP): bórralos a mano si quieres,"
+echo "Los datos de la app siguen en el servidor ($RAIZ/$APP): bórralos a mano si quieres,"
 echo "  bash $SH $alias_ quitar $APP --borrar-datos   (en una terminal)"
 [[ $mal == 0 ]]
