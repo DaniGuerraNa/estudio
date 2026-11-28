@@ -45,7 +45,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-VERSION = "0.8"
+VERSION = "0.9"
 ESTE = Path(__file__).resolve()
 KIT = ESTE.parent.parent
 ESTATICOS = ESTE.parent / "estudio"
@@ -141,6 +141,8 @@ PROHIBIDOS = [
     "Edit(./.claude/**)", "Write(./.claude/**)", "Edit(./.git/**)", "Write(./.git/**)",
 ]
 PLAZO_POR_OMISION_MIN = 30
+#: Lo que se le deja a `claude -p` para salir solo tras su `result`.
+SEGUNDOS_TRAS_RESULTADO = 5
 
 
 # ── utilidades de disco: nada puede quedar a medias tras un apagón ──────────
@@ -580,6 +582,7 @@ def vista_estado(p: Proyecto) -> dict:
         "id": p.id, "nombre": p.nombre, "version": VERSION,
         "momento": e["momento"], "tipo": e["tipo"], "tipo_info": TIPOS.get(e["tipo"] or ""), "quien": e["quien"],
         "trabajando": bool(turno), "rotulo": (turno or {}).get("rotulo"),
+        "rotulo_desde": (turno or {}).get("rotulo_desde") or (turno or {}).get("desde"),
         "en_cola": sum(1 for m in e["cola"] if not m.get("retener") and not m.get("especial")),
         "retenidos": sum(1 for m in e["cola"] if m.get("retener")),
         "interrumpido": bool(e.get("interrumpido")) and not turno,
@@ -767,12 +770,19 @@ def rotulo(nombre: str, entrada: dict, raiz: Path) -> str:
         return "Buscando en el proyecto"
     if nombre == "Bash":
         cmd = str(entrada.get("command", ""))
-        if str(ESTE) in cmd or "ESTUDIO_CLI" in cmd:
-            return "Dejándote algo en el estudio"
+        if "herramientas/estudio.py" in cmd or "ESTUDIO_CLI" in cmd:
+            partes = cmd.split("estudio.py", 1)[-1].split()
+            sub = partes[0] if partes else ""
+            return {"app": "Arrancando la app de prueba", "captura": "Haciendo capturas"}.get(sub, "Dejándote algo en el estudio")
         if "playwright" in cmd:
             return "Haciendo capturas"
         if "pytest" in cmd or " test" in cmd:
             return "Probando"
+        # Lo que hace, dicho por Claude: cada orden lleva su descripción corta.
+        # «Ejecutando una orden» durante minutos parecía atascado (27-nov).
+        descripcion = " ".join(str(entrada.get("description") or "").split())[:90]
+        if descripcion:
+            return descripcion[0].upper() + descripcion[1:]
         return "Ejecutando una orden"
     if nombre in ("WebFetch", "WebSearch"):
         return "Buscando en internet"
@@ -965,14 +975,29 @@ class Atendedor:
             pass
 
         estado = {"rotulo": "Pensando", "tokens": None, "resultado": None, "textos": []}
+        cierre = None
         for linea in proc.stdout:
             try:
                 d = json.loads(linea)
             except json.JSONDecodeError:
                 continue
+            if estado["resultado"] is not None:
+                # 🔴 El turno acabó con su `result`. Lo que siga es Claude Code
+                # abriéndose otro turno él solo: una tarea en segundo plano (la
+                # app de prueba) que muere al acabar avisa, y Claude la vuelve a
+                # arrancar, en bucle hasta el plazo (27-nov, medido con el
+                # claude real). No se pinta ni se cuenta.
+                continue
             with contextlib.suppress(Exception):
                 self._evento_claude(p, d, marca, estado, especial)
+            if estado["resultado"] is not None and cierre is None:
+                # Si no sale solo en unos segundos, se cierra su grupo.
+                cierre = threading.Timer(SEGUNDOS_TRAS_RESULTADO, self._cerrar_tras_resultado, (proc,))
+                cierre.daemon = True
+                cierre.start()
         proc.wait()
+        if cierre:
+            cierre.cancel()
         plazo.cancel()
         hilo_err.join(timeout=2)
         self._procesos.pop(clave, None)
@@ -1003,6 +1028,12 @@ class Atendedor:
             pend = resolucion(p.eventos(), p.respuestas())[0]
             p.evento("sistema", "esperando",
                      texto="revisa lo que te dejé, o escríbeme aquí abajo." if pend else "contéstale a Claude aquí abajo.")
+
+    @staticmethod
+    def _cerrar_tras_resultado(proc: subprocess.Popen) -> None:
+        if proc.poll() is None:
+            with contextlib.suppress(OSError):
+                os.killpg(proc.pid, signal.SIGTERM)
 
     def _sin_sesion(self, p: Proyecto, texto: str) -> None:
         """La conversación de Claude ya no existe: Claude Code borra las viejas
@@ -1074,7 +1105,7 @@ class Atendedor:
                     if r != estado["rotulo"]:
                         estado["rotulo"] = r
                         p.evento("claude", "trabajando", turno=marca, texto=r)
-                        p.cambiar(lambda e: e["turno"] and e["turno"].update(rotulo=r))
+                        p.cambiar(lambda e: e["turno"] and e["turno"].update(rotulo=r, rotulo_desde=ahora()))
                 # `thinking` no se enseña: es su borrador, no lo que le dice.
             uso = mensaje.get("usage") or {}
             if uso:

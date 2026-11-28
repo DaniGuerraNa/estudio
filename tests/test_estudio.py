@@ -247,6 +247,30 @@ class TestTurnos(ConServidor):
             self.assertEqual(codigo, 400, orden)
         self.assertEqual(self.estado()["permitidos"], [])
 
+    def test_mientras_trabaja_dice_que_hace_con_sus_palabras_y_desde_cuando(self):
+        # 27-nov: «ejecutando una orden» durante minutos parecía atascado.
+        self.mandar("haz PASOS")
+        esperar(lambda: (self.estado().get("rotulo") or "") == "Levantar la app de prueba")
+        e = self.estado()
+        self.assertTrue(e["trabajando"])
+        self.assertTrue(e["rotulo_desde"])
+        textos = [x["texto"] for x in self.eventos() if x["tipo"] == "trabajando"]
+        self.assertIn("Instalar las dependencias", textos)
+        self.esperar_fin_de_turno()
+
+    def test_tras_el_resultado_el_turno_acaba_aunque_claude_siga_vivo(self):
+        # 27-nov: con la app en segundo plano, `claude -p` se avisaba a sí mismo
+        # al morir la app y abría otro turno, en bucle, hasta el plazo de 30 min.
+        antes = time.monotonic()
+        self.mandar("haz BUCLE")
+        self.esperar_fin_de_turno()
+        self.assertLess(time.monotonic() - antes, 15)
+        textos = [e.get("texto", "") for e in self.eventos() if e["tipo"] == "texto" and e["quien"] == "claude"]
+        self.assertFalse(any("ya la volví a encender" in x for x in textos), textos)
+        self.assertFalse(self.estado()["interrumpido"])
+        avisos = [e["texto"] for e in self.eventos() if e["tipo"] == "aviso"]
+        self.assertFalse(any("se detuvo" in a or "plazo" in a for a in avisos), avisos)
+
     def test_is_error_da_un_aviso(self):
         self.mandar("haz ERROR")
         self.esperar_fin_de_turno()
@@ -782,6 +806,17 @@ class TestCapturas(unittest.TestCase):
         finally:
             srv.terminate()
             srv.wait()
+
+
+class TestRotulos(unittest.TestCase):
+    def test_las_ordenes_del_estudio_y_las_de_claude_se_dicen_en_llano(self):
+        raiz = Path("/x")
+        cli = f"python3 {estudio.ESTE}"
+        self.assertEqual(estudio.rotulo("Bash", {"command": f"{cli} app arrancar --puerto 8000"}, raiz), "Arrancando la app de prueba")
+        self.assertEqual(estudio.rotulo("Bash", {"command": f"{cli} captura --url x"}, raiz), "Haciendo capturas")
+        self.assertEqual(estudio.rotulo("Bash", {"command": f"{cli} tarjeta --tipo revisa"}, raiz), "Dejándote algo en el estudio")
+        self.assertEqual(estudio.rotulo("Bash", {"command": "make", "description": "compilar  los\nestilos"}, raiz), "Compilar los estilos")
+        self.assertEqual(estudio.rotulo("Bash", {"command": "make"}, raiz), "Ejecutando una orden")
 
 
 class TestDisco(unittest.TestCase):

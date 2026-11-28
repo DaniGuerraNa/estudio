@@ -134,6 +134,17 @@ def main():
                 respuestas = [json.loads(x) for x in (ruta / "estudio/respuestas.jsonl").read_text().splitlines()]
                 comprobar(fallos, ancho, {"elige", "aprueba"} <= {r["accion"] for r in respuestas if r.get("pagina") == "maqueta"}, "las respuestas de la página quedan en el archivo")
                 time.sleep(0.5); pg.screenshot(path=str(capturas / f"{ancho}-5-vuelta.png"))
+                # Mientras trabaja: qué hace, con las palabras de Claude, y lo ya
+                # hecho debajo (27-nov: «ejecutando una orden» parecía atascado).
+                pg.fill("#caja", "haz PASOS")
+                pg.click("#mandar")
+                pg.wait_for_selector(".trabajando:not(.acabado) > span:has-text('Levantar la app de prueba')", timeout=15000)
+                comprobar(fallos, ancho, "Instalar las dependencias" in pg.locator(".trabajando:not(.acabado) .pasos").inner_text(),
+                          "los pasos hechos se ven debajo")
+                comprobar(fallos, ancho, "levantar la app de prueba" in pg.locator("#estado-texto").inner_text(), "la cabecera dice qué hace")
+                desborde(fallos, ancho, pg, "los pasos")
+                time.sleep(0.3); pg.screenshot(path=str(capturas / f"{ancho}-5b-pasos.png"))
+                pg.wait_for_selector("body.te-toca", timeout=20000)
                 # Una orden sin permiso: se enseña con «Permitir», que la concede
                 # y hace que Claude lo intente otra vez (27-nov).
                 pg.fill("#caja", "haz PIDE")
