@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Qué hay en el servidor, sin cambiar nada. Va por la entrada de `bash -s`,
+# así que no carga nada de al lado: se basta solo.
+#
+# Lo lee Claude para decidir qué falta (VPS vacío) o con qué convivir (uno
+# que ya tiene cosas). Ninguna línea lleva un secreto.
+set -u
+RAIZ=${ESTUDIO_RAIZ:-/srv/estudio}
+linea() { printf '%-14s %s\n' "$1:" "$2"; }
+hay() { command -v "$1" >/dev/null 2>&1; }
+
+if [[ -r /etc/os-release ]]; then . /etc/os-release; linea sistema "${PRETTY_NAME:-?}"; else linea sistema "?"; fi
+linea usuario "$(id -un) $([[ "$(id -u)" == 0 ]] && echo '(root)')"
+if hay docker; then
+  linea docker "$(docker --version 2>/dev/null | head -1)"
+  if docker compose version >/dev/null 2>&1; then linea compose "$(docker compose version --short 2>/dev/null)"; else linea compose "no"; fi
+  contenedores=$(docker ps --format '{{.Names}} ({{.Image}})' 2>/dev/null | tr '\n' ';' | sed 's/;$//; s/;/; /g')
+  linea contenedores "${contenedores:-ninguno}"
+  proxys=$(docker ps --format '{{.Names}} {{.Image}} {{.Ports}}' 2>/dev/null | grep -Ei 'caddy|nginx|traefik|haproxy' | tr '\n' ';' | sed 's/;$//')
+  [[ -n "$proxys" ]] && linea proxy-docker "$proxys"
+else
+  linea docker "no"
+fi
+for p in 80 443; do
+  quien="libre"
+  if hay ss; then
+    q=$(ss -ltnpH "sport = :$p" 2>/dev/null | sed -n 's/.*users:(("\([^"]*\)".*/\1/p' | head -1)
+    [[ -n "$q" ]] && quien="ocupado por $q"
+    [[ -z "$q" && -n "$(ss -ltnH "sport = :$p" 2>/dev/null)" ]] && quien="ocupado"
+  else
+    quien="? (sin ss)"
+  fi
+  linea "puerto-$p" "$quien"
+done
+if hay caddy; then
+  linea caddy "$(caddy version 2>/dev/null | awk '{print $1}') $(systemctl is-active caddy 2>/dev/null)"
+  grep -qs 'import /etc/caddy/estudio/\*.caddy' /etc/caddy/Caddyfile && linea caddy-estudio "lee /etc/caddy/estudio"
+else
+  linea caddy "no"
+fi
+if hay ufw; then
+  estado=$(ufw status 2>/dev/null | head -1 | sed 's/Status: //')
+  linea ufw "${estado:-? (hace falta root para verlo)}"
+  [[ "$estado" == active ]] && linea ufw-abiertos "$(ufw status 2>/dev/null | awk 'NR>4 && $2 ~ /ALLOW/ {print $1}' | sort -u | tr '\n' ' ')"
+else
+  linea ufw "no"
+fi
+hay tailscale && linea tailscale "sí (no se toca)"
+hay git && linea git "$(git --version | awk '{print $3}')" || linea git "no"
+hay python3 && linea python3 "$(python3 -c 'import sys; print(sys.version.split()[0])')" || linea python3 "no"
+linea memoria "$(awk '/MemTotal/ {t=$2} /MemAvailable/ {a=$2} END {printf "%d MB libres de %d MB", a/1024, t/1024}' /proc/meminfo 2>/dev/null)"
+linea disco "$(df -h / 2>/dev/null | awk 'NR==2 {print $4 " libres en /"}')"
+if [[ -d "$RAIZ" ]]; then
+  for d in "$RAIZ"/*/; do
+    [[ -f "$d/puerto" ]] || continue
+    a=$(basename "$d")
+    linea "app" "$a puerto $(cat "$d/puerto") · $(cut -d' ' -f2- "$d/estado" 2>/dev/null || echo '?')"
+  done
+fi
+exit 0
