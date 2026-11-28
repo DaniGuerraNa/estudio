@@ -7,8 +7,13 @@ Python que lo tenga:
 
 Recorre, a 1440, 1280 y 390 px: el inicio (las dos preguntas sin modelo),
 mandar un mensaje, una tarjeta «Revisar →» que lleva a la página y hace latir
-lo cambiado, contestar dentro de la página y la mudanza del chat. Falla si hay
-un error de consola, de página o un desbordamiento horizontal.
+lo cambiado, contestar dentro de la página, la mudanza del chat y publicar
+dentro del chat (la tarjeta del servidor, su llave con «Copiar», comprobar,
+«Publicar en …», el dato suyo y «Lista en …»). Falla si hay un error de
+consola, de página o un desbordamiento horizontal.
+
+Con `ESTUDIO_PY_SSH=<python con asyncssh>`, la tarjeta del servidor entra de
+verdad en el servidor SSH falso; sin él, se recorre hasta «no entra».
 """
 import json
 import os
@@ -26,8 +31,37 @@ RAIZ = Path(__file__).resolve().parent.parent
 ESTUDIO = RAIZ / "herramientas" / "estudio.py"
 FALSO = Path(__file__).resolve().parent / "claude_falso.py"
 PUERTO = 8896  # el de pruebas: nunca el del servicio de verdad
-# Un hub que no existe: el enlace se comprueba sin llamar a ningún hub de verdad.
-HUB = "http://127.0.0.1:8897"
+FALSO_SSH = Path(__file__).resolve().parent / "servidor_ssh_falso.py"
+
+
+class SshFalso:
+    """El servidor SSH de mentira, para que «Ya la pegué» entre de verdad."""
+
+    def __init__(self, python: str, tmp: Path):
+        self.ssh = tmp / "ssh"
+        self.llaves = tmp / "authorized_keys"
+        self.llaves.write_text("")
+        (tmp / "vps").mkdir()
+        self.proc = subprocess.Popen([python, str(FALSO_SSH), "--llaves", str(self.llaves), "--raiz", str(tmp / "vps")],
+                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        self.puerto = int(self.proc.stdout.readline().strip())
+
+    def apuntar(self, alias: str):
+        # Sólo el puerto, que en un VPS de verdad es el 22.
+        cfg = self.ssh / "config"
+        texto = cfg.read_text()
+        ini = texto.index(f"Host {alias}\n")
+        fin = texto.find("\nHost ", ini + 1)
+        fin = len(texto) if fin < 0 else fin
+        cfg.write_text(texto[:ini] + texto[ini:fin].replace("Port 22", f"Port {self.puerto}") + texto[fin:])
+
+    def autorizar(self, llave: str):
+        with open(self.llaves, "a") as f:
+            f.write(llave + "\n")
+
+    def parar(self):
+        self.proc.kill()
+        self.proc.wait()
 
 MAQUETA = """<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Maqueta</title></head><body>
 <div class="titular"><div class="icono-grande">📱</div><div><h2>Maqueta para probar</h2><p class="sub">Tócala como si fuera la app.</p></div></div>
@@ -54,8 +88,10 @@ def main():
     capturas = Path(sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp(prefix="estudio-capturas-"))
     capturas.mkdir(parents=True, exist_ok=True)
     tmp = Path(tempfile.mkdtemp(prefix="estudio-nav-"))
+    (tmp / "ssh").mkdir(mode=0o700)
     env = dict(os.environ, ESTUDIO_HOME=str(tmp / "home"), ESTUDIO_CLAUDE=str(FALSO), FALSO_LOG=str(tmp / "falso.jsonl"),
-               ESTUDIO_USO=str(tmp / "no-hay.json"), ESTUDIO_HUB=HUB)
+               ESTUDIO_USO=str(tmp / "no-hay.json"), ESTUDIO_SSH=str(tmp / "ssh"))
+    ssh_falso = SshFalso(os.environ["ESTUDIO_PY_SSH"], tmp) if os.environ.get("ESTUDIO_PY_SSH") else None
     orden = lambda *a: subprocess.run([sys.executable, str(ESTUDIO), *a], env=env, capture_output=True, text=True, check=True).stdout.strip()
     servidor = subprocess.Popen([sys.executable, str(ESTUDIO), "servir", "--puerto", str(PUERTO)], env=env,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -72,7 +108,8 @@ def main():
             for ancho, alto in ((1440, 900), (1280, 800), (390, 844)):
                 pid = orden("nuevo", str(tmp / f"app-{ancho}"), "--nombre", f"Pedidos {ancho}")
                 ruta = tmp / f"app-{ancho}"
-                ctx = nav.new_context(viewport={"width": ancho, "height": alto})
+                ctx = nav.new_context(viewport={"width": ancho, "height": alto},
+                                      permissions=["clipboard-read", "clipboard-write"])
                 pg = ctx.new_page()
                 pg.on("console", lambda m, a=ancho: m.type == "error" and errores.append(f"{a}: consola: {m.text}"))
                 pg.on("pageerror", lambda e, a=ancho: errores.append(f"{a}: página: {e}"))
@@ -136,30 +173,6 @@ def main():
                 respuestas = [json.loads(x) for x in (ruta / "estudio/respuestas.jsonl").read_text().splitlines()]
                 comprobar(fallos, ancho, {"elige", "aprueba"} <= {r["accion"] for r in respuestas if r.get("pagina") == "maqueta"}, "las respuestas de la página quedan en el archivo")
                 time.sleep(0.5); pg.screenshot(path=str(capturas / f"{ancho}-5-vuelta.png"))
-                # Publicar (C-0517): enlaces al hub, y «Agregar mi servidor» lleva lo escrito.
-                pub = pg.locator("#bloque-publicar")
-                pub.wait_for(state="visible", timeout=5000)
-                enlace = pub.locator("#pub-acciones a", has_text="Publicar").first.get_attribute("href")
-                comprobar(fallos, ancho, enlace == f"{HUB}/estudio?publicar={pid}", f"«Publicar» va al hub ({enlace})")
-                pg.evaluate("window.open = (u) => { window.__abierta = u; return null; }")
-                pub.locator("summary").click()
-                pub.locator("input[name=nombre]").fill("Mi servidor")
-                pub.locator("input[name=direccion]").fill("203.0.113.10")
-                pub.locator("button.cta").click()
-                abierta = pg.evaluate("window.__abierta") or ""
-                comprobar(fallos, ancho, abierta.startswith(f"{HUB}/estudio?publicar={pid}&nombre=Mi%20servidor&direccion=203.0.113.10"),
-                          f"«Agregar mi servidor» lleva lo escrito al hub ({abierta})")
-                desborde(fallos, ancho, pg, "publicar")
-                pub.scroll_into_view_if_needed()
-                time.sleep(0.3); pg.screenshot(path=str(capturas / f"{ancho}-5c-agregar-servidor.png"))
-                orden("publicacion", "--proyecto", str(ruta), "--servidor", "estudio-mi-servidor", "--estado", "publicada",
-                      "--url", "https://pedidos.ejemplo.org")
-                pg.wait_for_selector("#pub-acciones a:has-text('Abrir la app publicada')")
-                comprobar(fallos, ancho, "Publicada en «estudio-mi-servidor»" in pub.inner_text(), "dice dónde quedó")
-                comprobar(fallos, ancho, pub.locator("#pub-acciones a", has_text="Quitar del servidor").count() == 1, "ofrece quitarla")
-                desborde(fallos, ancho, pg, "publicada")
-                pub.scroll_into_view_if_needed()
-                time.sleep(0.3); pg.screenshot(path=str(capturas / f"{ancho}-5d-publicada.png"))
                 # Mientras trabaja: qué hace, con las palabras de Claude, y lo ya
                 # hecho debajo (27-nov: «ejecutando una orden» parecía atascado).
                 pg.fill("#caja", "haz PASOS")
@@ -182,6 +195,91 @@ def main():
                 boton.click()
                 pg.wait_for_selector(".msg .burbuja:has-text('Te di permiso')", timeout=10000)
                 pg.wait_for_function("!document.querySelector(\".aviso-chat:has(.orden-permiso) button.ir-a\") || document.querySelector(\".aviso-chat:has(.orden-permiso) button.ir-a\").hidden", timeout=10000)
+                pg.wait_for_selector("body.te-toca", timeout=20000)
+                # Publicar (C-0517): todo en el chat. «Publicar» sin servidor
+                # pone la tarjeta; agregarlo da su llave con «Copiar»; «Ya la
+                # pegué» comprueba; y «Publicar en …» abre el permiso.
+                pub = pg.locator("#bloque-publicar")
+                pub.wait_for(state="visible", timeout=5000)
+                pub.locator("#pub-acciones button", has_text="Publicar").first.click()
+                tarjeta = pg.locator(".tarjeta-servidor").last
+                tarjeta.wait_for(timeout=5000)
+                tarjeta.locator("button").first.wait_for(timeout=5000)
+                desborde(fallos, ancho, pg, "la tarjeta del servidor")
+                tarjeta.scroll_into_view_if_needed()
+                time.sleep(0.3); pg.screenshot(path=str(capturas / f"{ancho}-7a-tarjeta-servidor.png"))
+                if ancho == 1440:
+                    # El primero: aún no hay ningún servidor en esta computadora.
+                    comprobar(fallos, ancho, "¿Ya tienes uno?" in tarjeta.inner_text(), "la tarjeta pregunta si tiene servidor")
+                    tarjeta.locator("button", has_text="Sí, ya tengo uno").click()
+                else:
+                    # Los siguientes ya ven los de antes, y agregan otro.
+                    comprobar(fallos, ancho, "Elige en cuál" in tarjeta.inner_text(), "con servidores, los lista")
+                    tarjeta.locator("button", has_text="Agregar otro servidor").click()
+                nombre_srv = f"Mi servidor {ancho}"
+                tarjeta.locator("input[name=nombre]").fill(nombre_srv)
+                tarjeta.locator("input[name=direccion]").fill("127.0.0.1")
+                tarjeta.locator("button.cta", has_text="Crear su llave").click()
+                tarjeta.locator("code.llave").first.wait_for(timeout=8000)
+                llave = tarjeta.locator("code.llave").first.inner_text().strip()
+                comprobar(fallos, ancho, llave.startswith("ssh-ed25519 "), "enseña la llave pública")
+                comprobar(fallos, ancho, "PRIVATE" not in tarjeta.inner_text(), "nunca la privada")
+                tarjeta.locator("button", has_text="Copiar la llave").click()
+                pg.wait_for_function("navigator.clipboard.readText().then(t => t.startsWith('ssh-ed25519 '))", timeout=5000)
+                comprobar(fallos, ancho, pg.evaluate("navigator.clipboard.readText()") == llave, "«Copiar» deja la llave en el portapapeles")
+                desborde(fallos, ancho, pg, "la llave")
+                tarjeta.scroll_into_view_if_needed()
+                time.sleep(0.3); pg.screenshot(path=str(capturas / f"{ancho}-7b-llave.png"))
+                alias = "estudio-" + nombre_srv.lower().replace(" ", "-")
+                if ssh_falso:
+                    ssh_falso.apuntar(alias)
+                tarjeta.locator("button", has_text="Ya la pegué").click()
+                tarjeta.locator(".mal").wait_for(timeout=30000)
+                comprobar(fallos, ancho, "Todavía no entra" in tarjeta.inner_text(), "sin pegarla, dice qué revisar")
+                time.sleep(0.3); pg.screenshot(path=str(capturas / f"{ancho}-7c-no-entra.png"))
+                if ssh_falso:
+                    ssh_falso.autorizar(llave)
+                    tarjeta.locator("button", has_text="Volver a comprobar").click()
+                    tarjeta.locator(".bien").wait_for(timeout=30000)
+                    time.sleep(0.3); pg.screenshot(path=str(capturas / f"{ancho}-7d-entra.png"))
+                    tarjeta.locator("button.cta", has_text="Publicar en").click()
+                    pg.wait_for_selector("#permiso-abierto:not([hidden])", timeout=8000)
+                    comprobar(fallos, ancho, nombre_srv in pg.inner_text("#permiso-abierto"), "el permiso abierto se ve")
+                    pg.wait_for_selector(".tarjeta-servidor.vista", timeout=8000)
+                    pg.wait_for_selector("body.te-toca", timeout=20000)
+                    # Un dato suyo: va a su servidor y no se queda en la página.
+                    orden("valor", "--proyecto", str(ruta), "--clave", "CLAVE_DE_PAGOS", "--texto", "La que te dio tu banco.")
+                    valor = pg.locator(".tarjeta-valor").last
+                    valor.wait_for(timeout=5000)
+                    comprobar(fallos, ancho, valor.locator("input[type=password]").count() == 1, "el dato se pega en un campo oculto")
+                    desborde(fallos, ancho, pg, "la tarjeta del dato")
+                    valor.scroll_into_view_if_needed()
+                    time.sleep(0.3); pg.screenshot(path=str(capturas / f"{ancho}-7e-valor.png"))
+                    orden("publicacion", "--proyecto", str(ruta), "--estado", "publicada", "--url", "https://pedidos.ejemplo.org")
+                    pg.wait_for_selector(".revisa.publicada a:has-text('https://pedidos.ejemplo.org')", timeout=8000)
+                    pg.wait_for_selector("#pub-acciones a:has-text('Abrir la app publicada')")
+                    pg.wait_for_selector("#permiso-abierto[hidden]", state="attached", timeout=8000)
+                    comprobar(fallos, ancho, f"Publicada en «{nombre_srv}»" in pub.inner_text(), "dice dónde quedó, con su nombre")
+                    comprobar(fallos, ancho, pub.locator("#pub-acciones button", has_text="Quitar del servidor").count() == 1, "ofrece quitarla")
+                    pub.locator("#pub-acciones button", has_text="Quitar del servidor").click()
+                    comprobar(fallos, ancho, pg.is_visible("#pub-confirmar"), "quitar pregunta antes, dentro del bloque")
+                    pg.click("#pub-quitar-no")
+                    desborde(fallos, ancho, pg, "publicada")
+                    time.sleep(0.3); pg.screenshot(path=str(capturas / f"{ancho}-7f-lista.png"))
+                    pub.scroll_into_view_if_needed()
+                    time.sleep(0.3); pg.screenshot(path=str(capturas / f"{ancho}-7g-bloque-publicada.png"))
+                # «Sin pedir permiso»: antes de encenderlo, su aviso.
+                if ancho > 900:
+                    pg.locator("#sin-permisos").click()
+                    comprobar(fallos, ancho, pg.is_visible("#aviso-permisos"), "avisa antes de encenderlo")
+                    comprobar(fallos, ancho, not pg.locator("#sin-permisos").is_checked(), "sin su sí no se enciende")
+                    pg.locator("#aviso-permisos").scroll_into_view_if_needed()
+                    time.sleep(0.3); pg.screenshot(path=str(capturas / f"{ancho}-8a-aviso-sin-permisos.png"))
+                    pg.click("#sin-permisos-si")
+                    pg.wait_for_selector("#placa-permisos:not([hidden])", timeout=5000)
+                    time.sleep(0.3); pg.screenshot(path=str(capturas / f"{ancho}-8b-placa.png"))
+                    pg.locator("#sin-permisos").click()
+                    pg.wait_for_selector("#placa-permisos[hidden]", state="attached", timeout=5000)
                 ctx.close()
             # «Proyecto nuevo» por el formulario de verdad: con `Referrer-Policy:
             # no-referrer` Chrome mandaba `Origin: null` y salía «Origen no
@@ -202,6 +300,8 @@ def main():
     finally:
         servidor.terminate()
         servidor.wait(timeout=10)
+        if ssh_falso:
+            ssh_falso.parar()
         shutil.rmtree(tmp, ignore_errors=True)
     for e in errores:
         print("✗", e)

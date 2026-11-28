@@ -102,6 +102,7 @@
       m.innerHTML = '<div class="burbuja"></div><div class="cuando"></div>';
       $('.burbuja', m).textContent = ev.texto;
       $('.cuando', m).textContent = 'Tú · ' + hora(ev.t) + (ev.donde ? ' · en «' + ev.donde + '»' : '');
+      resolverServidor(ev.texto);
     } else if (ev.quien === 'sistema') {
       nuevoMsg('sistema').textContent = ev.texto;
     } else {
@@ -241,7 +242,8 @@
       const b = document.createElement('button'); b.className = 'ir-a'; b.textContent = 'Permitir';
       b.onclick = () => { b.disabled = true; api('/api/permitir', { orden: ev.permiso }).then(() => { fugaz('Permitido: Claude lo intenta otra vez'); sondear(); }).catch((e) => { b.disabled = false; fugaz(e.message); }); };
       c.appendChild(b);
-      avisos.push({ ev, fila: b, activo: () => estado && !(estado.permitidos || []).includes(ev.permiso) });
+      // Sin pedir permiso no hace falta: lo que se negó entonces es de lo prohibido siempre.
+      avisos.push({ ev, fila: b, activo: () => estado && !estado.sin_permisos && !(estado.permitidos || []).includes(ev.permiso) });
     }
     if (ev.retomar) {
       const b = document.createElement('button'); b.className = 'ir-a'; b.textContent = '↻ Retomar';
@@ -255,7 +257,8 @@
 
   function pintar(ev) {
     ({ texto: pintarTexto, revisa: pintarTarjeta, decide: pintarTarjeta, elige: pintarEleccion, trabajando: pintarTrabajando,
-      esperando: pintarEsperando, corte: pintarCorte, aviso: pintarAviso }[ev.tipo] || (() => {}))(ev);
+      esperando: pintarEsperando, corte: pintarCorte, aviso: pintarAviso,
+      servidor: pintarServidor, valor: pintarValor, publicada: pintarPublicada }[ev.tipo] || (() => {}))(ev);
     if (ev.quien !== 'tu' && ev.tipo !== 'trabajando' && !document.body.classList.contains('en-conversacion') && !$('#charla').classList.contains('abierta') && primeraCargaHecha) {
       sinLeer++; $('#sin-leer').textContent = sinLeer; $('#sin-leer').hidden = false;
     }
@@ -507,6 +510,12 @@
     }
     $('#bloque-amano').hidden = !am.children.length;
     pintarPublicar(e);
+    pintarPermiso(e);
+    $('#placa-permisos').hidden = !e.sin_permisos;
+    if (document.activeElement !== $('#sin-permisos')) $('#sin-permisos').checked = !!e.sin_permisos;
+    // La lista de servidores se vuelve a pedir cuando cambia lo que la afecta.
+    const firmaSrv = JSON.stringify([e.servidor, e.permiso_servidor]);
+    if (tarjetasSrv.length && firmaSrv !== aplicarEstado.firmaSrv) { aplicarEstado.firmaSrv = firmaSrv; cargarServidores(); }
 
     // Sesión de Claude
     const nombre = e.modelo_nombre ? e.modelo_nombre + (e.modelo === 'opus' && /^Opus/.test(e.modelo_nombre) ? ' · el más reciente' : '') : (e.modelo === 'opus' ? 'Opus · el más reciente' : e.modelo);
@@ -542,7 +551,13 @@
     for (const [k3, t] of Object.entries(tarjetas)) {
       const resp = e.respondidas[k3];
       if (resp === undefined) continue;
-      if (t.ev.tipo === 'elige' || (t.ev.opciones && t.ev.opciones.length)) {
+      if (t.ev.tipo === 'valor') {
+        if (!t.el.classList.contains('vista')) {
+          t.el.classList.add('vista');
+          $('.que', t.el).textContent = '✓ Guardado en tu servidor';
+          const f = $('form', t.el); if (f) f.remove();
+        }
+      } else if (t.ev.tipo === 'elige' || (t.ev.opciones && t.ev.opciones.length)) {
         const valores = String(resp).split(', ');
         $$('button', t.el).forEach((x) => { if (x.classList.contains('ir-a')) return; x.disabled = true; x.classList.toggle('elegida', valores.includes(x.dataset.valor || x.textContent)); x.classList.remove('on'); });
       } else if (!t.el.classList.contains('vista')) {
@@ -554,51 +569,252 @@
     for (const a of avisos) a.fila.hidden = !a.activo();
   }
 
-  // ── publicar en su servidor (C-0517): enlaces al hub, nunca un POST ──
+  // ── publicar en su servidor (C-0517): todo dentro de esta conversación ──
   const ESTADO_PUB = {
     preparando: (s) => 'Publicando en «' + s + '»…',
     publicada: (s) => 'Publicada en «' + s + '».',
     fallo: (s) => 'No se pudo publicar en «' + s + '».',
     quitada: (s) => 'Quitada de «' + s + '». Su código y sus datos siguen allí.',
   };
-  function enlaceHub(texto, clase, extra) {
-    const a = document.createElement('a');
-    a.className = clase; a.textContent = texto; a.target = '_blank'; a.rel = 'noopener';
-    a.href = estado.hub_publicar + (extra || '');
-    return a;
+  function nombreServidor(alias) {
+    const s = (vistaSrv && vistaSrv.servidores || []).find((x) => x.alias === alias);
+    if (s) return s.nombre;
+    if (estado && estado.servidor && estado.servidor.alias === alias) return estado.servidor.nombre;
+    return String(alias || '').replace(/^estudio-/, '');
+  }
+  function boton(texto, clase, fn) {
+    const b = document.createElement('button'); b.className = clase; b.textContent = texto;
+    b.onclick = async () => { b.disabled = true; try { await fn(b); } finally { b.disabled = false; } };
+    return b;
+  }
+  async function publicarEn(alias, que) {
+    try {
+      await api('/api/publicar', alias ? { servidor: alias, que: que || 'publicar' } : {});
+      ir('conversacion'); await sondear(); alFinal();
+    } catch (e) { fugaz(e.message); }
   }
   function pintarPublicar(e) {
     const b = $('#bloque-publicar');
-    b.hidden = !(e.indice || []).length;
-    if (b.hidden) return;
     const pub = e.publicacion;
+    b.hidden = !(e.indice || []).length && !pub;
+    if (b.hidden) return;
     const est = $('#pub-estado');
-    est.textContent = pub ? (ESTADO_PUB[pub.estado] || ESTADO_PUB.preparando)(pub.servidor) + (pub.nota ? ' ' + pub.nota : '')
+    est.textContent = pub ? (ESTADO_PUB[pub.estado] || ESTADO_PUB.preparando)(nombreServidor(pub.servidor)) + (pub.nota ? ' ' + pub.nota : '')
       : 'Todavía no está en ningún servidor.';
     est.className = 'pub-estado' + (pub && pub.estado === 'fallo' ? ' mal' : '');
-    const acc = $('#pub-acciones'); acc.innerHTML = '';
-    const hayHub = !!e.hub_publicar;
-    $('#pub-sin-hub').hidden = hayHub;
-    $('#pub-agregar').hidden = !hayHub;
-    if (!hayHub) return;
+    $('#pub-servidor').textContent = e.servidor ? 'Tu servidor: «' + e.servidor.nombre + '»' : '';
+    const acc = $('#pub-acciones');
+    const firma = JSON.stringify([pub, e.servidor, !!e.permiso_servidor]);
+    if (acc.dataset.firma === firma) return;
+    acc.dataset.firma = firma; acc.innerHTML = '';
+    $('#pub-confirmar').hidden = true;
     if (pub && pub.estado === 'publicada' && /^https?:\/\//.test(pub.url || '')) {
       const a = document.createElement('a'); a.className = 'cta'; a.href = pub.url; a.target = '_blank'; a.rel = 'noopener noreferrer';
       a.textContent = '↗ Abrir la app publicada'; acc.appendChild(a);
     }
     const publicada = pub && pub.estado !== 'quitada';
-    acc.appendChild(enlaceHub(publicada ? '🚀 Publicar los cambios' : '🚀 Publicar', publicada && pub.estado === 'publicada' ? 'boton' : 'cta',
-      pub && pub.servidor ? '&servidor=' + encodeURIComponent(pub.servidor) : ''));
-    if (publicada) acc.appendChild(enlaceHub('Quitar del servidor', 'boton', '&quitar=1&servidor=' + encodeURIComponent(pub.servidor)));
+    const alias = e.servidor && e.servidor.alias;
+    acc.appendChild(boton(publicada ? '🚀 Publicar los cambios' : '🚀 Publicar', publicada && pub.estado === 'publicada' ? 'boton' : 'cta',
+      () => publicarEn(alias)));
+    if (alias) acc.appendChild(boton('Cambiar de servidor', 'boton', async () => {
+      try { await api('/api/servidor', { accion: 'tarjeta' }); ir('conversacion'); await sondear(); alFinal(); } catch (err) { fugaz(err.message); }
+    }));
+    if (publicada && alias) acc.appendChild(boton('Quitar del servidor', 'boton', async () => {
+      // Sin confirm(): la pregunta va dentro del bloque, con sus dos botones.
+      $('#pub-confirmar-texto').textContent = '¿La quito de «' + nombreServidor(pub.servidor) + '»? Deja de verse en internet; su código y sus datos se quedan en el servidor.';
+      $('#pub-confirmar').hidden = false;
+    }));
   }
-  $('#form-servidor').onsubmit = (ev) => {
-    ev.preventDefault();
-    if (!estado || !estado.hub_publicar) return;
-    const f = new FormData(ev.target);
-    // Un GET al hub con lo escrito: allí se ve otra vez y se confirma con su botón.
-    const url = estado.hub_publicar + '&nombre=' + encodeURIComponent(f.get('nombre').trim())
-      + '&direccion=' + encodeURIComponent(f.get('direccion').trim()) + '#servidor';
-    window.open(url, '_blank', 'noopener');
+  $('#pub-quitar-si').onclick = () => { $('#pub-confirmar').hidden = true; publicarEn(estado.servidor && estado.servidor.alias, 'quitar'); };
+  $('#pub-quitar-no').onclick = () => { $('#pub-confirmar').hidden = true; };
+
+  // El permiso abierto se ve, y se cierra con un botón.
+  function pintarPermiso(e) {
+    const caja = $('#permiso-abierto'); const pm = e.permiso_servidor;
+    caja.hidden = !pm;
+    if (!pm) return;
+    $('span', caja).textContent = '🔓 Claude puede entrar en «' + nombreServidor(pm.alias) + '» hasta las ' + hora(pm.hasta)
+      + (pm.que === 'quitar' ? ' para quitar tu app' : ' para publicar tu app');
+  }
+  $('#cerrar-permiso').onclick = () => api('/api/servidor', { accion: 'cerrar' }).then(() => { fugaz('Permiso cerrado'); sondear(); }).catch((e) => fugaz(e.message));
+
+  // ── la tarjeta del servidor ──
+  let vistaSrv = null;
+  const tarjetasSrv = [];   // las de la conversación; sólo la última está viva
+  async function cargarServidores() {
+    try { vistaSrv = await api('/api/servidores'); } catch (e) { return; }
+    for (const t of tarjetasSrv) pintarPaso(t);
+  }
+  function copiar(texto, b) {
+    const hecho = () => { const antes = b.textContent; b.textContent = '✓ Copiado'; setTimeout(() => { b.textContent = antes; }, 1800); };
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(texto).then(hecho, () => fugaz('Selecciónala y cópiala a mano'));
+    else fugaz('Selecciónala y cópiala a mano');
+  }
+  function campo(etiqueta, nombre, ph, valor) {
+    const l = document.createElement('label'); l.textContent = etiqueta;
+    const i = document.createElement('input'); i.name = nombre; i.placeholder = ph; i.autocomplete = 'off'; i.maxLength = nombre === 'nombre' ? 40 : 120;
+    if (valor) i.value = valor;
+    l.appendChild(i); return l;
+  }
+  function parrafo(texto, clase) { const p = document.createElement('p'); p.className = clase || 'd'; p.textContent = texto; return p; }
+  function bloqueCopiar(etiqueta, texto, rotulo) {
+    const d = document.createElement('div'); d.className = 'copiar';
+    d.appendChild(parrafo(etiqueta, 'chico'));
+    const c = document.createElement('code'); c.className = 'llave'; c.textContent = texto; d.appendChild(c);
+    d.appendChild(boton(rotulo, 'boton', (b) => copiar(texto, b)));
+    return d;
+  }
+  function pintarServidor(ev) {
+    const m = nuevoMsg('claude');
+    const c = document.createElement('div'); c.className = 'revisa decide tarjeta-servidor';
+    c.innerHTML = '<span class="que"></span><span class="t"></span><div class="cuerpo-srv"></div>';
+    $('.que', c).textContent = ev.que || 'Tu servidor';
+    $('.t', c).textContent = ev.titulo || '¿Dónde la publicamos?';
+    if (ev.texto) $('.t', c).after(parrafo(ev.texto));
+    m.appendChild(c);
+    tarjetasSrv.forEach((t) => { t.viva = false; pintarPaso(t); });
+    const t = { ev, el: c, paso: null, alias: null, motivo: null, viva: true, hecha: null };
+    tarjetasSrv.push(t);
+    tarjetas[ev.n] = { ev, el: c };
+    if (vistaSrv) pintarPaso(t); else cargarServidores();
+  }
+  // Un «Publícala en …» después de la tarjeta la da por hecha.
+  function resolverServidor(texto) {
+    const t = tarjetasSrv[tarjetasSrv.length - 1];
+    if (t && t.viva && /^(Publícala en|Quítala de) «/.test(texto || '')) { t.viva = false; t.hecha = texto; pintarPaso(t); }
+  }
+  function pintarPaso(t) {
+    const cuerpo = $('.cuerpo-srv', t.el); cuerpo.innerHTML = '';
+    if (!t.viva) {
+      t.el.classList.add('vista');
+      $('.que', t.el).textContent = '✓ Tu servidor';
+      cuerpo.appendChild(parrafo(t.hecha ? t.hecha.replace(/^Publícala en/, 'Elegiste publicarla en').replace(/^Quítala de/, 'Elegiste quitarla de') : 'Hay una tarjeta más reciente abajo.', 'd'));
+      return;
+    }
+    if (!vistaSrv) { cuerpo.appendChild(parrafo('Cargando tus servidores…')); return; }
+    const lista = vistaSrv.servidores || [];
+    const paso = t.paso || (lista.length ? 'elegir' : 'pregunta');
+    const fila = () => { const f = document.createElement('div'); f.className = 'fila'; cuerpo.appendChild(f); return f; };
+    const ir_ = (p, extra) => { Object.assign(t, { paso: p }, extra || {}); pintarPaso(t); };
+    const srv = lista.find((s) => s.alias === t.alias);
+    if (paso === 'pregunta') {
+      cuerpo.appendChild(parrafo('Para publicarla hace falta un servidor tuyo en internet (un «VPS»). ¿Ya tienes uno?'));
+      const f = fila();
+      f.appendChild(boton('Sí, ya tengo uno', 'ir-a', () => ir_('agregar')));
+      f.appendChild(boton('Todavía no', 'boton', () => mandar('Todavía no tengo un servidor. ¿Qué tengo que contratar y cómo?')));
+      cuerpo.appendChild(parrafo('Si todavía no lo tienes, Claude te explica qué contratar. Cuando lo tengas, vuelve aquí y pulsa «Sí, ya tengo uno».', 'chico sub'));
+    } else if (paso === 'elegir') {
+      cuerpo.appendChild(parrafo('Elige en cuál la publico:'));
+      const ul = document.createElement('div'); ul.className = 'lista-srv';
+      for (const s of lista) {
+        const r = document.createElement('div'); r.className = 'srv' + (vistaSrv.elegido === s.alias ? ' elegido' : '');
+        r.innerHTML = '<span><b></b><small></small></span>';
+        $('b', r).textContent = s.nombre; $('small', r).textContent = s.direccion;
+        r.appendChild(boton('Usar este', 'ir-a', () => comprobarSrv(t, s.alias)));
+        ul.appendChild(r);
+      }
+      cuerpo.appendChild(ul);
+      fila().appendChild(boton('➕ Agregar otro servidor', 'boton', () => ir_('agregar')));
+    } else if (paso === 'agregar') {
+      cuerpo.appendChild(parrafo('Ponle un nombre que reconozcas y escribe su dirección: la IP que te dio tu proveedor al crearlo (o su nombre, si tiene).'));
+      const f = document.createElement('form'); f.className = 'pub-form';
+      f.appendChild(campo('Nombre', 'nombre', 'Mi servidor'));
+      f.appendChild(campo('Dirección', 'direccion', '203.0.113.10'));
+      f.appendChild(parrafo('Se queda en tu computadora: en el proyecto sólo se apunta el nombre del servidor.', 'chico sub'));
+      const enviar = document.createElement('button'); enviar.className = 'cta'; enviar.textContent = 'Crear su llave →'; f.appendChild(enviar);
+      f.onsubmit = async (e) => {
+        e.preventDefault(); enviar.disabled = true;
+        try {
+          const r = await api('/api/servidor', { accion: 'agregar', nombre: f.nombre.value.trim(), direccion: f.direccion.value.trim() });
+          await cargarServidores(); ir_('llave', { alias: r.alias, motivo: null });
+        } catch (err) { fugaz(err.message); enviar.disabled = false; }
+      };
+      cuerpo.appendChild(f);
+      if (lista.length) fila().appendChild(boton('← Volver a mis servidores', 'boton', () => ir_('elegir')));
+    } else if (paso === 'llave' && srv) {
+      cuerpo.appendChild(parrafo('Ahora dale a «' + srv.nombre + '» esta llave, para que me deje entrar. Es la parte pública: se puede pegar sin miedo.'));
+      cuerpo.appendChild(bloqueCopiar('1 · En el panel de tu proveedor, busca «SSH keys» (o «Claves SSH»), añade una y pega esto:', srv.publica || '', '📋 Copiar la llave'));
+      if (srv.consola) cuerpo.appendChild(bloqueCopiar('O bien, si tu proveedor tiene «Consola»: entra como root y pega esta línea (y Enter):', srv.consola, '📋 Copiar la línea'));
+      cuerpo.appendChild(parrafo('Si el servidor ya estaba creado y el panel sólo deja poner llaves al crearlo, usa la consola, o reinstálalo eligiendo esa llave.', 'chico sub'));
+      if (t.motivo) cuerpo.appendChild(parrafo('Todavía no entra: ' + t.motivo, 'mal'));
+      const f = fila();
+      f.appendChild(boton(t.motivo ? 'Volver a comprobar' : 'Ya la pegué, comprobar', 'cta', () => comprobarSrv(t, srv.alias)));
+      if (t.motivo) f.appendChild(boton('Cambiar la dirección', 'boton', () => ir_('direccion')));
+    } else if (paso === 'direccion' && srv) {
+      cuerpo.appendChild(parrafo('Si recreaste «' + srv.nombre + '», tendrá otra dirección. La llave sigue siendo la misma.'));
+      const f = document.createElement('form'); f.className = 'pub-form';
+      f.appendChild(campo('Dirección nueva', 'direccion', '203.0.113.10', srv.direccion));
+      const enviar = document.createElement('button'); enviar.className = 'cta'; enviar.textContent = 'Guardar'; f.appendChild(enviar);
+      f.onsubmit = async (e) => {
+        e.preventDefault(); enviar.disabled = true;
+        try { await api('/api/servidor', { accion: 'direccion', servidor: srv.alias, direccion: f.direccion.value.trim() }); await cargarServidores(); ir_('llave', { motivo: null }); }
+        catch (err) { fugaz(err.message); enviar.disabled = false; }
+      };
+      cuerpo.appendChild(f);
+    } else if (paso === 'listo' && srv) {
+      cuerpo.appendChild(parrafo('✓ Entro en «' + srv.nombre + '» con su llave.', 'bien'));
+      const f = fila();
+      f.appendChild(boton('🚀 Publicar en «' + srv.nombre + '»', 'cta', () => publicarEn(srv.alias)));
+      f.appendChild(boton('Otro servidor', 'boton', () => ir_(lista.length > 1 ? 'elegir' : 'agregar')));
+    } else {
+      ir_(lista.length ? 'elegir' : 'pregunta');
+    }
+  }
+  async function comprobarSrv(t, alias) {
+    Object.assign(t, { alias, paso: 'comprobando' });
+    const cuerpo = $('.cuerpo-srv', t.el); cuerpo.innerHTML = '';
+    cuerpo.appendChild(parrafo('Conectándome a tu servidor…'));
+    try {
+      const r = await api('/api/servidor', { accion: 'comprobar', servidor: alias });
+      Object.assign(t, r.entra ? { paso: 'listo', motivo: null } : { paso: 'llave', motivo: r.motivo });
+    } catch (e) { Object.assign(t, { paso: 'llave', motivo: e.message }); }
+    pintarPaso(t);
+  }
+
+  // ── un dato suyo que va directo a su servidor (la tarjeta «valor») ──
+  function pintarValor(ev) {
+    const m = nuevoMsg('claude');
+    const c = document.createElement('div'); c.className = 'revisa decide tarjeta-valor';
+    c.innerHTML = '<span class="que"></span><span class="t"></span><form class="pub-form"></form>';
+    $('.que', c).textContent = ev.que || 'Un dato tuyo';
+    $('.t', c).textContent = ev.titulo || 'Pega aquí tu dato';
+    if (ev.texto) $('.t', c).after(parrafo(ev.texto));
+    const f = $('form', c);
+    const i = document.createElement('input'); i.type = 'password'; i.autocomplete = 'off'; i.placeholder = 'Pégalo aquí'; i.setAttribute('aria-label', ev.clave || 'valor');
+    f.appendChild(i);
+    f.appendChild(parrafo('Va directo al .env de tu servidor: no se guarda aquí y Claude no lo ve.', 'chico sub'));
+    const enviar = document.createElement('button'); enviar.className = 'cta'; enviar.textContent = 'Guardar en mi servidor'; f.appendChild(enviar);
+    f.onsubmit = async (e) => {
+      e.preventDefault(); if (!i.value.trim()) return; enviar.disabled = true;
+      try { await api('/api/valor', { tarjeta: ev.n, valor: i.value }); i.value = ''; fugaz('Guardado en tu servidor'); sondear(); }
+      catch (err) { fugaz(err.message); enviar.disabled = false; }
+    };
+    m.appendChild(c);
+    tarjetas[ev.n] = { ev, el: c };
+  }
+
+  function pintarPublicada(ev) {
+    const m = nuevoMsg('claude');
+    const c = document.createElement('div'); c.className = 'revisa vista publicada';
+    c.innerHTML = '<span class="que">✓ Publicada</span><span class="t">Tu app ya está en internet</span><div class="fila"></div>';
+    if (ev.texto) $('.t', c).after(parrafo(ev.texto));
+    if (/^https?:\/\//.test(ev.url || '')) {
+      const a = document.createElement('a'); a.className = 'cta'; a.href = ev.url; a.target = '_blank'; a.rel = 'noopener noreferrer';
+      a.textContent = '↗ ' + ev.url; $('.fila', c).appendChild(a);
+    }
+    m.appendChild(c);
+  }
+
+  // ── «sin pedir permiso»: su aviso antes de encenderlo ──
+  $('#sin-permisos').onchange = (ev) => {
+    if (ev.target.checked) { ev.target.checked = false; $('#aviso-permisos').hidden = false; return; }
+    api('/api/ajustes', { sin_permisos: false }).then(() => { fugaz('Claude vuelve a pedirte permiso'); sondear(); }).catch((e) => fugaz(e.message));
   };
+  $('#sin-permisos-si').onclick = () => {
+    $('#aviso-permisos').hidden = true;
+    api('/api/ajustes', { sin_permisos: true }).then(() => { fugaz('Encendido: Claude ya no te pedirá permiso'); sondear(); }).catch((e) => fugaz(e.message));
+  };
+  $('#sin-permisos-no').onclick = () => { $('#aviso-permisos').hidden = true; };
 
   // ── sondeo: simple, y aguanta reinicios ──
   let ocupado = false, primeraCargaHecha = false;

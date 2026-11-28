@@ -77,23 +77,17 @@
           <h4>A mano</h4>
           <div class="enlaces-info" id="amano"></div>
         </div>
-        <!-- Publicar en su servidor (C-0517): se hace en el hub, que abre una
-             sesión de Claude que le pide permiso para cada orden. Desde aquí
-             sólo se enlaza: el estudio no le habla al hub. -->
+        <!-- Publicar en su servidor (C-0517): todo pasa en esta conversación.
+             «Publicar» es su sí; sin servidor, la tarjeta del chat la guía. -->
         <div class="tarjeta solo-mitad publicar" id="bloque-publicar" hidden>
           <h4>Publicar</h4>
           <p class="pub-estado" id="pub-estado">Todavía no está en ningún servidor.</p>
+          <p class="sub chico pub-servidor" id="pub-servidor"></p>
           <div class="fila" id="pub-acciones"></div>
-          <details class="pub-agregar" id="pub-agregar">
-            <summary>➕ Agregar mi servidor</summary>
-            <form id="form-servidor" class="pub-form">
-              <label>Nombre del servidor<input name="nombre" maxlength="40" placeholder="mi servidor" autocomplete="off" required></label>
-              <label>Dirección (la IP que te dio el proveedor)<input name="direccion" maxlength="120" placeholder="203.0.113.10" autocomplete="off" inputmode="url" required></label>
-              <p class="sub chico">Sigues en el hub: te da una llave para pegar en el panel de tu proveedor y comprueba que entra. La dirección se queda en tu computadora, no en el proyecto.</p>
-              <button class="cta">Seguir en el hub →</button>
-            </form>
-          </details>
-          <p class="sub chico" id="pub-sin-hub" hidden>Publicar se hace con el hub de esta computadora, y este estudio no sabe dónde está. Se arregla en el hub, pantalla Estudio: «Preparar con Claude».</p>
+          <div class="pub-confirmar" id="pub-confirmar" hidden>
+            <p class="chico" id="pub-confirmar-texto"></p>
+            <div class="fila"><button class="boton peligro" id="pub-quitar-si">Sí, quitarla</button><button class="boton" id="pub-quitar-no">No</button></div>
+          </div>
         </div>
         <div class="tarjeta sesion solo-pc" id="bloque-sesion">
           <h4>Sesión de Claude</h4>
@@ -105,6 +99,13 @@
           </div>
           <label class="interruptor"><input type="checkbox" id="auto-compactar" checked> Compactar sola al llegar al 50&nbsp;%</label>
           <div class="fila"><button class="boton" id="compactar">🗜️ Compactar ahora</button></div>
+          <!-- «Sin pedir permiso» (decisión 484): de la persona, para todos
+               sus proyectos, apagado de fábrica y con su aviso antes. -->
+          <label class="interruptor"><input type="checkbox" id="sin-permisos"> Sin pedir permiso</label>
+          <div class="aviso-chat aviso-permisos" id="aviso-permisos" hidden>
+            <span>Claude no te pedirá permiso para nada: instalará, cambiará y borrará archivos de tus proyectos sin preguntarte. Sigue sin poder entrar en tu servidor sin tu clic en «Publicar», abrir túneles, leer tus llaves y tus .env, o borrar los datos de una app publicada. Es una barrera para lo evidente, no una garantía. Vale para todos tus proyectos.</span>
+            <div class="fila"><button class="ir-a" id="sin-permisos-si">Entiendo, encenderlo</button><button class="boton" id="sin-permisos-no">Mejor no</button></div>
+          </div>
           <div class="medida-uso">
             <div class="fila-u"><span>Esta sesión</span><b id="ses-valor">—</b></div>
             <small id="ses-nota">de tu límite semanal, desde que empezó esta conversación</small>
@@ -131,10 +132,12 @@
       <button class="anillo-ctx" id="anillo-ctx" title="Memoria de la conversación: cuánto lleva ocupado">
         <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><circle cx="13" cy="13" r="10" fill="none" stroke="var(--hundido)" stroke-width="4"/><circle id="anillo-ctx-arco" cx="13" cy="13" r="10" fill="none" stroke="var(--acento)" stroke-width="4" stroke-dasharray="62.8" stroke-dashoffset="62.8" transform="rotate(-90 13 13)" stroke-linecap="round"/></svg>
         <span id="anillo-ctx-valor">—</span></button>
+      <span class="pildora toca placa-permisos" id="placa-permisos" hidden title="Claude trabaja sin pedirte permiso (lo cambias en «Sesión de Claude»)">Sin pedir permiso</span>
       <button class="boton parar" id="parar" hidden title="Corta lo que está haciendo; luego puedes retomarlo">⏹ Parar</button>
       <button class="boton cerrar-charla" id="cerrar-charla" aria-label="Cerrar">✕</button>
     </div>
     <div class="mensajes" id="mensajes" aria-live="polite"></div>
+    <div class="permiso-abierto" id="permiso-abierto" hidden><span></span><button class="boton" id="cerrar-permiso">Cerrar ahora</button></div>
     <div class="en-cola" id="en-cola" hidden></div>
     <div class="rapidas" id="rapidas"></div>
     <div class="contestando" id="contestando" hidden><span></span><button class="boton" id="dejar-contestar">✕</button></div>

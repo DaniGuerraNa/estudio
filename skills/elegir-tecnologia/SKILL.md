@@ -54,8 +54,8 @@ con dos `.opcion`:
 
 - **Directo en tu VPS** (`recomendada` cuando la va a usar gente de fuera):
   un servidor pequeño suyo, con Ubuntu o Debian, donde la app corre con
-  Docker Compose detrás de Caddy (HTTPS solo). Lo prepara y la publica la
-  sesión de publicar del hub, con su permiso orden por orden (skill
+  Docker Compose detrás de Caddy (HTTPS solo). Lo prepara y la publica
+  Claude en este mismo chat, con su clic en «Publicar» (skill
   `publicar-en-vps`). Su precio al mes, el del VPS. En el diagrama, el mismo
   recuadro «TU SERVIDOR» con el proxy, la app y la base. Si ya tiene uno, o
   tiene varios, se elige cuál al publicar.

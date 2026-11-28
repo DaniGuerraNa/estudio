@@ -31,7 +31,8 @@ if os.environ.get("FALSO_LOG"):
     with open(os.environ["FALSO_LOG"], "a", encoding="utf-8") as f:
         f.write(json.dumps({"args": args, "stdin": entrada, "cwd": os.getcwd(),
                             "autocompact": os.environ.get("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"),
-                            "cli": os.environ.get("ESTUDIO_CLI")}, ensure_ascii=False) + "\n")
+                            "cli": os.environ.get("ESTUDIO_CLI"),
+                            "servidor": os.environ.get("ESTUDIO_SERVIDOR")}, ensure_ascii=False) + "\n")
 
 
 if "--resume" in args and os.environ.get("FALSO_SESIONES_PERDIDAS") and sid in open(os.environ["FALSO_SESIONES_PERDIDAS"]).read():

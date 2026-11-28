@@ -1,16 +1,14 @@
 #!/usr/bin/env bash
 # Instala el estudio como servicio de usuario, sin necesitar el hub.
 #
-#   bash install.sh [--puerto 8795] [--sin-servicio] [--hub http://127.0.0.1:8787]
+#   bash install.sh [--puerto 8795] [--sin-servicio]
 #
 # Qué hace:
 #   - comprueba python3 (3.10+), git y claude, y dice qué falta;
 #   - elige el `claude` más reciente que encuentre (puede haber varios: uno de
 #     npm global y otro del sistema, y el viejo resuelve `opus` a una versión
 #     anterior);
-#   - escribe ~/.config/systemd/user/estudio.service y lo arranca;
-#   - con --hub, dónde está el hub de esta máquina: la tarjeta «Publicar»
-#     enlaza a su pantalla Estudio (sin él, el estudio funciona igual).
+#   - escribe ~/.config/systemd/user/estudio.service y lo arranca.
 #
 # No toca ningún proyecto. Los proyectos se crean o se añaden desde la web
 # del estudio, o con `python3 herramientas/estudio.py nuevo|registrar`.
@@ -19,20 +17,14 @@ set -euo pipefail
 KIT=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PUERTO=8795
 SERVICIO=1
-HUB=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --puerto) PUERTO="$2"; shift 2 ;;
-    --hub) HUB="${2:-}"; shift 2 ;;
     --sin-servicio) SERVICIO=0; shift ;;
     -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
     *) echo "Opción desconocida: $1" >&2; exit 2 ;;
   esac
 done
-# Sólo un hub de esta máquina: el enlace se pinta en el estudio y ella lo pulsa.
-if [ -n "$HUB" ] && ! printf '%s' "$HUB" | grep -Eq '^http://(127\.0\.0\.1|localhost):[0-9]{1,5}$'; then
-  echo "--hub: la dirección del hub en esta máquina, p. ej. http://127.0.0.1:8787" >&2; exit 2
-fi
 
 falta=0
 if ! python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)' 2>/dev/null; then
@@ -78,13 +70,13 @@ done
 if [ "$SERVICIO" = 0 ]; then
   echo
   echo "Sin servicio. Para arrancarlo a mano:"
-  echo "  ESTUDIO_CLAUDE=$mejor${HUB:+ ESTUDIO_HUB=$HUB} python3 $KIT/herramientas/estudio.py servir --puerto $PUERTO"
+  echo "  ESTUDIO_CLAUDE=$mejor python3 $KIT/herramientas/estudio.py servir --puerto $PUERTO"
   exit 0
 fi
 
 DESTINO="$HOME/.config/systemd/user/estudio.service"
 mkdir -p "$(dirname "$DESTINO")"
-sed -e "s|@KIT@|$KIT|g" -e "s|@PUERTO@|$PUERTO|g" -e "s|@CLAUDE@|$mejor|g" -e "s|@HUB@|$HUB|g" \
+sed -e "s|@KIT@|$KIT|g" -e "s|@PUERTO@|$PUERTO|g" -e "s|@CLAUDE@|$mejor|g" \
   "$KIT/herramientas/estudio.service.plantilla" > "$DESTINO"
 [ -z "$extra" ] || sed -i "s|^Environment=PATH=|Environment=PATH=$extra|" "$DESTINO"
 systemctl --user daemon-reload

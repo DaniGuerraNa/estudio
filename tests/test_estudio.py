@@ -16,6 +16,7 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
@@ -461,26 +462,134 @@ class TestSeguridad(ConServidor):
         self.assertNotIn("secreta", crudo)
 
 
-class TestPublicacion(ConServidor):
-    """C-0517: lo que el hub necesita para publicar, y lo que la sesión de
-    publicar deja escrito. Sólo el alias del servidor, nunca su IP."""
-    EXTRA = {"ESTUDIO_HUB": "http://127.0.0.1:8787"}
+def con_ssh_propio(base: Path) -> dict:
+    """Un ~/.ssh de mentira para la prueba: `servidores` lo lee de ESTUDIO_SSH."""
+    (base / "ssh").mkdir(mode=0o700, exist_ok=True)
+    return {"ESTUDIO_SSH": str(base / "ssh")}
 
-    def test_la_ruta_de_publicar_da_la_carpeta_y_si_trabaja(self):
-        datos = self.srv.json(self.api("publicacion"))
-        self.assertEqual(datos, {"carpeta": str((self.tmp / "app").resolve()), "trabajando": False, "publicacion": None})
 
-    def test_la_ruta_de_publicar_no_la_lee_otro_nombre(self):
-        codigo, _ = self.srv.get(self.api("publicacion"), {"Host": "malo.ejemplo:%d" % self.srv.puerto})
+class TestPublicarEnElChat(ConServidor):
+    """C-0517 (decisiones 474 y 482-484 del hub): publicar es un turno más de
+    la conversación. La tarjeta del servidor, su llave y su clic, que es lo
+    único que abre el permiso de entrar en él."""
+
+    def setUp(self):
+        self.base_ssh = Path(tempfile.mkdtemp(prefix="estudio-ssh-"))
+        self.EXTRA = con_ssh_propio(self.base_ssh)
+        super().setUp()
+
+    def tearDown(self):
+        super().tearDown()
+        shutil.rmtree(self.base_ssh, ignore_errors=True)
+
+    def servidor(self, accion, **datos):
+        return self.srv.post(self.api("servidor"), {"accion": accion, **datos})
+
+    def test_agregar_su_servidor_da_su_llave_publica_y_la_linea_de_la_consola(self):
+        codigo, cuerpo = self.servidor("agregar", nombre="Mi VPS", direccion="203.0.113.10")
+        self.assertEqual(codigo, 200, cuerpo)
+        self.assertEqual(json.loads(cuerpo)["alias"], "estudio-mi-vps")
+        vista = self.srv.json(self.api("servidores"))
+        [s] = vista["servidores"]
+        self.assertEqual((s["alias"], s["nombre"], s["direccion"]), ("estudio-mi-vps", "Mi VPS", "203.0.113.10"))
+        self.assertTrue(s["publica"].startswith("ssh-ed25519 "))
+        self.assertIn(s["publica"], s["consola"])
+        crudo = self.srv.get(self.api("servidores"))[1].decode()
+        self.assertNotIn("PRIVATE KEY", crudo)
+        # Nada del servidor queda en el proyecto: sólo se apuntará su alias.
+        for archivo in (self.tmp / "app").rglob("*"):
+            if archivo.is_file() and ".git" not in archivo.parts:
+                self.assertNotIn("203.0.113.10", archivo.read_text(errors="replace"), archivo)
+
+    def test_una_direccion_con_directivas_no_toca_nada(self):
+        for malo in ("203.0.113.10\nProxyCommand id", "-oProxyCommand=id", "1.2.3.4 5.6.7.8", ""):
+            codigo, cuerpo = self.servidor("agregar", nombre="x", direccion=malo)
+            self.assertEqual(codigo, 400, malo)
+        self.assertFalse((self.base_ssh / "ssh" / "config").exists())
+
+    def test_comprobar_dice_en_llano_que_no_llega(self):
+        self.servidor("agregar", nombre="Mi VPS", direccion="nada.invalid")
+        codigo, cuerpo = self.servidor("comprobar", servidor="estudio-mi-vps")
+        r = json.loads(cuerpo)
+        self.assertFalse(r["entra"])
+        self.assertIn("dirección", r["motivo"])
+
+    def test_publicar_sin_servidor_pone_la_tarjeta_y_no_gasta_modelo(self):
+        codigo, cuerpo = self.srv.post(self.api("publicar"), {})
+        self.assertEqual(codigo, 200, cuerpo)
+        tipos = [e["tipo"] for e in self.eventos()]
+        self.assertEqual(tipos[-1], "servidor")
+        time.sleep(0.5)
+        self.assertEqual(self.srv.llamadas(), [])
+        self.assertIsNone(self.estado()["permiso_servidor"])
+
+    def test_su_clic_abre_el_permiso_de_ese_servidor_y_solo_de_ese(self):
+        self.servidor("agregar", nombre="Mi VPS", direccion="203.0.113.10")
+        codigo, cuerpo = self.srv.post(self.api("publicar"), {"servidor": "estudio-mi-vps"})
+        self.assertEqual(codigo, 200, cuerpo)
+        self.esperar_fin_de_turno()
+        e = self.estado()
+        self.assertEqual(e["servidor"], {"alias": "estudio-mi-vps", "nombre": "Mi VPS"})
+        self.assertEqual(e["permiso_servidor"]["alias"], "estudio-mi-vps")
+        [llamada] = self.srv.llamadas()
+        self.assertIn("estudio-mi-vps", llamada["stdin"])
+        self.assertNotIn("203.0.113.10", llamada["stdin"])
+        ajustes = json.loads(llamada["args"][llamada["args"].index("--settings") + 1])["permissions"]
+        self.assertIn(f"Bash(bash {estudio.SERVIDOR_SH} estudio-mi-vps:*)", ajustes["allow"])
+        for regla in ("Bash(ssh:*)", "Read(~/.ssh/**)", "Bash(ufw disable:*)"):
+            self.assertIn(regla, ajustes["deny"])
+        # servidor.sh lo pregunta: sí para su alias y publicar; no para otro ni para quitar.
+        pregunta = lambda *a: self.srv.orden("permiso-servidor", "--proyecto", str(self.tmp / "app"), *a).returncode  # noqa: E731
+        self.assertEqual(pregunta("estudio-mi-vps", "publicar"), 0)
+        self.assertEqual(pregunta("estudio-otro", "mirar"), 1)
+        self.assertEqual(pregunta("estudio-mi-vps", "quitar"), 1)
+        # «Cerrar ahora», y ya no entra.
+        self.servidor("cerrar")
+        self.assertIsNone(self.estado()["permiso_servidor"])
+        self.assertEqual(pregunta("estudio-mi-vps", "publicar"), 1)
+
+    def test_un_servidor_que_no_esta_agregado_no_se_publica(self):
+        codigo, _ = self.srv.post(self.api("publicar"), {"servidor": "estudio-otro"})
+        self.assertEqual(codigo, 400)
+        self.assertIsNone(self.estado()["permiso_servidor"])
+
+    def test_el_clic_solo_vale_desde_la_pagina_del_estudio(self):
+        """Sin `Origin` podría ser una orden de Claude fingiendo el clic."""
+        self.servidor("agregar", nombre="Mi VPS", direccion="203.0.113.10")
+        for cabeceras in ({"Origin": "http://malo.ejemplo"}, {"Origin": ""}):
+            codigo, _ = self.srv.post(self.api("publicar"), {"servidor": "estudio-mi-vps"}, cabeceras)
+            self.assertEqual(codigo, 403)
+        codigo, _ = self.srv.peticion("POST", self.api("publicar"), {"servidor": "estudio-mi-vps"})
         self.assertEqual(codigo, 403)
+        codigo, _ = self.srv.peticion("POST", self.api("ajustes"), {"sin_permisos": True})
+        self.assertEqual(codigo, 403)
+        self.assertIsNone(self.estado()["permiso_servidor"])
+        self.assertFalse(self.estado()["sin_permisos"])
 
-    def test_la_orden_publicacion_apunta_alias_estado_y_url(self):
+    def test_su_dato_va_a_su_servidor_y_no_queda_en_ningun_sitio(self):
+        r = self.srv.orden("valor", "--proyecto", str(self.tmp / "app"), "--clave", "CLAVE_DE_PAGOS", "--texto", "La de tu banco")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        n = self.eventos()[-1]["n"]
+        # Sin su clic en «Publicar» no se manda a ningún sitio.
+        codigo, cuerpo = self.srv.post(self.api("valor"), {"tarjeta": n, "valor": "secreto-de-ella"})
+        self.assertEqual(codigo, 400)
+        self.assertIn("Publicar", json.loads(cuerpo)["error"])
+        for archivo in [*(self.tmp / "app").rglob("*"), *(self.tmp / "home").rglob("*")]:
+            if archivo.is_file():
+                self.assertNotIn("secreto-de-ella", archivo.read_text(errors="replace"), archivo)
+
+    def test_al_terminar_se_cierra_el_permiso_y_se_dice_donde_quedo(self):
+        self.servidor("agregar", nombre="Mi VPS", direccion="203.0.113.10")
+        self.srv.post(self.api("publicar"), {"servidor": "estudio-mi-vps"})
+        self.esperar_fin_de_turno()
         r = self.srv.orden("publicacion", "--proyecto", str(self.tmp / "app"), "--servidor", "estudio-mi-vps",
                            "--estado", "publicada", "--url", "https://pedidos.ejemplo.org")
         self.assertEqual(r.returncode, 0, r.stderr)
-        pub = self.estado()["publicacion"]
-        self.assertEqual((pub["servidor"], pub["estado"], pub["url"]), ("estudio-mi-vps", "publicada", "https://pedidos.ejemplo.org"))
-        self.assertEqual(self.srv.json(self.api("publicacion"))["publicacion"]["servidor"], "estudio-mi-vps")
+        e = self.estado()
+        self.assertIsNone(e["permiso_servidor"])
+        self.assertEqual((e["publicacion"]["estado"], e["publicacion"]["url"]), ("publicada", "https://pedidos.ejemplo.org"))
+        ultimo = self.eventos()[-1]
+        self.assertEqual((ultimo["tipo"], ultimo["url"]), ("publicada", "https://pedidos.ejemplo.org"))
 
     def test_una_ip_o_algo_raro_no_es_un_alias(self):
         for malo in ("203.0.113.7 ", "root@203.0.113.7", "-oProxyCommand=id", "Mi VPS"):
@@ -488,15 +597,25 @@ class TestPublicacion(ConServidor):
             self.assertNotEqual(r.returncode, 0, malo)
         self.assertIsNone(self.estado()["publicacion"])
 
-    def test_el_enlace_al_hub_es_un_get_a_su_pantalla(self):
-        self.assertEqual(self.estado()["hub_publicar"], f"http://127.0.0.1:8787/estudio?publicar={self.pid}")
+    def test_claude_pone_la_tarjeta_con_la_orden_del_estudio(self):
+        r = self.srv.orden("servidor", "--proyecto", str(self.tmp / "app"), "--texto", "Vamos con tu servidor")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        ultimo = self.eventos()[-1]
+        self.assertEqual((ultimo["tipo"], ultimo["texto"]), ("servidor", "Vamos con tu servidor"))
 
-
-class TestSinHub(ConServidor):
-    EXTRA = {"ESTUDIO_HUB": "http://otra.web:8787"}
-
-    def test_un_hub_que_no_es_de_esta_maquina_no_se_enlaza(self):
-        self.assertIsNone(self.estado()["hub_publicar"])
+    def test_sin_pedir_permiso_lo_enciende_ella_y_vale_para_sus_proyectos(self):
+        self.assertFalse(self.estado()["sin_permisos"])
+        self.srv.post(self.api("ajustes"), {"sin_permisos": True})
+        self.assertTrue(self.estado()["sin_permisos"])
+        self.mandar("hola")
+        self.esperar_fin_de_turno()
+        args = self.srv.llamadas()[-1]["args"]
+        self.assertEqual(args[args.index("--permission-mode") + 1], "bypassPermissions")
+        ajustes = json.loads(args[args.index("--settings") + 1])["permissions"]
+        # Lo de siempre sigue negado, y sin su clic tampoco hay ssh.
+        for regla in ("Bash(ssh:*)", "Bash(git push:*)", "Read(**/.env)", "Bash(ssh -R:*)"):
+            self.assertIn(regla, ajustes["deny"])
+        self.assertEqual(json.loads((self.tmp / "home" / "ajustes.json").read_text()), {"sin_permisos": True})
 
 
 class TestUso(unittest.TestCase):
@@ -566,16 +685,63 @@ class TestPermisos(unittest.TestCase):
         for regla in ("Edit(./.claude/**)", "Edit(./.git/**)"):
             self.assertIn(regla, prohibidos)
 
-    def test_cada_turno_lleva_los_del_proyecto_y_ademas_niega_publicar(self):
-        """C-0517: `git push` sale del settings.json —en la sesión de publicar
-        del hub un deny no se puede aprobar— y se niega en cada turno, junto
-        con ssh y scp: desde el chat del estudio no se publica."""
+    def test_cada_turno_lleva_los_del_proyecto_y_ademas_niega_entrar_en_un_servidor(self):
+        """C-0517: `git push` sale del settings.json —un deny de ahí ganaría a
+        la regla exacta de su servidor— y se niega en cada turno sin su clic,
+        junto con ssh, scp y rsync. Las prohibiciones fijas van siempre."""
         base, turno = estudio.ajustes_claude(), estudio.ajustes_turno()
         self.assertEqual(base["permissions"]["allow"], turno["permissions"]["allow"])
         self.assertTrue(set(base["permissions"]["deny"]) <= set(turno["permissions"]["deny"]))
-        for regla in ("Bash(git push:*)", "Bash(ssh:*)", "Bash(scp:*)"):
+        for regla in ("Bash(git push:*)", "Bash(ssh:*)", "Bash(scp:*)", "Bash(rsync:*)"):
             self.assertIn(regla, turno["permissions"]["deny"])
             self.assertNotIn(regla, base["permissions"]["deny"])
+        for regla in estudio.PROHIBIDOS_SIEMPRE:
+            self.assertIn(regla, turno["permissions"]["deny"])
+
+    def test_con_su_clic_el_turno_entra_solo_por_servidor_sh_y_solo_en_su_alias(self):
+        """Decisión 483: ssh, scp, rsync y git push siguen negados también con
+        su permiso (ssh lee opciones tras el destino; scp casa con otro
+        origen, medido); lo que se abre es `servidor.sh` hacia su alias."""
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"ESTUDIO_HOME": str(Path(d) / "home")}):
+            (Path(d) / "app").mkdir()
+            pid = estudio.registrar(Path(d) / "app", "Pedidos")
+            p = estudio.proyecto_por_id(pid)
+            estudio.abrir_permiso(p, "estudio-mi-vps", "publicar")
+            a = estudio.ajustes_turno(p)["permissions"]
+            sh = estudio.SERVIDOR_SH
+            self.assertIn(f"Bash(bash {sh} estudio-mi-vps:*)", a["allow"])
+            self.assertIn(f"Bash({sh} estudio-mi-vps:*)", a["allow"])
+            self.assertFalse([r for r in a["allow"] if r.startswith(("Bash(ssh", "Bash(scp", "Bash(rsync", "Bash(git push"))])
+            for regla in estudio.PROHIBIDOS_TURNO + estudio.PROHIBIDOS_SIEMPRE:
+                self.assertIn(regla, a["deny"])
+            # Ni sus propios permisos: el estado del proyecto ni lo del estudio.
+            self.assertIn("Edit(./estudio/estado.json)", a["deny"])
+            self.assertIn(f"Edit(/{(Path(d) / 'home').resolve()}/**)", a["deny"])
+            # El permiso no está en el proyecto, donde Claude escribe.
+            self.assertNotIn("estudio-mi-vps", (Path(d) / "app/estudio/estado.json").read_text())
+            # Cerrado (o pasado su plazo), es como si no lo hubiera.
+            estudio.cerrar_permiso(p)
+            a = estudio.ajustes_turno(p)["permissions"]
+            self.assertFalse([r for r in a["allow"] if "servidor.sh" in r])
+
+    def test_lo_concedido_que_no_pasa_por_concedible_no_se_vuelve_regla(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = estudio.Proyecto(Path(d))
+            p.preparar("x")
+            p.cambiar(lambda e: e.update(permitidos=["make build", "ssh estudio-x", "git push y"]))
+            allow = estudio.ajustes_turno(p)["permissions"]["allow"]
+            self.assertIn("Bash(make build)", allow)
+            self.assertNotIn("Bash(ssh estudio-x)", allow)
+            self.assertNotIn("Bash(git push y)", allow)
+
+    def test_cada_orden_del_servidor_tiene_su_rotulo(self):
+        sh = f"bash {estudio.SERVIDOR_SH} estudio-mi-vps"
+        for orden, rotulo in ((f"{sh} mirar", "Conectándome a tu servidor"),
+                              (f"{sh} instalar docker", "Instalando Docker"),
+                              (f"{sh} publicar pedidos", "Subiendo tu app y levantándola"),
+                              (f"{sh} reconstruir pedidos", "Levantando tu app"),
+                              ("ssh estudio-mi-vps docker ps", "Conectándome a tu servidor")):
+            self.assertEqual(estudio.rotulo("Bash", {"command": orden}, Path("/")), rotulo)
 
     def test_un_proyecto_viejo_pierde_solo_el_deny_de_git_push_y_los_write_que_no_casan(self):
         with tempfile.TemporaryDirectory() as d:
@@ -688,8 +854,8 @@ class TestPermisos(unittest.TestCase):
     def test_publicar_no_se_concede_desde_el_chat_ni_envuelto(self):
         """`git push`, `ssh` y `scp` están en el `deny` del turno, que sólo mira
         el principio de la orden; el botón no puede abrir lo que ese deny no ve
-        (C-0517, decisión 468: publicar es cosa de la ventana del hub)."""
-        for orden in ("env git push origin main", 'bash -c "git push x"', "nohup scp a b:c",
+        (C-0517, decisión 483: entrar en su servidor lo abre su clic)."""
+        for orden in ("env git push origin main", 'bash -c "git push x"', "nohup scp a b:c", "rsync -a x y:/z",
                       "bash herramientas/servidor.sh estudio-x publicar app", "./servidor.sh estudio-x mirar",
                       "env ssh estudio-x true"):
             self.assertFalse(estudio.concedible(orden), orden)

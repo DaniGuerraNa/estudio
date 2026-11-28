@@ -5,19 +5,21 @@
 #   bash servidor.sh <alias> instalar docker|caddy|cortafuegos [--abrir 8080,9000 | --cerrar-los-demas]   sólo lo que falte
 #   bash servidor.sh <alias> preparar <app> [--memoria 256m] [--cpus 0.5]
 #   bash servidor.sh <alias> publicar <app>           git push de la rama actual a main; la levanta
-#   bash servidor.sh <alias> env <app> desde-ejemplo|generar|poner|hay|claves [CLAVE] [n]
+#   bash servidor.sh <alias> env <app> desde-ejemplo|generar|poner|hay|claves [CLAVE] [n]   (poner: --stdin si lo manda el estudio)
 #   bash servidor.sh <alias> reconstruir <app>        la levanta otra vez (tras escribir su .env)
 #   bash servidor.sh <alias> sitio <app> <dominio> [--contenedor N --dir D --red R]
 #   bash servidor.sh <alias> estado <app>             en qué quedó y lo último que dijo
 #   bash servidor.sh <alias> quitar <app> [--borrar-datos]
 #
-# <alias> es el de ~/.ssh/config que dejó «Agregar mi servidor» en el hub: la
-# dirección y la llave viven ahí, no aquí. Lo de cada orden en el servidor
-# está en `servidor/` de este kit, que se sube antes de usarlo.
+# <alias> es el de ~/.ssh/config que dejó «Agregar mi servidor» en el chat
+# del estudio: la dirección y la llave viven ahí, no aquí. Lo de cada orden en
+# el servidor está en `servidor/` de este kit, que se sube antes de usarlo.
 #
-# 🔴 La lanza la sesión de publicar del hub, y cada llamada es un permiso que
-# ella aprueba: por eso una orden hace una cosa con nombre. Nada de aquí lee
-# ni enseña el .env: `env poner` lo pide en una ventana aparte.
+# 🔴 La lanza Claude en el chat del estudio (decisión 483 del hub), y sólo
+# entra si ella abrió el permiso de ESE servidor con su clic: antes de cada
+# orden se le pregunta al estudio (`estudio.py permiso-servidor`). A mano, en
+# una terminal de verdad, no se pregunta: quien teclea ya decide. Nada de aquí
+# lee ni enseña el .env: `env poner` lee el valor de stdin, sin eco.
 set -euo pipefail
 
 KIT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -28,7 +30,10 @@ shift 2 || { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 [[ "$alias_" =~ ^[a-z0-9][a-z0-9._-]{0,63}$ ]] || { echo "✗ «$alias_» no es un alias de ~/.ssh/config" >&2; exit 2; }
 [[ "$RAIZ" =~ ^/[A-Za-z0-9/._-]+$ ]] || { echo "✗ ESTUDIO_SERVIDOR_RAIZ no es una ruta absoluta limpia" >&2; exit 2; }
 
-SSH=(ssh -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=accept-new)
+# Sin túneles, sin orden local y sin proxy, diga lo que diga ~/.ssh/config:
+# a su servidor se va derecho y a nada más.
+SSH=(ssh -T -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=accept-new
+     -o ClearAllForwardings=yes -o PermitLocalCommand=no -o ProxyCommand=none)
 
 # Comillas simples de POSIX para cada argumento: lo que viaja es texto que la
 # shell del servidor vuelve a partir (regla dura 10 del hub).
@@ -38,6 +43,15 @@ remoto() {
   for a in "$@"; do linea+=" $(q "$a")"; done
   "${SSH[@]}" "$alias_" "$linea"
 }
+# 🔴 El cerrojo: sin una persona en la terminal, sólo con el permiso que abrió
+# su clic, para este alias y esta orden. Borrar los datos, nunca desde el chat.
+if [[ ! -t 0 ]]; then
+  "${ESTUDIO_PYTHON:-python3}" "$KIT/herramientas/estudio.py" permiso-servidor "$alias_" "$orden" || exit 1
+  for a in "$@"; do
+    [[ "$a" != --borrar-datos ]] || { echo "✗ borrar los datos de su app no se hace desde el chat: lo hace ella a mano en una terminal" >&2; exit 1; }
+  done
+fi
+
 app_valida() { [[ "${1:-}" =~ ^[a-z0-9][a-z0-9-]{0,39}$ ]] || { echo "✗ «${1:-}» no sirve como nombre de app" >&2; exit 2; }; }
 
 # Sube `servidor/` del kit a <raíz>/_kit: así lo que corre allí es de esta versión.
@@ -65,22 +79,21 @@ case "$orden" in
     remoto bash -c 'cut -d" " -f2- "$0/estado"' "$RAIZ/$1" ;;
   env)
     app_valida "${1:-}"
-    if [[ "${2:-}" == poner && ! -t 0 ]]; then
-      # 🔴 Un valor que sólo tiene ella (la llave de un servicio): Claude no
-      # lo ve. Sin terminal (la de Claude no lo es) se abre una ventana aparte
-      # de tmux donde ella lo pega; Claude mira después con `hay`.
-      if [[ -n "${TMUX:-}" ]] && command -v tmux >/dev/null; then
-        tmux new-window -n "valor-${3:-}" "bash $(q "$0") $(q "$alias_") env $(q "$1") poner $(q "${3:-}") </dev/tty; echo; echo 'Puedes cerrar esta ventana.'; sleep 5"
-        echo "· abrí la ventana «valor-${3:-}»: ella pega ahí el valor. Comprueba después con: env $1 hay ${3:-}"
-        exit 0
-      fi
-      echo "✗ para poner un valor hace falta una terminal: se lo pide a ella en una ventana de tmux" >&2; exit 1
-    fi
     if [[ "${2:-}" == poner ]]; then
-      IFS= read -r -s -p "Pega el valor de ${3:-} y pulsa Enter (no se verá): " valor; echo
-      [[ -n "$valor" ]] || { echo "✗ no escribiste nada: no se cambia nada" >&2; exit 1; }
+      # 🔴 Un valor que sólo tiene ella (la llave de un servicio): Claude no
+      # lo ve. Lo pega en la tarjeta «valor» del chat y el estudio lo manda
+      # aquí por stdin (`--stdin`); a mano, se teclea sin eco. Sin ninguna de
+      # las dos cosas no se lee nada: Claude no puede «pegarlo» por ella.
+      if [[ "${4:-}" == --stdin ]]; then
+        IFS= read -r valor || true
+      elif [[ -t 0 ]]; then
+        IFS= read -r -s -p "Pega el valor de ${3:-} y pulsa Enter (no se verá): " valor; echo
+      else
+        echo "✗ un valor suyo no se pone desde aquí: pídeselo con la tarjeta «valor» del estudio (estudio.py valor --clave ${3:-CLAVE})" >&2; exit 1
+      fi
+      [[ -n "$valor" ]] || { echo "✗ no llegó ningún valor: no se cambia nada" >&2; exit 1; }
       subir
-      printf '%s\n' "$valor" | remoto bash "$RAIZ/_kit/env.sh" "$@"
+      printf '%s\n' "$valor" | remoto bash "$RAIZ/_kit/env.sh" "$1" poner "${3:-}"
       exit 0
     fi
     subir; remoto bash "$RAIZ/_kit/env.sh" "$@" ;;

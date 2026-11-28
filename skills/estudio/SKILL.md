@@ -209,13 +209,18 @@ estudio iteracion --titulo "1 · El cliente hace un pedido" --etapa definir|maqu
   lo hace ella o se le pide. Los permisos sólo dejan pasar órdenes concretas
   (pruebas, `git` de lectura, `add` y `commit`, `docker compose
   up|build|logs|ps`, `npx playwright screenshot`, esta orden del estudio) y
-  niegan `git push`, `ssh`, `scp`, `rm -rf`, `sudo`, `docker compose down -v`
-  y tocar `.claude/` o `.git/`. Publicar no se hace desde aquí: se prepara
-  (skill `publicar-en-vps`, parte A) y ella lo lanza con la tarjeta «Publicar». Son una barrera para lo evidente, no una garantía: no
+  niegan `git push`, `ssh`, `scp`, `rsync`, `rm -rf`, `sudo`, `docker compose
+  down -v`, leer `.env` o `~/.ssh` y tocar `.claude/` o `.git/`. Publicar se
+  hace aquí mismo (skill `publicar-en-vps`): pones la tarjeta del servidor y
+  su clic en «Publicar» te abre el permiso de ese servidor, sólo por
+  `servidor.sh`. Son una barrera para lo evidente, no una garantía: no
   busques rodeos (`python3 -c`, otro intérprete) para lo que está negado. Si
   algo no te deja, díselo con una tarjeta.
 - Si ella pulsa **«Parar»**, tu turno se corta; con «Retomar» te llega
   «continúa donde te quedaste». Un turno largo también se corta al pasar el
-  plazo (30 min por omisión): parte el trabajo en pasos que acaben antes.
+  plazo (30 min por omisión; una hora con el permiso de su servidor
+  abierto): parte el trabajo en pasos que acaben antes.
+- Si ella encendió **«Sin pedir permiso»**, no te frenan los permisos salvo
+  las prohibiciones fijas. Lo irreversible sigue siendo decisión suya.
 - **No metas secretos en las páginas** ni en los mensajes: contraseñas y
   llaves van en `.env`, que no se versiona.
