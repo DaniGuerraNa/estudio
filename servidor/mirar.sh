@@ -10,7 +10,10 @@ linea() { printf '%-14s %s\n' "$1:" "$2"; }
 hay() { command -v "$1" >/dev/null 2>&1; }
 
 if [[ -r /etc/os-release ]]; then . /etc/os-release; linea sistema "${PRETTY_NAME:-?}"; else linea sistema "?"; fi
-linea usuario "$(id -un) $([[ "$(id -u)" == 0 ]] && echo '(root)')"
+# Sin root, `instalar` y `sitio` no pueden: dicho aquí, y no al fallar la
+# primera orden (lo que pasó en la prueba con el claude real, 28-nov).
+if [[ "$(id -u)" == 0 ]]; then linea usuario "$(id -un) (root)"
+else linea usuario "$(id -un) — NO es root: instalar y sitio no podrán; el alias tiene que entrar como root"; fi
 if hay docker; then
   linea docker "$(docker --version 2>/dev/null | head -1)"
   if docker compose version >/dev/null 2>&1; then linea compose "$(docker compose version --short 2>/dev/null)"; else linea compose "no"; fi

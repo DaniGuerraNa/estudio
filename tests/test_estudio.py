@@ -563,7 +563,7 @@ class TestPermisos(unittest.TestCase):
 
     def test_no_puede_tocar_sus_propios_permisos_ni_git(self):
         prohibidos = estudio.ajustes_claude()["permissions"]["deny"]
-        for regla in ("Edit(./.claude/**)", "Write(./.claude/**)", "Edit(./.git/**)", "Write(./.git/**)"):
+        for regla in ("Edit(./.claude/**)", "Edit(./.git/**)"):
             self.assertIn(regla, prohibidos)
 
     def test_cada_turno_lleva_los_del_proyecto_y_ademas_niega_publicar(self):
@@ -577,11 +577,13 @@ class TestPermisos(unittest.TestCase):
             self.assertIn(regla, turno["permissions"]["deny"])
             self.assertNotIn(regla, base["permissions"]["deny"])
 
-    def test_un_proyecto_viejo_pierde_solo_el_deny_de_git_push(self):
+    def test_un_proyecto_viejo_pierde_solo_el_deny_de_git_push_y_los_write_que_no_casan(self):
         with tempfile.TemporaryDirectory() as d:
             ruta = Path(d)
             (ruta / ".claude").mkdir()
-            viejo = {"permissions": {"allow": ["Bash(ls:*)"], "deny": ["Bash(sudo:*)", "Bash(git push:*)", "Read(./secreto)"]},
+            viejo = {"permissions": {"allow": ["Bash(ls:*)"],
+                                     "deny": ["Bash(sudo:*)", "Bash(git push:*)", "Write(./.claude/**)",
+                                              "Write(./.git/**)", "Read(./secreto)"]},
                      "otra": 1}
             (ruta / ".claude/settings.json").write_text(json.dumps(viejo))
             estudio.Proyecto(ruta).refrescar_del_kit()

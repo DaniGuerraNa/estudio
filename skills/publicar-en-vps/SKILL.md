@@ -72,7 +72,7 @@ Todo va por `bash <kit>/herramientas/servidor.sh <alias> <orden>`:
 
 | Orden | Qué hace |
 |---|---|
-| `mirar` | Qué hay: sistema, Docker, quién ocupa el 80 y el 443, Caddy, ufw, Tailscale, memoria, otras apps. **No cambia nada.** Siempre lo primero. |
+| `mirar` | Qué hay: sistema, si se entra como root, Docker, quién ocupa el 80 y el 443, Caddy, ufw, Tailscale, memoria, otras apps. **No cambia nada.** Siempre lo primero. Si la línea `usuario` dice que NO es root, para ahí: dile que el servidor tiene que dejar entrar a root (en su panel, al crearlo) y no sigas. |
 | `instalar docker\|caddy\|cortafuegos` | Sólo lo que falte. Del cortafuegos sólo **añade** SSH, 80 y 443: nunca lo apaga ni borra una regla. |
 | `preparar <app>` | Su carpeta `/srv/estudio/<app>/`, el repositorio al que se hace push y su puerto propio. |
 | `publicar <app>` | `git push` de lo guardado a ese repositorio; el servidor lo construye y lo levanta. |
