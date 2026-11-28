@@ -512,6 +512,50 @@ class TestPermisos(unittest.TestCase):
                       "Bash(npm install:*)", "Bash(npm run:*)"):
             self.assertIn(regla, permitidos)
 
+    def test_el_entorno_del_proyecto_tambien_vale_con_ruta_absoluta(self):
+        p = estudio.Proyecto(Path(tempfile.mkdtemp(prefix="estudio-abs-")))
+        p.preparar("Abs")
+        permitidos = estudio.ajustes_turno(p)["permissions"]["allow"]
+        self.assertIn("Bash(.venv/bin/django-admin:*)", permitidos)
+        self.assertIn(f"Bash({p.ruta}/.venv/bin/python:*)", permitidos)
+        shutil.rmtree(p.ruta, ignore_errors=True)
+
+    def test_un_aviso_por_leer_dice_leer_y_no_cambiar(self):
+        texto = estudio.aviso_de_permiso({"tool_name": "Read", "tool_input": {"file_path": "/x/reglas.md"}})
+        self.assertIn("leer reglas.md", texto)
+
+    def test_sin_identidad_de_git_los_turnos_llevan_un_autor_y_con_ella_no(self):
+        d = Path(tempfile.mkdtemp(prefix="estudio-git-"))
+        subprocess.run(["git", "init", "-q", str(d)], check=True)
+        with mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}):
+            self.assertEqual(estudio.identidad_git(d)["GIT_AUTHOR_EMAIL"], "estudio@localhost")
+            subprocess.run(["git", "-C", str(d), "config", "user.email", "ella@ejemplo.org"], check=True)
+            self.assertEqual(estudio.identidad_git(d), {})
+        shutil.rmtree(d, ignore_errors=True)
+
+    def test_un_proyecto_viejo_recibe_las_skills_y_la_ruta_del_metodo_al_dia(self):
+        d = Path(tempfile.mkdtemp(prefix="estudio-viejo-"))
+        p = estudio.Proyecto(d)
+        p.preparar("Viejo")
+        (d / ".claude/skills/estudio").mkdir(parents=True)
+        (d / ".claude/skills/estudio/SKILL.md").write_text("texto de la 0.3")
+        viejo = f"{estudio.KIT.parent}/0.3"
+        (d / "CLAUDE.md").write_text(f"Lee `{viejo}/metodo/reglas-de-alcance.md`.\n")
+        p.refrescar_del_kit()
+        self.assertEqual((d / ".claude/skills/estudio/SKILL.md").read_bytes(),
+                         (estudio.KIT / "skills/estudio/SKILL.md").read_bytes())
+        self.assertIn(f"{estudio.KIT}/metodo/reglas-de-alcance.md", (d / "CLAUDE.md").read_text())
+        self.assertFalse((d / ".claude/skills/publicar-en-vps").exists(), "no añade skills que no tenía")
+        shutil.rmtree(d, ignore_errors=True)
+
+    def test_claude_puede_leer_el_metodo_del_kit_pero_no_escribirlo(self):
+        # 27-nov, con el claude real: el método está fuera del proyecto y
+        # Claude no podía leerlo. La regla absoluta lleva doble barra.
+        ajustes = estudio.ajustes_claude()["permissions"]
+        self.assertIn(f"Read(/{estudio.KIT.parent}/**)", ajustes["allow"])
+        self.assertTrue(f"Read(/{estudio.KIT.parent}/**)".startswith("Read(//"))
+        self.assertFalse(any(r.startswith(("Edit(/", "Write(/")) and str(estudio.KIT.parent) in r for r in ajustes["allow"]))
+
     def test_sin_python3_venv_puede_crear_el_entorno_con_uv(self):
         permitidos = estudio.ajustes_claude()["permissions"]["allow"]
         self.assertIn("Bash(uv venv:*)", permitidos)
@@ -656,3 +700,37 @@ class InstaladorEncuentraClaudeEnElPath(unittest.TestCase):
                                capture_output=True, text=True, env=env, timeout=60)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertIn(f"Claude Code 9.9.9 en {binn}/claude", r.stdout)
+
+    def test_con_servicio_reinicia_el_estudio_para_que_corra_la_version_nueva(self):
+        # 27-nov: `enable --now` no toca un estudio que ya corre, y al
+        # actualizar seguía la versión vieja.
+        with tempfile.TemporaryDirectory() as d:
+            casa, binn = Path(d, "casa"), Path(d, "bin")
+            casa.mkdir(); binn.mkdir()
+            (binn / "claude").write_text("#!/bin/sh\necho '9.9.9 (Claude Code)'\n")
+            (binn / "systemctl").write_text(f"#!/bin/sh\necho \"$*\" >> {d}/systemctl.log\n")
+            for b in ("claude", "systemctl"):
+                (binn / b).chmod(0o755)
+            env = {"HOME": str(casa), "PATH": f"{binn}:/usr/bin:/bin"}
+            r = subprocess.run(["bash", str(RAIZ / "install.sh")], capture_output=True, text=True, env=env, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            ordenes = Path(d, "systemctl.log").read_text().splitlines()
+            self.assertIn("--user restart estudio.service", ordenes)
+            self.assertTrue((casa / ".config/systemd/user/estudio.service").is_file())
+
+    def test_el_servicio_ve_node_y_uv_aunque_vivan_en_una_carpeta_propia(self):
+        with tempfile.TemporaryDirectory() as d:
+            casa, binn, nvm = Path(d, "casa"), Path(d, "bin"), Path(d, "nvm/v22/bin")
+            casa.mkdir(); binn.mkdir(); nvm.mkdir(parents=True)
+            (binn / "claude").write_text("#!/bin/sh\necho '9.9.9 (Claude Code)'\n")
+            (binn / "systemctl").write_text("#!/bin/sh\nexit 0\n")
+            (nvm / "node").write_text("#!/bin/sh\n"); (nvm / "npx").write_text("#!/bin/sh\n")
+            for b in (binn / "claude", binn / "systemctl", nvm / "node", nvm / "npx"):
+                b.chmod(0o755)
+            env = {"HOME": str(casa), "PATH": f"{binn}:{nvm}:/usr/bin:/bin"}
+            r = subprocess.run(["bash", str(RAIZ / "install.sh")], capture_output=True, text=True, env=env, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            unidad = (casa / ".config/systemd/user/estudio.service").read_text()
+            linea = next(x for x in unidad.splitlines() if x.startswith("Environment=PATH="))
+            self.assertTrue(linea.startswith(f"Environment=PATH={nvm}:"), linea)
+            self.assertEqual(linea.count(str(nvm)), 1, linea)

@@ -15,7 +15,8 @@ datos, de tablas, de SQL): no la trates como a una niña, trátala como a
 alguien que no tiene por qué saber tu jerga.
 
 La orden del estudio te la dan sus instrucciones de sistema con la ruta
-completa; aquí se escribe `estudio …`. También está en `$ESTUDIO_CLI`.
+completa; aquí se escribe `estudio …`. Escríbela siempre con esa ruta entera:
+el permiso va por el texto exacto de la orden.
 
 ## Las cuatro reglas de los mensajes
 
