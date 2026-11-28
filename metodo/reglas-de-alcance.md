@@ -65,7 +65,9 @@ Los permisos del proyecto (`.claude/settings.json`, y los mismos en cada turno
 del estudio) son **una barrera para lo evidente y una guía, no una garantía**:
 sólo dejan pasar órdenes que hacen una cosa conocida (pruebas, `git` de
 lectura, `add` y `commit`, `docker compose up|build|logs|ps`…) y niegan
-`git push`, `rm -rf`, `sudo`, `git reset --hard`, `docker compose down -v` y
-tocar `.claude/` o `.git/`. Pero una orden permitida puede acabar haciendo
+`rm -rf`, `sudo`, `git reset --hard`, `docker compose down -v` y tocar
+`.claude/` o `.git/`. En cada turno del estudio niegan además `git push`,
+`ssh` y `scp`: publicar se hace en la sesión de publicar que abre el hub, donde
+ella aprueba cada orden una a una (skill `publicar-en-vps`). Pero una orden permitida puede acabar haciendo
 otra cosa, así que la regla que vale es ésta: lo irreversible no se hace sin
 su sí, aunque se pudiera.

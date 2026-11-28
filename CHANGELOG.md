@@ -1,5 +1,42 @@
 # Cambios del kit estudio
 
+## 0.10 — 2026-11-28
+
+### Qué tienes que hacer
+
+- Reiniciar el estudio para que cargue la versión nueva: en el hub,
+  pantalla Estudio, «Preparar con Claude». Así además sabe dónde está el
+  hub, y la tarjeta «Publicar» funciona.
+
+### Nuevo
+
+- **Publicar en tu servidor.** Cada proyecto tiene una tarjeta «Publicar»:
+  «Agregar mi servidor» (nombre y dirección de tu VPS) y «Publicar». Las dos
+  te llevan al hub, que te da una llave para pegar en el panel de tu
+  proveedor, comprueba que entra y abre una ventana con Claude que hace los
+  pasos por SSH, pidiéndote permiso para cada uno. Un VPS vacío (Ubuntu
+  24.04 o más nuevo, o Debian 12) se prepara entero: Docker, Caddy con
+  HTTPS y el cortafuegos, sólo lo que falte. Si tu servidor ya tiene cosas,
+  no se reinstala ni se toca nada de lo suyo.
+- **Cada app con su carpeta, su puerto y sus límites** en el servidor
+  (`/srv/estudio/<app>/`, sólo en 127.0.0.1, 256 MB y media CPU por
+  servicio), y su compose se revisa antes de levantarla.
+- **El `.env` se escribe en el servidor sin que nadie lo lea**: los secretos
+  que la app se inventa se generan allí, y los tuyos los pegas en una
+  ventana aparte.
+- **«Quitar del servidor»**: para la app y la saca del proxy, sin borrar sus
+  datos.
+- Al elegir la tecnología, Claude te propone también dónde vive: directo en
+  tu VPS o sólo en tu computadora por ahora.
+
+### Qué cambia en lo que ya usabas
+
+- Desde el chat del estudio Claude sigue sin poder publicar: `git push`,
+  `ssh` y `scp` se niegan en cada turno. Pero `git push` ya no se niega en
+  el `.claude/settings.json` del proyecto (en la ventana de publicar no se
+  podría aprobar); los proyectos viejos lo pierden solos al arrancar el
+  estudio, y nada más de ese archivo cambia.
+
 ## 0.9 — 2026-11-28
 
 ### Qué tienes que hacer

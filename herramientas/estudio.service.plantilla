@@ -1,5 +1,5 @@
 # El estudio como servicio de usuario de systemd. Lo escribe install.sh
-# sustituyendo @KIT@, @PUERTO@ y @CLAUDE@.
+# sustituyendo @KIT@, @PUERTO@, @CLAUDE@ y @HUB@.
 #
 # Uno por máquina: atiende a todos los proyectos registrados.
 [Unit]
@@ -13,6 +13,8 @@ ExecStart=/usr/bin/env python3 @KIT@/herramientas/estudio.py servir --puerto @PU
 # deja `claude`), los turnos no encontrarían a Claude ni a sus herramientas.
 Environment=PATH=%h/.local/bin:%h/.npm-global/bin:/usr/local/bin:/usr/bin:/bin
 Environment=ESTUDIO_CLAUDE=@CLAUDE@
+# Dónde está el hub, para la tarjeta «Publicar» (vacío: sin hub).
+Environment=ESTUDIO_HUB=@HUB@
 Environment=PYTHONUNBUFFERED=1
 # Si muere, vuelve: al arrancar repinta todo desde estudio/ de cada proyecto
 # y ofrece «Retomar» el turno que se cortó.

@@ -23,6 +23,13 @@ Tres piezas:
   donde ella habla con Claude, abre las páginas que él dibuja (diagramas,
   maquetas de teléfono y computadora, decisiones con medidores) y contesta.
   Sale del prototipo aprobado; sólo usa la librería estándar de Python 3.10+.
+- **Publicar en su servidor** (`herramientas/servidor.sh` y `servidor/`):
+  las órdenes que usa la sesión de publicar del hub, una por permiso —mirar
+  qué hay, instalar lo que falte, preparar la carpeta y el puerto de la app,
+  `git push` con un gancho que la construye con límites de memoria y el
+  compose revisado, el `.env` escrito sin leerlo, el sitio en Caddy y
+  quitarla—. En el servidor sólo hace falta root por SSH, Ubuntu 24.04+ o
+  Debian 12, git y python3.
 
 ## Cómo se usa
 
@@ -52,7 +59,8 @@ Variables: `ESTUDIO_PUERTO` (8795), `ESTUDIO_HOME` (registro de proyectos,
 `~/.local/share/estudio/`), `ESTUDIO_CLAUDE` (qué `claude` lanzar; si no, el
 del `PATH`), `ESTUDIO_USO` (dónde leer el uso semanal; por omisión
 `~/.claude/ultimo-uso.json`), `ESTUDIO_PLAZO_MIN` (plazo de un turno antes de
-cortarlo; 30).
+cortarlo; 30), `ESTUDIO_HUB` (el hub de esta máquina, `http://127.0.0.1:8787`:
+la tarjeta «Publicar» enlaza a su pantalla Estudio; `install.sh --hub`).
 
 🔴 **Si lo arrancas en otro puerto** (`--puerto`), el hub no lo encuentra
 solo: necesita `ESTUDIO_PUERTO=<ese puerto>` en su entorno (en su servicio).
@@ -122,7 +130,15 @@ solo: necesita `ESTUDIO_PUERTO=<ese puerto>` en su entorno (en su servicio).
 ```bash
 python3 -m unittest discover -s tests     # 36 pruebas, ~12 s, con un claude falso
 python tests/navegador.py [carpeta]       # con Playwright: 1440, 1280 y 390 px
+ESTUDIO_PY_SSH=<python con asyncssh> python3 -m unittest tests.test_servidor   # publicar, por SSH de verdad
 ```
+
+`tests/test_servidor.py` prueba las órdenes de `servidor/` con un `docker`
+falso, y de punta a punta contra `tests/servidor_ssh_falso.py`: un servidor
+SSH real (asyncssh, sólo llave) en 127.0.0.1 que ejecuta las órdenes en una
+carpeta temporal. Cubre entrar con la llave, subir el kit, `git push` con su
+gancho, el `.env` escrito sin que el valor salga, `scp` y quitar. No prueba
+Docker, Caddy, systemd ni ufw de verdad: eso, en un VPS de usar y tirar.
 
 El servidor se arranca de verdad en un puerto libre, con `tests/claude_falso.py`
 (emite el `stream-json` medido). Cubren: turno completo (texto, rótulo que se

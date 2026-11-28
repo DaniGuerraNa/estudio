@@ -26,6 +26,8 @@ RAIZ = Path(__file__).resolve().parent.parent
 ESTUDIO = RAIZ / "herramientas" / "estudio.py"
 FALSO = Path(__file__).resolve().parent / "claude_falso.py"
 PUERTO = 8896  # el de pruebas: nunca el del servicio de verdad
+# Un hub que no existe: el enlace se comprueba sin llamar a ningún hub de verdad.
+HUB = "http://127.0.0.1:8897"
 
 MAQUETA = """<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Maqueta</title></head><body>
 <div class="titular"><div class="icono-grande">📱</div><div><h2>Maqueta para probar</h2><p class="sub">Tócala como si fuera la app.</p></div></div>
@@ -53,7 +55,7 @@ def main():
     capturas.mkdir(parents=True, exist_ok=True)
     tmp = Path(tempfile.mkdtemp(prefix="estudio-nav-"))
     env = dict(os.environ, ESTUDIO_HOME=str(tmp / "home"), ESTUDIO_CLAUDE=str(FALSO), FALSO_LOG=str(tmp / "falso.jsonl"),
-               ESTUDIO_USO=str(tmp / "no-hay.json"))
+               ESTUDIO_USO=str(tmp / "no-hay.json"), ESTUDIO_HUB=HUB)
     orden = lambda *a: subprocess.run([sys.executable, str(ESTUDIO), *a], env=env, capture_output=True, text=True, check=True).stdout.strip()
     servidor = subprocess.Popen([sys.executable, str(ESTUDIO), "servir", "--puerto", str(PUERTO)], env=env,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -134,6 +136,30 @@ def main():
                 respuestas = [json.loads(x) for x in (ruta / "estudio/respuestas.jsonl").read_text().splitlines()]
                 comprobar(fallos, ancho, {"elige", "aprueba"} <= {r["accion"] for r in respuestas if r.get("pagina") == "maqueta"}, "las respuestas de la página quedan en el archivo")
                 time.sleep(0.5); pg.screenshot(path=str(capturas / f"{ancho}-5-vuelta.png"))
+                # Publicar (C-0517): enlaces al hub, y «Agregar mi servidor» lleva lo escrito.
+                pub = pg.locator("#bloque-publicar")
+                pub.wait_for(state="visible", timeout=5000)
+                enlace = pub.locator("#pub-acciones a", has_text="Publicar").first.get_attribute("href")
+                comprobar(fallos, ancho, enlace == f"{HUB}/estudio?publicar={pid}", f"«Publicar» va al hub ({enlace})")
+                pg.evaluate("window.open = (u) => { window.__abierta = u; return null; }")
+                pub.locator("summary").click()
+                pub.locator("input[name=nombre]").fill("Mi servidor")
+                pub.locator("input[name=direccion]").fill("203.0.113.10")
+                pub.locator("button.cta").click()
+                abierta = pg.evaluate("window.__abierta") or ""
+                comprobar(fallos, ancho, abierta.startswith(f"{HUB}/estudio?publicar={pid}&nombre=Mi%20servidor&direccion=203.0.113.10"),
+                          f"«Agregar mi servidor» lleva lo escrito al hub ({abierta})")
+                desborde(fallos, ancho, pg, "publicar")
+                pub.scroll_into_view_if_needed()
+                time.sleep(0.3); pg.screenshot(path=str(capturas / f"{ancho}-5c-agregar-servidor.png"))
+                orden("publicacion", "--proyecto", str(ruta), "--servidor", "estudio-mi-servidor", "--estado", "publicada",
+                      "--url", "https://pedidos.ejemplo.org")
+                pg.wait_for_selector("#pub-acciones a:has-text('Abrir la app publicada')")
+                comprobar(fallos, ancho, "Publicada en «estudio-mi-servidor»" in pub.inner_text(), "dice dónde quedó")
+                comprobar(fallos, ancho, pub.locator("#pub-acciones a", has_text="Quitar del servidor").count() == 1, "ofrece quitarla")
+                desborde(fallos, ancho, pg, "publicada")
+                pub.scroll_into_view_if_needed()
+                time.sleep(0.3); pg.screenshot(path=str(capturas / f"{ancho}-5d-publicada.png"))
                 # Mientras trabaja: qué hace, con las palabras de Claude, y lo ya
                 # hecho debajo (27-nov: «ejecutando una orden» parecía atascado).
                 pg.fill("#caja", "haz PASOS")

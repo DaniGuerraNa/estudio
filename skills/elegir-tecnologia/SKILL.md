@@ -3,7 +3,7 @@ name: elegir-tecnologia
 description: Elegir con qué se construye la aplicación — dos o tres opciones a la vista con diagramas de piezas, medidores y precio, una recomendada pensada para que la mantenga quien no es desarrolladora, y la elegida apuntada con su porqué en el CLAUDE.md del proyecto. Úsala una vez por proyecto, tras aprobar la definición, o si alguien propone cambiar de tecnología.
 ---
 
-<!-- Del kit estudio v0.1 — no editar aquí: se cambia en el kit. -->
+<!-- Del kit estudio v0.10 — no editar aquí: se cambia en el kit. -->
 
 # Elegir la tecnología
 
@@ -47,6 +47,25 @@ Nada de elegir por moda o por lo que más sale en tutoriales.
   para cuidarlo»), y que si algún día hiciera falta se le dirá con el motivo.
 - El `.responder` con «💬 Tengo una duda» (`data-falta`).
 
+### Dónde va a vivir
+
+En la misma página, debajo, un segundo `.opciones data-elige="Dónde vive"`
+con dos `.opcion`:
+
+- **Directo en tu VPS** (`recomendada` cuando la va a usar gente de fuera):
+  un servidor pequeño suyo, con Ubuntu o Debian, donde la app corre con
+  Docker Compose detrás de Caddy (HTTPS solo). Lo prepara y la publica la
+  sesión de publicar del hub, con su permiso orden por orden (skill
+  `publicar-en-vps`). Su precio al mes, el del VPS. En el diagrama, el mismo
+  recuadro «TU SERVIDOR» con el proxy, la app y la base. Si ya tiene uno, o
+  tiene varios, se elige cuál al publicar.
+- **Sólo en tu computadora, por ahora**: la app de prueba del estudio; se
+  publica cuando lo pida. Sin coste, y nadie de fuera la ve.
+
+No propongas plataformas que la alojan por piezas («serverless», bases
+gestionadas aparte): lo dicen las reglas de alcance. Sí puedes decir en una
+línea que existen y por qué no se proponen.
+
 Tarjeta `decide` con `--pagina tecnologia`.
 
 Los medidores son tu juicio, no una medición: no les pongas números que
@@ -62,6 +81,7 @@ qué»:
 - Por qué: <dos o tres razones, las de los medidores, dichas en llano>.
 - Se miraron: <las otras>, y no, porque <una razón cada una>.
 - Piezas: <app, base, proxy HTTPS>, todo en un servidor con Docker Compose.
+- Dónde vive: <directo en su VPS | sólo en su computadora por ahora>.
 ```
 
 Después, la base del proyecto (estructura, `compose.yaml`, primera prueba

@@ -129,6 +129,17 @@ section#conversacion.activa { display: grid; grid-template-columns: minmax(0, 1f
 .decidido b { text-align: right; overflow-wrap: anywhere; }
 .enlaces-info { display: grid; gap: 6px; font-size: 13.5px; }
 .enlaces-info a { color: var(--acento); text-decoration: none; }
+/* Publicar (C-0517): enlaces al hub con aspecto de botón. */
+.publicar .pub-estado { margin: 0 0 10px; font-size: 13.5px; overflow-wrap: anywhere; }
+.publicar .pub-estado.mal { color: var(--malo); }
+.publicar .fila a { text-decoration: none; display: inline-block; font-size: 13.5px; }
+.publicar .fila a.cta { padding: 8px 14px; }
+.publicar .fila a.boton { color: var(--texto); }
+.pub-agregar { margin-top: 12px; }
+.pub-form { display: grid; gap: 8px; margin-top: 10px; }
+.pub-form label { display: grid; gap: 4px; font-size: 13px; color: var(--texto-2); }
+.pub-form button { justify-self: start; }
+.pub-form .sub { margin: 0; }
 aside.charla { position: sticky; top: 0; height: 100vh; display: flex; flex-direction: column; background: var(--superficie); border-left: 1px solid var(--borde); }
 .cab-charla { display: flex; align-items: center; gap: 10px; padding: 14px 16px; border-bottom: 1px solid var(--borde); }
 .cab-charla .cerrar-charla { display: none; margin-left: auto; }

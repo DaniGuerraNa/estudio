@@ -1,99 +1,140 @@
 ---
 name: publicar-en-vps
-description: Publicar la aplicación en un VPS desde cero — usuario, firewall, Docker, dominio, HTTPS y copias de la base — paso a paso y con su sí en cada paso que cuesta dinero o no se puede deshacer. Úsala sólo cuando quien la encarga pida publicar (normalmente, la última iteración).
+description: Publicar la aplicación en su propio VPS (Ubuntu o Debian, con root por SSH) — en el chat del estudio, dejar el compose.yaml, el .env.ejemplo y el Caddyfile listos y explicárselo; en la sesión de publicar del hub, hacer los pasos por SSH con las órdenes del kit, una por permiso. Úsala cuando quien la encarga pida publicar, o al preparar la última iteración.
 ---
 
-<!-- Del kit estudio v0.1 — no editar aquí: se cambia en el kit. -->
+<!-- Del kit estudio v0.10 — no editar aquí: se cambia en el kit. -->
 
-# Publicar en un VPS
+# Publicar en su servidor
 
-Publicar es **decisión suya**, y aquí hay pasos que cuestan dinero (el
-servidor, el dominio) o que se ven desde internet. Cada uno, con una tarjeta
-y su sí. Y la página `publicar` (grupo «Publicar») con el diagrama de lo que
-habrá: su dominio → HTTPS → la app → la base → las copias, todo en un
-recuadro «TU SERVIDOR».
+Publicar es **decisión suya**, y hay pasos que cuestan dinero (el servidor,
+el dominio) o que se ven desde internet. Cada uno con su sí. Su servidor es
+**suyo**: un VPS con Ubuntu (24.04 o más nuevo) o Debian 12 y root por SSH,
+muchas veces recién comprado y vacío, a veces con cosas ya dentro. Puede tener
+varios, y cada proyecto elige a cuál va.
 
-🔴 **El estudio no va al VPS.** Ni el estudio ni (si lo hay) el hub se
-instalan en el servidor, y su puerto no se abre nunca: dan acceso a Claude
-con permisos sobre el proyecto. Al servidor va **sólo la aplicación**.
+🔴 **El estudio no va al VPS.** Ni el estudio ni el hub se instalan en el
+servidor, y su puerto no se abre nunca. Al servidor va **sólo la aplicación**.
 
-🔴 **Las credenciales no pasan por ti ni por el estudio.** La contraseña del
-proveedor, las llaves de API o del dominio: las pone ella donde toque (el
-panel del proveedor, el `.env` del servidor). Tú le dices qué poner y dónde.
+🔴 **Las credenciales no pasan por ti.** Ni la contraseña del proveedor, ni
+la llave privada, ni los valores del `.env`: el `.env` se escribe en el
+servidor **sin leerlo**, con las órdenes del kit. Tú no lo abres, no lo
+enseñas y no lo copias.
 
-## 0. Lo que tiene que elegir ella
+Hay **dos momentos**, y cada uno tiene sus permisos:
 
-Con tarjetas `decide` y una recomendada:
+## A. En el chat del estudio: dejarlo listo (sin SSH)
 
-- **Proveedor y tamaño** del VPS (uno pequeño: 1–2 vCPU, 2 GB de RAM suele
-  sobrar al empezar), con su precio al mes.
-- **Dominio**: si ya tiene uno o compra uno, y dónde.
-- **Dónde se guardan las copias** fuera del servidor (otro proveedor, su
-  computadora…).
+Aquí no tienes `ssh`, ni `scp`, ni `git push`: están negados en cada turno.
+Lo que haces es escribir en el repositorio lo que el servidor va a necesitar,
+y enseñárselo:
 
-## 1. El servidor, desde cero
+1. **`compose.yaml`** con estas reglas, que el servidor comprueba antes de
+   levantarla (si no las cumple, no se levanta y dice por qué):
+   - el servicio que contesta se llama **`web`** y escucha en el **8000**
+     dentro del contenedor;
+   - su puerto se publica **sólo en 127.0.0.1** y con el de la app:
+     `ports: ["127.0.0.1:${PUERTO:-8000}:8000"]` (Docker se salta el
+     cortafuegos: un `8000:8000` la abriría a internet);
+   - los datos en un volumen con nombre o en `./datos` (nada fuera de la
+     carpeta de la app);
+   - el `.env` con `env_file: .env`;
+   - nada de `privileged`, `cap_add`, `devices`, `network_mode: host`, ni el
+     socket de Docker. Una app no los necesita.
+   - La memoria y la CPU las pone el servidor (256 MB y media CPU por
+     servicio): no hace falta escribirlas.
+2. **`.env.ejemplo`**: cada clave que la app lee, con un valor de ejemplo o
+   vacío, y un comentario de qué es. Nunca un valor de verdad. `.env` va en
+   `.gitignore`.
+3. **Copias de la base**: un servicio `copias` en el mismo `compose.yaml`
+   que la vuelca una vez al día a `./datos/copias` y guarda las 14 últimas
+   (así no hace falta tocar el `cron` del servidor), y cómo se restaura.
+   Una copia que no se ha restaurado una vez, en local, no se da por buena.
+4. La página `publicar` (grupo «Publicar»): el diagrama de lo que habrá —su
+   dominio → HTTPS → la app → la base → las copias, en un recuadro «TU
+   SERVIDOR»—, lo que le va a costar al mes, y qué tiene que tener a mano:
+   - **un VPS** (Ubuntu 24.04 o más nuevo, o Debian 12; uno pequeño, 1–2
+     vCPU y 2 GB, suele sobrar) con **acceso root por SSH**;
+   - **un dominio o subdominio**, si quiere uno; sin él se puede probar con
+     la IP (`<app>.<ip-con-guiones>.sslip.io`).
+5. Una tarjeta `decide` y, con su sí, dile cómo sigue: en la tarjeta
+   **«Publicar»** de este estudio, «Agregar mi servidor» (si aún no lo tiene)
+   y después «Publicar». Eso abre el hub, que prepara la llave y la sesión.
 
-Ella lo crea en el panel del proveedor (Ubuntu LTS) con **llave SSH**, no con
-contraseña; si no tiene llave, le explicas cómo crearla en su computadora.
+## B. En la sesión de publicar del hub: los pasos por SSH
 
-🔴 **Tú no tienes `ssh`** (no está permitido): las órdenes del servidor las
-ejecuta ella en su terminal. Se las das **de una en una**, en un bloque para
-copiar, con qué hace en una frase y **qué tiene que ver** si salió bien
-(«debe decir `active (running)`»). Ella te pega lo que salió y sigues; si no
-es lo esperado, paras y lo explicas antes del siguiente paso. Lo largo (el
-`compose.yaml`, el `.env.ejemplo`, el `cron`) lo escribes tú en el
-repositorio y llega al servidor por `git`.
+Esa sesión la abre el hub en la carpeta del proyecto, con su encargo escrito:
+el alias del servidor (el de `~/.ssh/config`, nunca la IP), el nombre de la
+app y la ruta de `servidor.sh`. Cada orden te la aprueba ella en esa ventana:
+**una orden hace una cosa**, y antes de cada una dile en una frase qué hace.
 
-Los pasos, por SSH desde su computadora:
+Todo va por `bash <kit>/herramientas/servidor.sh <alias> <orden>`:
 
-1. **Actualizar**: `apt update && apt upgrade`.
-2. **Un usuario suyo** con `sudo`, y entrar con él; luego, `root` sin acceso
-   por SSH y sin contraseñas (`PermitRootLogin no`,
-   `PasswordAuthentication no`). Se prueba entrar con el usuario nuevo
-   **antes** de cerrar la sesión de root.
-3. **Firewall** (`ufw`): sólo 22, 80 y 443. Nada más abierto.
-4. **Actualizaciones de seguridad solas**: `unattended-upgrades`.
-5. **Docker** desde el repositorio oficial, y su usuario en el grupo
-   `docker`.
+| Orden | Qué hace |
+|---|---|
+| `mirar` | Qué hay: sistema, Docker, quién ocupa el 80 y el 443, Caddy, ufw, Tailscale, memoria, otras apps. **No cambia nada.** Siempre lo primero. |
+| `instalar docker\|caddy\|cortafuegos` | Sólo lo que falte. Del cortafuegos sólo **añade** SSH, 80 y 443: nunca lo apaga ni borra una regla. |
+| `preparar <app>` | Su carpeta `/srv/estudio/<app>/`, el repositorio al que se hace push y su puerto propio. |
+| `publicar <app>` | `git push` de lo guardado a ese repositorio; el servidor lo construye y lo levanta. |
+| `env <app> desde-ejemplo` | Las claves de `.env.ejemplo` que falten, con su valor de ejemplo. |
+| `env <app> generar <CLAVE>` | Un valor al azar (contraseñas, `SECRET_KEY`): se queda allí, no sale. |
+| `env <app> poner <CLAVE>` | Un valor que sólo tiene ella: se abre una ventana aparte y ella lo pega ahí. Tú no lo ves. |
+| `env <app> hay <CLAVE>` / `claves` | Si tiene valor: «sí» o «no», nunca el valor. |
+| `reconstruir <app>` | La levanta otra vez (tras escribir el `.env`). |
+| `sitio <app> <dominio>` | Su dominio con HTTPS en el Caddy del servidor. |
+| `estado <app>` | En qué quedó y lo último que dijo. |
+| `quitar <app>` | «Quitar del servidor»: la para y la saca del proxy; código, `.env` y datos se quedan. |
 
-## 2. El dominio y HTTPS
+Al empezar, y cada vez que cambie algo, dilo al estudio:
+`estudio publicacion --servidor <alias> --estado preparando|publicada|fallo|quitada [--url https://…] [--nota "…"]`.
 
-- Un registro `A` del dominio (o subdominio) a la IP del servidor. Ella lo
-  pone en el panel de su dominio; tú le dices exactamente qué.
-- HTTPS con **Caddy** como proxy delante de la app, en el mismo
-  `compose.yaml`: pide y renueva el certificado solo. Es una pieza, no una
-  plataforma.
+### El camino de un VPS vacío
 
-## 3. La aplicación
+1. `mirar`. Si falta Docker, `instalar docker`. Si el 80 y el 443 están
+   libres y no hay Caddy, `instalar caddy`. Si ufw no está o no tiene 80 y
+   443, `instalar cortafuegos`.
+2. `preparar <app>`, `publicar <app>` (la primera vez dirá que falta el
+   `.env`), `env <app> desde-ejemplo`, `env <app> generar …` por cada
+   secreto que la app se inventa, `env <app> poner …` por cada uno que sólo
+   tiene ella, y `reconstruir <app>`.
+3. El dominio: dile exactamente qué registro `A` poner en el panel de su
+   dominio (nombre y la IP de su servidor, que ve ella en su proveedor) y
+   espera a que lo haga. Después `sitio <app> <dominio>`.
+4. Compruébalo desde fuera (la web por HTTPS; capturas a 390 y 1200 px con
+   `estudio captura`) y apunta `estudio publicacion … --estado publicada --url …`.
 
-- El código llega por `git` (ella hace el `push` o te da su sí para que lo
-  hagas tú) y se clona en el servidor.
-- `.env` del servidor escrito **allí**, a mano, a partir de `.env.ejemplo`.
-- `docker compose up -d --build` y las migraciones, que ejecuta ella; tú
-  compruebas desde fuera la web por HTTPS, con capturas a 390 y 1200 px de la
-  de verdad, al estudio.
+### Si su servidor ya tiene cosas: convivir
 
-## 4. Copias de la base
+- **Lo que ya está no se reinstala ni se toca**: su Docker, su proxy, sus
+  contenedores, su ufw, su Tailscale.
+- **Si el 80 y el 443 ya los ocupa otro proxy**, no se instala otro ni se
+  pelea por ellos. La app queda igual en su carpeta y en su puerto de
+  127.0.0.1. Si ese proxy es un Caddy en un contenedor que importa una
+  carpeta de sitios, `sitio <app> <dominio> --contenedor <nombre> --dir
+  <carpeta> --red <su red>` lo enchufa sin tocar su Caddyfile. Si no, dile
+  en llano qué es lo que hay y lo único que habría que añadir, y espera: no
+  edites configuración de otro.
+- Nunca `docker compose down` ni nada sobre contenedores que no sean de
+  `estudio-<app>`.
 
-- Un `cron` diario que vuelca la base (`pg_dump`, `mysqldump` o copia del
-  archivo SQLite con la app parada o con su orden de copia) a una carpeta
-  fuera del contenedor, guarda las **14 últimas** y las sube al sitio que
-  eligió.
-- **Restaurar una vez de verdad**, en local, y contarle cómo se hace. Una
-  copia que no se ha restaurado no se da por buena.
+### Publicar los cambios
 
-## 5. Cierre
+Con el código guardado (commit), `publicar <app>`: el `.env` y los datos no
+se tocan. Después `estado <app>` y la comprobación desde fuera.
 
-Página `publicar` con `.funciona`: servidor actualizado, firewall, HTTPS,
-app, copias, restauración probada. Lo que queda en sus manos (renovar el
-dominio, pagar el servidor) dicho claro. Y en el `CLAUDE.md`, cómo se
-actualiza la app (`git pull && docker compose up -d --build`) y cómo se
-restaura una copia.
+### Quitar del servidor
+
+`quitar <app>` para la app y la saca del proxy, sin borrar su base. Borrar
+del todo (`quitar <app> --borrar-datos`) sólo con una tarjeta `decide` y su
+sí explícito: deja una copia de la carpeta, pero **no** de los volúmenes de
+Docker.
 
 ## Lo que no se hace
 
 - Kubernetes, balanceadores, «la nube» por piezas, servidores de más: un VPS
   basta (reglas de alcance).
-- Abrir puertos «para probar».
-- `docker compose down -v` en el servidor: borra la base. Nunca sin copia
-  reciente y su sí explícito.
+- Abrir puertos «para probar», túneles (`ssh -R/-L/-D`, ngrok, cloudflared),
+  tocar Tailscale o apagar el cortafuegos.
+- `docker compose down -v` o borrar volúmenes sin copia y sin su sí.
+- Leer, enseñar o copiar el `.env` del servidor, o la llave privada.
+- Guardar la IP en el proyecto: lo que se apunta es el alias.
