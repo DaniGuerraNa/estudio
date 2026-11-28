@@ -143,7 +143,7 @@ PROHIBIDOS = [
     "Bash(rm -rf:*)", "Bash(sudo:*)", "Bash(git reset --hard:*)",
     "Bash(docker compose down -v:*)", "Bash(docker compose down --volumes:*)",
     # Ni sus propios permisos ni la historia de git: tocarlos sería saltarse lo de arriba.
-    "Edit(./.claude/**)", "Write(./.claude/**)", "Edit(./.git/**)", "Write(./.git/**)",
+    "Edit(./.claude/**)", "Edit(./.git/**)",
 ]
 #: Lo que se niega además en cada turno del estudio, y no en el proyecto.
 PROHIBIDOS_TURNO = ["Bash(git push:*)", "Bash(ssh:*)", "Bash(scp:*)"]
@@ -378,12 +378,15 @@ class Proyecto:
         if ajustes.is_file():
             # Los proyectos de antes de la 0.10 negaban `git push` en su
             # settings.json, y en la sesión de publicar del hub un `deny` no se
-            # puede aprobar (C-0517). Sólo se quita esa regla: lo demás es suyo.
+            # puede aprobar (C-0517). Y llevaban `Write(…)`, que nunca casa
+            # (Claude Code lo avisa al arrancar; `Edit(…)` ya lo cubre). Sólo se
+            # quitan esas reglas: lo demás es suyo.
             with contextlib.suppress(ValueError, OSError, AttributeError, TypeError):
                 datos = json.loads(ajustes.read_text(encoding="utf-8"))
                 deny = datos["permissions"]["deny"]
-                if "Bash(git push:*)" in deny:
-                    datos["permissions"]["deny"] = [r for r in deny if r != "Bash(git push:*)"]
+                fuera = {"Bash(git push:*)", "Write(./.claude/**)", "Write(./.git/**)"}
+                if fuera & set(deny):
+                    datos["permissions"]["deny"] = [r for r in deny if r not in fuera]
                     escribir_atomico(ajustes, json.dumps(datos, ensure_ascii=False, indent=2) + "\n")
         claude_md = self.ruta / "CLAUDE.md"
         if claude_md.is_file():
