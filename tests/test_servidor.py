@@ -244,6 +244,16 @@ class TestCortafuegos(ConRaiz):
         for linea in self.ufw():
             self.assertNotRegex(linea, r"disable|delete|reset|deny 22")
 
+    def test_sin_nada_escuchando_hacia_fuera_lo_enciende_en_vez_de_cortar_mudo(self):
+        """Con `pipefail`, el `grep -v` vacío salía 1 y el guion acababa sin
+        decir nada (medido con el claude real el 28-nov). Y sin `sshd -T`."""
+        (self.bin / "sshd").write_text("#!/bin/sh\nexit 1\n")
+        self.escuchando("127.0.0.1:22")
+        r = self.orden("instalar.sh", "cortafuegos")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("--force enable", self.ufw())
+        self.assertIn("allow 22/tcp", self.ufw())
+
     def test_un_abrir_que_no_son_puertos_no_hace_nada(self):
         self.escuchando("0.0.0.0:22")
         r = self.orden("instalar.sh", "cortafuegos", "--abrir", "22;reboot")
@@ -298,6 +308,24 @@ class TestEnv(ConRaiz):
         self.preparada()
         for mala in ("minus", "A=B", "-x", "X Y"):
             self.assertNotEqual(self.orden("env.sh", "demo", "generar", mala).returncode, 0, mala)
+
+
+class TestEnvFijar(ConRaiz):
+    def test_fijar_pone_lo_que_no_es_secreto_y_nunca_pisa_un_valor(self):
+        d = self.preparada()
+        env = d / "app" / ".env"
+        env.write_text("ALLOWED_HOSTS=\nAPI_KEY=suya\n")
+        r = self.orden("env.sh", "demo", "fijar", "ALLOWED_HOSTS", "demo.203-0-113-10.sslip.io")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("ALLOWED_HOSTS=demo.203-0-113-10.sslip.io", env.read_text())
+        self.assertEqual(stat.S_IMODE(env.stat().st_mode), 0o600)
+        r = self.orden("env.sh", "demo", "fijar", "API_KEY", "otra")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("API_KEY=suya", env.read_text())
+        self.assertNotIn("suya", r.stdout + r.stderr)
+        for malo in ("", "dos\nlineas"):
+            self.assertNotEqual(self.orden("env.sh", "demo", "fijar", "NUEVA", malo).returncode, 0, repr(malo))
+        self.assertNotIn("NUEVA", env.read_text())
 
 
 class TestPrepararConstruirQuitar(ConRaiz):
@@ -567,6 +595,18 @@ class TestDePuntaAPunta(unittest.TestCase):
                     f"estudio-mi-vps:{self.srv}/nota.txt"], self.entorno)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual((self.srv / "nota.txt").read_text(), "hola servidor\n")
+
+    def test_sin_dominio_la_direccion_de_prueba_sale_de_su_ip_sin_que_claude_la_vea(self):
+        self.permiso("publicar")
+        r = self.s("sitio", "pedidos", "--prueba")
+        self.assertIn("https://pedidos.127-0-0-1.sslip.io", r.stdout)
+        # Con un nombre en vez de una IP no se inventa nada.
+        cfg = self.casa / ".ssh" / "config"
+        cfg.write_text(cfg.read_text().replace("HostName 127.0.0.1", "HostName localhost"))
+        r = self.s("sitio", "pedidos", "--prueba")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("dominio", r.stderr)
+        self.assertNotIn("sslip", r.stdout)
 
     def test_lo_que_se_sube_al_servidor_va_a_nombre_de_root(self):
         """Root ejecuta `_kit`: a nombre del uid de esta máquina sería del

@@ -84,7 +84,10 @@ case "$pieza" in
     command -v ufw >/dev/null || { apt-get update -q; apt-get install -y -q ufw; }
     # El puerto por el que se está entrando AHORA, y el de sshd: los dos abiertos.
     entrada=$(awk '{print $4}' <<<"${SSH_CONNECTION:-}")
-    sshd_p=$(sshd -T 2>/dev/null | awk '$1 == "port" {print $2; exit}')
+    # Sin `|| true`, un `sshd -T` que falla (otra ruta, o un sshd en un
+    # contenedor) cortaba aquí sin decir nada, con `set -e` y `pipefail`
+    # (medido con el claude real el 28-nov: «falló sin dar motivo»).
+    sshd_p=$(sshd -T 2>/dev/null | awk '$1 == "port" {print $2; exit}' || true)
     for p in $(printf '%s\n' "$entrada" "$sshd_p" 22 | grep -E '^[0-9]+$' | sort -u); do
       ufw allow "$p/tcp" >/dev/null
     done
@@ -106,9 +109,11 @@ case "$pieza" in
         esac
       done
       conocidos=" $(printf '%s ' "$entrada" "$sshd_p" 22 80 443 $abrir) "
+      # `|| true`: sin nada escuchando hacia fuera, `grep -v` no saca nada,
+      # sale 1 y con `pipefail` cortaba aquí sin decir nada (28-nov).
       otros=$(ss -ltnH 2>/dev/null | awk '{print $4}' | grep -vE '^(127\.|\[::1\]|::1:)' \
               | sed -nE 's/.*:([0-9]+)$/\1/p' | sort -un | while read -r p; do
-                [[ "$conocidos" == *" $p "* ]] || printf '%s ' "$p"; done)
+                [[ "$conocidos" == *" $p "* ]] || printf '%s ' "$p"; done || true)
       if [[ -n "$otros" && "$cerrar" != si ]]; then
         mal "hay servicios escuchando hacia fuera en: ${otros% }. Encender el cortafuegos los cortaría."
         nota "si tienen que seguir abiertos: instalar cortafuegos --abrir $(tr ' ' ',' <<<"${otros% }")"

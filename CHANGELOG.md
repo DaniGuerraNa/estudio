@@ -22,6 +22,9 @@
   - «🚀 Publicar en …»: ése es tu sí. Claude hace los pasos y tú ves cada
     uno: «Conectándome a tu servidor», «Instalando Docker», «Levantando tu
     app»… hasta «✓ Lista en https://…».
+- **Sin dominio, igual se publica**: con una dirección de prueba que lleva a
+  tu servidor (`tu-app.<su-ip>.sslip.io`, con HTTPS). No tienes que darle la
+  IP a Claude; cuando tengas tu dominio, se cambia.
 - **Varios servidores**: cada proyecto elige el suyo, y si recreas uno se
   le cambia la dirección sin rehacer la llave.
 - **Un VPS vacío se prepara entero** (Docker, Caddy con HTTPS y el
@@ -53,8 +56,8 @@
   pelo se le niegan siempre.
 - En local, Claude ya no puede leer ni escribir un `.env`. La app arranca con
   valores de desarrollo por omisión; lo de verdad vive sólo en tu servidor.
-- `git push` ya no se niega en el `.claude/settings.json` del proyecto (allí
-  ganaría a la regla de tu servidor); se niega en cada turno. Los proyectos
+- `git push` ya no se niega en el `.claude/settings.json` del proyecto: se
+  niega en cada turno, y lo hace `servidor.sh` al publicar. Los proyectos
   viejos lo pierden solos al arrancar el estudio, y nada más de ese archivo
   cambia.
 - Un turno con el permiso de tu servidor abierto tiene una hora, no 30

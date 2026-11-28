@@ -67,7 +67,8 @@ sobre ese alias **sin volver a preguntarle**. Su clic es su sí. `ssh`, `scp`,
      pregunta, ayúdala con eso mismo: que la llave esté entera, que el
      servidor esté encendido, que la dirección sea la de su panel.
 3. **¿Dominio?** Pregúntale si quiere uno (o un subdominio). Sin él se
-   publica igual y se prueba con la IP (`<app>.<ip-con-guiones>.sslip.io`).
+   publica igual, con una dirección de prueba que lleva a su servidor
+   (`sitio <app> --prueba`, abajo). No le pidas la IP: no la necesitas.
 4. Y espera su clic. No le pidas permiso de otra forma.
 
 ## 2. Con su clic: los pasos
@@ -89,9 +90,11 @@ Al empezar: `estudio publicacion --estado preparando`.
 | `publicar <app>` | Sube lo guardado en git; el servidor lo construye y lo levanta. |
 | `env <app> desde-ejemplo` | Las claves de `.env.ejemplo` que falten, con su valor de ejemplo. |
 | `env <app> generar <CLAVE>` | Un valor al azar (contraseñas, `SECRET_KEY`): se queda allí, no sale. |
+| `env <app> fijar <CLAVE> <valor>` | Lo que **no** es secreto y ya sabes (su dirección web, `ALLOWED_HOSTS`, la URL de la app): sólo si la clave está vacía; nunca pisa. No le pidas a ella que lo pegue. |
 | `env <app> hay <CLAVE>` / `claves` | Si tiene valor: «sí» o «no», nunca el valor. |
 | `reconstruir <app>` | La levanta otra vez (tras escribir el `.env`). |
 | `sitio <app> <dominio>` | Su dominio con HTTPS en el Caddy del servidor. |
+| `sitio <app> --prueba` | Sin dominio: `<app>.<su-ip>.sslip.io`, con HTTPS. La IP la pone el kit; la dirección te la dice la salida. |
 | `estado <app>` | En qué quedó y lo último que dijo. |
 
 **Un valor que sólo tiene ella** (la llave de un servicio de pagos o de
@@ -110,12 +113,14 @@ Después, `reconstruir`.
    con ésos, o `--cerrar-los-demas` si te dice que no.
 2. `preparar <app>`, `publicar <app>` (la primera vez dirá que falta el
    `.env`), `env <app> desde-ejemplo`, `env <app> generar …` por cada
-   secreto que la app se inventa, la tarjeta `valor` por cada uno que sólo
-   tiene ella, y `reconstruir <app>`.
+   secreto que la app se inventa, `env <app> fijar …` por cada dato que no es
+   secreto (su dirección), la tarjeta `valor` sólo por lo que sólo tiene ella,
+   y `reconstruir <app>`.
 3. El dominio, si quiere: dile exactamente qué registro `A` poner en el
    panel de su dominio (el nombre, y que el valor es la IP de su servidor,
    la que ve en su proveedor) y espera a que diga que ya. Después
-   `sitio <app> <dominio>`.
+   `sitio <app> <dominio>`. Sin dominio, `sitio <app> --prueba`; podrá
+   cambiarla por su dominio cuando lo tenga.
 4. Compruébalo (`estado`, y la web por HTTPS si hay dominio) y termina con
    `estudio publicacion --estado publicada --url https://…`: el estudio le
    enseña «✓ Lista en …» con el enlace y cierra el permiso. Si no salió,
