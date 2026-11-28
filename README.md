@@ -31,7 +31,7 @@ Tres piezas:
   puerto de la app, subirla con un gancho que la construye con límites de
   memoria y el compose revisado, el `.env` escrito sin leerlo, el sitio en
   Caddy y quitarla—. En el servidor sólo hace falta root por SSH, Ubuntu
-  24.04+ o Debian 12, git y python3.
+  22.04+ o Debian 12, git y python3.
 
 ## Cómo se usa
 

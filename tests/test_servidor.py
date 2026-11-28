@@ -540,6 +540,79 @@ class TestSwap(ConRaiz):
         self.assertIn("swap de 1024 MB", r.stdout)
 
 
+class TestInstalarCaddyDeSuRepositorio(ConRaiz):
+    """Ubuntu 22.04 y Debian 12 no traen `caddy` en apt (VPS real de 22.04,
+    28-nov: «Unable to locate package caddy», y con él sin sitio ni HTTPS).
+    No lo encuentra → añade el repositorio oficial con su llave → lo instala."""
+
+    def setUp(self):
+        super().setUp()
+        if not Path("/etc/os-release").read_text().count("ID=ubuntu") + \
+                Path("/etc/os-release").read_text().count("ID=debian"):
+            self.skipTest("instalar.sh sólo arranca en Ubuntu o Debian")
+        t = self.tmp
+        self.llaves, self.listas, self.caddy_etc = t / "keyrings", t / "sources.list.d", t / "caddy"
+        for d in (self.llaves, self.listas, t / "dpkg" / "updates"):
+            d.mkdir(parents=True)
+        self.apt_log = t / "apt.log"
+        falsos = {
+            "id": '[ "$1" = "-u" ] && echo 0 || echo root',
+            "systemctl": '[ "$1" = is-enabled ] && exit 1; exit 0',
+            "ss": "exit 0",
+            "fuser": "exit 1",
+            "pgrep": "exit 1",
+            "dpkg": "exit 0",
+            # Como jammy: sin el repositorio de Caddy, no hay candidato.
+            "apt-cache": f'[ -f {self.listas}/caddy-stable.list ] && echo "  Candidate: 2.8.4" || echo "  Candidate: (none)"',
+            "curl": f'echo "curl $*" >> {self.apt_log}; echo "-----BEGIN PGP PUBLIC KEY BLOCK-----"',
+            "gpg": f'echo "gpg $*" >> {self.apt_log}; cat > /dev/null; eval o=\\${{$#}}; echo llave-binaria > "$o"',
+            "apt-get": f"""echo "apt-get $*" >> {self.apt_log}
+case "$*" in
+  *"install -y caddy"*)
+    [ -f {self.listas}/caddy-stable.list ] || {{ echo "E: Unable to locate package caddy" >&2; exit 100; }}
+    printf '#!/bin/sh\\nexit 0\\n' > {self.bin}/caddy; chmod 755 {self.bin}/caddy
+    mkdir -p {self.caddy_etc}; echo ":80 {{}}" > {self.caddy_etc}/Caddyfile ;;
+esac
+exit 0""",
+        }
+        for nombre, cuerpo in falsos.items():
+            (self.bin / nombre).write_text(f"#!/bin/sh\n{cuerpo}\n")
+            (self.bin / nombre).chmod(0o755)
+        self.entorno.update(ESTUDIO_DPKG_DIR=str(t / "dpkg"), ESTUDIO_ESPERA_APT="3", ESTUDIO_PAUSA_APT="1",
+                            ESTUDIO_CADDY_ETC=str(self.caddy_etc), ESTUDIO_LLAVES_APT=str(self.llaves),
+                            ESTUDIO_LISTAS_APT=str(self.listas))
+
+    def test_si_apt_no_trae_caddy_anade_su_repositorio_firmado_y_lo_instala(self):
+        r = self.orden("instalar.sh", "caddy")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("añado el oficial de Caddy", r.stdout)
+        self.assertIn("Caddy listo", r.stdout)
+        llave = self.llaves / "caddy-stable-archive-keyring.gpg"
+        self.assertEqual(llave.read_text().strip(), "llave-binaria")
+        lista = (self.listas / "caddy-stable.list").read_text()
+        self.assertEqual(lista.strip(), f"deb [signed-by={llave}] https://dl.cloudsmith.io/public/caddy/stable/deb/debian "
+                                        "any-version main")
+        apt = self.apt_log.read_text()
+        self.assertIn("curl -fsSL https://dl.cloudsmith.io/public/caddy/stable/gpg.key", apt)
+        self.assertIn("gpg --dearmor", apt)
+        # El orden: la llave y la lista, apt-get update, y entonces caddy.
+        lineas = apt.splitlines()
+        update_tras_lista = max(i for i, l in enumerate(lineas) if l.endswith(" update"))
+        self.assertLess(next(i for i, l in enumerate(lineas) if l.startswith("gpg")), update_tras_lista)
+        self.assertLess(update_tras_lista, next(i for i, l in enumerate(lineas) if l.endswith("install -y caddy")))
+        self.assertFalse(list(self.listas.glob("*.estudio")) + list(self.llaves.glob("*.estudio")))
+        self.assertTrue((self.raiz / ".del-kit" / "caddy").exists(), "apuntado como del kit")
+        self.assertIn("import /etc/caddy/estudio/*.caddy", (self.caddy_etc / "Caddyfile").read_text())
+
+    def test_si_apt_ya_lo_trae_no_anade_ningun_repositorio(self):
+        (self.listas / "caddy-stable.list").write_text("de antes\n")  # apt-cache dirá que hay candidato
+        r = self.orden("instalar.sh", "caddy")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("añado el oficial", r.stdout)
+        self.assertNotIn("curl", self.apt_log.read_text())
+        self.assertEqual((self.listas / "caddy-stable.list").read_text(), "de antes\n")
+
+
 class TestEnvFijar(ConRaiz):
     def test_fijar_pone_lo_que_no_es_secreto_y_nunca_pisa_un_valor(self):
         d = self.preparada()
