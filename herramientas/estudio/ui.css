@@ -147,6 +147,7 @@ section#conversacion.activa { display: grid; grid-template-columns: minmax(0, 1f
 .tarjeta-servidor .fila { display: flex; gap: 8px; flex-wrap: wrap; }
 .tarjeta-servidor .ir-a, .tarjeta-servidor .cta { justify-self: start; }
 .lista-srv { display: grid; gap: 6px; }
+input.secreto { -webkit-text-security: disc; text-security: disc; font-family: inherit; }
 .opciones-srv { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 8px; }
 .opcion-srv { display: grid; gap: 4px; text-align: left; border: 1px solid var(--borde); border-radius: var(--r-chico); padding: 10px 12px; background: var(--lienzo); color: var(--texto); font: inherit; cursor: pointer; }
 .opcion-srv:hover, .opcion-srv:focus-visible { border-color: var(--azul); }

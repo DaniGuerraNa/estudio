@@ -4,7 +4,7 @@
 #   bash instalar.sh docker        Docker y su compose
 #   bash instalar.sh caddy         el proxy con HTTPS, si el 80 y el 443 están libres
 #   bash instalar.sh cortafuegos   ufw con SSH, 80 y 443 abiertos [--abrir 8080,9000 | --cerrar-los-demas]
-#   bash instalar.sh swap          1 o 2 GB de swap, sólo si el servidor tiene menos de 2 GB y ninguna
+#   bash instalar.sh swap          1 o 2 GB de swap, sólo si el servidor tiene 2 GB o menos y ninguna
 #
 # 🔴 Cortarlo en cualquier punto (se cae la conexión, se cierra el portátil,
 # se reinicia el VPS) y volver a lanzarlo lo termina: antes de cada apt se
@@ -97,7 +97,8 @@ preparar_apt() {
   if dpkg_a_medias; then
     nota "una instalación anterior quedó a medias; la termino"
     dpkg --configure -a --force-confdef --force-confold || true
-    "${APT[@]}" -f install -y || true
+    # --no-remove: para arreglar dependencias, apt podría quitar algo suyo.
+    "${APT[@]}" -f install -y --no-remove || true
     if dpkg_a_medias; then
       mal "una instalación anterior quedó a medias y no se pudo terminar sola: hay que mirarlo a mano (dpkg --configure -a)"; exit 1
     fi
@@ -114,11 +115,11 @@ case "$pieza" in
     if docker compose version >/dev/null 2>&1; then
       bien "Docker y compose ya están: $(docker --version)"; exit 0
     fi
-    preparar_apt
     if command -v docker >/dev/null && ! es_del_kit docker; then
       mal "hay Docker pero sin compose: no se toca un Docker que ya estaba; instala su compose a mano"
       exit 1
     fi
+    preparar_apt
     if command -v docker >/dev/null; then nota "el Docker que empecé a instalar quedó a medias: lo completo"; fi
     apuntar_del_kit docker
     "${APT[@]}" update
@@ -168,7 +169,7 @@ case "$pieza" in
     bien "Caddy listo: cada app tendrá su dominio con HTTPS" ;;
 
   cortafuegos)
-    command -v ufw >/dev/null || { preparar_apt; apuntar_del_kit ufw; "${APT[@]}" update; "${APT[@]}" install -y ufw; }
+    command -v ufw >/dev/null || { preparar_apt; "${APT[@]}" update; "${APT[@]}" install -y ufw; }
     # El puerto por el que se está entrando AHORA, y el de sshd: los dos abiertos.
     entrada=$(awk '{print $4}' <<<"${SSH_CONNECTION:-}")
     # Sin `|| true`, un `sshd -T` que falla (otra ruta, o un sshd en un
@@ -220,15 +221,24 @@ case "$pieza" in
     # archivo nuevo, y sólo si no hay ninguna: la que ya tenga no se toca.
     mem_mb=$(( $(awk '/^MemTotal:/ {print $2}' "${ESTUDIO_MEMINFO:-/proc/meminfo}") / 1024 ))
     swap_kb=$(awk '/^SwapTotal:/ {print $2}' "${ESTUDIO_MEMINFO:-/proc/meminfo}")
-    if (( swap_kb > 0 )); then bien "ya tiene swap ($(( swap_kb / 1024 )) MB): no se toca"; exit 0; fi
-    if (( mem_mb >= 2000 )); then bien "con $mem_mb MB de memoria no hace falta swap"; exit 0; fi
     archivo=${ESTUDIO_SWAPFILE:-/swapfile}
+    fstab=${ESTUDIO_FSTAB:-/etc/fstab}
+    if (( swap_kb > 0 )); then
+      # La del kit, encendida pero cortada antes de apuntarla: sin su línea
+      # se perdería al reiniciar.
+      if es_del_kit swap && [[ -e "$archivo" ]] && ! grep -qs "^$archivo " "$fstab"; then
+        printf '%s none swap sw 0 0\n' "$archivo" >> "$fstab"
+        bien "swap en $archivo, ahora también tras reiniciar (había quedado a medias)"; exit 0
+      fi
+      bien "ya tiene swap ($(( swap_kb / 1024 )) MB): no se toca"; exit 0
+    fi
+    # «2 GB o menos»: un VPS de 2 GB dice unos 1950 MB.
+    if (( mem_mb > 2100 )); then bien "con $mem_mb MB de memoria no hace falta swap"; exit 0; fi
     tam_mb=$(( mem_mb < 1500 ? 2048 : 1024 ))
     libre_mb=$(df -Pm "$(dirname "$archivo")" | awk 'NR == 2 {print $4}')
     if (( libre_mb < tam_mb + 2048 )); then
       nota "sólo hay $libre_mb MB libres en disco: no se crea swap (construir puede quedarse sin memoria)"; exit 0
     fi
-    fstab=${ESTUDIO_FSTAB:-/etc/fstab}
     if [[ -e "$archivo" ]] && es_del_kit swap; then
       # Lo dejó el kit y el corte llegó antes de encenderlo.
       swapon "$archivo"

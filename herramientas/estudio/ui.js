@@ -747,7 +747,7 @@
     } else if (paso === 'contrasena' && srv) {
       cuerpo.appendChild(parrafo('Pega la contraseña de root que te dio tu proveedor al crear «' + srv.nombre + '» (en su panel o en el correo de bienvenida).'));
       const f = document.createElement('form'); f.className = 'pub-form';
-      const i = document.createElement('input'); i.type = 'password'; i.name = 'contrasena'; i.autocomplete = 'off';
+      const i = campoSecreto(); i.name = 'contrasena';
       i.placeholder = 'Contraseña de root'; i.setAttribute('aria-label', 'Contraseña de root');
       f.appendChild(i);
       f.appendChild(parrafo('La uso una sola vez, para dejar tu llave en el servidor. No se guarda en ningún sitio y Claude no la ve.', 'chico sub'));
@@ -817,6 +817,16 @@
     pintarPaso(t);
   }
 
+  // Un secreto suyo: texto tapado y no `type=password`. Chrome y Edge no hacen
+  // caso de autocomplete=off en un campo de contraseña y ofrecen guardarla en
+  // su almacén: la de root acabaría en el disco (revisor, 28-nov).
+  function campoSecreto() {
+    const i = document.createElement('input');
+    i.type = 'text'; i.className = 'secreto'; i.autocomplete = 'off'; i.spellcheck = false;
+    i.setAttribute('autocapitalize', 'off'); i.setAttribute('data-1p-ignore', ''); i.setAttribute('data-lpignore', 'true');
+    return i;
+  }
+
   // ── un dato suyo que va directo a su servidor (la tarjeta «valor») ──
   function pintarValor(ev) {
     const m = nuevoMsg('claude');
@@ -826,7 +836,7 @@
     $('.t', c).textContent = ev.titulo || 'Pega aquí tu dato';
     if (ev.texto) $('.t', c).after(parrafo(ev.texto));
     const f = $('form', c);
-    const i = document.createElement('input'); i.type = 'password'; i.autocomplete = 'off'; i.placeholder = 'Pégalo aquí'; i.setAttribute('aria-label', ev.clave || 'valor');
+    const i = campoSecreto(); i.placeholder = 'Pégalo aquí'; i.setAttribute('aria-label', ev.clave || 'valor');
     f.appendChild(i);
     f.appendChild(parrafo('Va directo al .env de tu servidor: no se guarda aquí y Claude no lo ve.', 'chico sub'));
     const enviar = document.createElement('button'); enviar.className = 'cta'; enviar.textContent = 'Guardar en mi servidor'; f.appendChild(enviar);

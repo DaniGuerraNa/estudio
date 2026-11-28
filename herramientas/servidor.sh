@@ -32,7 +32,7 @@ shift 2 || { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 
 # Sin túneles, sin orden local y sin proxy, diga lo que diga ~/.ssh/config:
 # a su servidor se va derecho y a nada más.
-SSH=(ssh -T -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=accept-new
+SSH=(ssh -T -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=accept-new -o ControlMaster=no -o ControlPath=none
      -o ClearAllForwardings=yes -o PermitLocalCommand=no -o ProxyCommand=none)
 
 # Comillas simples de POSIX para cada argumento: lo que viaja es texto que la
@@ -98,6 +98,7 @@ case "$orden" in
         rm -f "$salida"
         echo "✗ en tu servidor ya hay una versión de «$1» que no sale de este proyecto: la quitaste y rehiciste el proyecto, o es otra app con el mismo nombre." >&2
         echo "  Si es esta misma app: publicar $1 --desde-cero la reemplaza, sin tocar su .env ni sus datos." >&2
+        echo "  Si es otra: ponle otro nombre. --desde-cero arrancaría la nueva sobre los datos de la otra." >&2
         exit 3
       fi
       rm -f "$salida"; exit 1

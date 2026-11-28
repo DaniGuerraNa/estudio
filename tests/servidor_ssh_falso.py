@@ -41,7 +41,11 @@ class Servidor(asyncssh.SSHServer):
 
     # Con `--contrasena`, como un VPS recién creado: root entra con la que dio
     # el proveedor. Con `--caducada`, además pide cambiarla al entrar.
+    # Y como un sshd, deja de ofrecerla si su `sshd_config.d` lo dice.
     def password_auth_supported(self) -> bool:
+        conf = self.casa.parent / "sshd_config.d" / "00-estudio-sin-contrasena.conf"
+        if conf.is_file() and "PasswordAuthentication no" in conf.read_text():
+            return False
         return self.contrasena is not None
 
     def validate_password(self, username: str, password: str) -> bool:

@@ -389,6 +389,9 @@ exit 0""",
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("quedó a medias; la termino", r.stdout)
         self.assertIn("dpkg --configure -a", self.apt())
+        # Arreglar dependencias nunca a costa de quitar algo suyo.
+        arreglo = [l for l in self.apt().splitlines() if " -f install" in l]
+        self.assertTrue(arreglo and all("--no-remove" in l for l in arreglo), self.apt())
         self.assertIn("lo completo", r.stdout)
         self.assertTrue((self.tmp / "compose").exists())
         # Y una tercera vez, ya no hay nada que hacer.
@@ -512,6 +515,29 @@ class TestSwap(ConRaiz):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("había quedado a medias", r.stdout)
         self.assertIn(f"{self.archivo} none swap sw 0 0", self.fstab.read_text())
+
+    def test_la_del_kit_encendida_pero_cortada_antes_de_fstab_se_apunta(self):
+        self.memoria(960, 0)
+        self.assertEqual(self.orden("instalar.sh", "swap").returncode, 0)
+        # El corte llegó entre swapon y fstab: ya está encendida.
+        self.fstab.write_text("UUID=x / ext4 defaults 0 1\n")
+        self.memoria(960, 2048)
+        r = self.orden("instalar.sh", "swap")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("tras reiniciar", r.stdout)
+        self.assertEqual(self.fstab.read_text().count(f"{self.archivo} none swap"), 1)
+        # Y la que no es del kit, aunque no esté en fstab, no se apunta.
+        (self.raiz / ".del-kit" / "swap").unlink()
+        self.fstab.write_text("UUID=x / ext4 defaults 0 1\n")
+        self.assertIn("no se toca", self.orden("instalar.sh", "swap").stdout)
+        self.assertNotIn("swap", self.fstab.read_text())
+
+    def test_un_vps_de_2_gb_tambien_la_recibe(self):
+        # Un «2 GB» del proveedor dice unos 1950 MB.
+        self.memoria(1950, 0)
+        r = self.orden("instalar.sh", "swap")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("swap de 1024 MB", r.stdout)
 
 
 class TestEnvFijar(ConRaiz):
@@ -1123,17 +1149,79 @@ class TestConLaContrasenaDelProveedor(unittest.TestCase):
         self.assertFalse(servidores.cerrar_contrasena("estudio-mi-vps")[0])
         self.assertFalse(list(self.sshd_d.iterdir()))
         self.assertTrue(servidores.poner_con_contrasena("estudio-mi-vps", self.CONTRASENA)[0])
-        for nombre, cuerpo in (("sshd", "exit 0"), ("systemctl", "exit 0")):
+        gana = '[ "$1" = -T ] && echo "passwordauthentication no"; exit 0'
+        for nombre, cuerpo in (("sshd", gana), ("systemctl", "exit 0")):
             (self.bin / nombre).write_text(f"#!/bin/sh\n{cuerpo}\n")
             (self.bin / nombre).chmod(0o755)
+        self.assertTrue(servidores._ofrece_contrasena("estudio-mi-vps"))
         hecho, motivo = servidores.cerrar_contrasena("estudio-mi-vps")
         self.assertTrue(hecho, motivo)
         conf = (self.sshd_d / "00-estudio-sin-contrasena.conf").read_text()
         self.assertIn("PasswordAuthentication no", conf)
-        # Si sshd no lo valida, se quita y lo dice.
+        # Medido: el servidor ya no la ofrece, y la contraseña ya no entra.
+        self.assertFalse(servidores._ofrece_contrasena("estudio-mi-vps"))
+        self.assertFalse(servidores.poner_con_contrasena("estudio-mi-vps", self.CONTRASENA)[0])
+        self.assertTrue(servidores.comprobar("estudio-mi-vps")[0])
+        # Si otra regla manda (sshd -T sigue diciendo yes), se quita y lo dice.
         (self.sshd_d / "00-estudio-sin-contrasena.conf").unlink()
+        (self.bin / "sshd").write_text('#!/bin/sh\n[ "$1" = -T ] && echo "passwordauthentication yes"; exit 0\n')
+        hecho, motivo = servidores.cerrar_contrasena("estudio-mi-vps")
+        self.assertFalse(hecho)
+        self.assertIn("otra regla manda", motivo)
+        self.assertFalse(list(self.sshd_d.iterdir()))
+        # Si sshd no lo valida, se quita y lo dice.
         (self.bin / "sshd").write_text("#!/bin/sh\nexit 1\n")
         hecho, motivo = servidores.cerrar_contrasena("estudio-mi-vps")
         self.assertFalse(hecho)
         self.assertIn("no aceptó", motivo)
         self.assertFalse(list(self.sshd_d.iterdir()))
+
+    def test_si_tras_cerrarla_el_servidor_aun_la_ofrece_no_dice_hecho(self):
+        # El archivo va a otra carpeta que el sshd (falso) no lee: como un
+        # servidor que necesita reiniciarse para hacerle caso.
+        otro = self.tmp / "otro-sshd"
+        otro.mkdir()
+        os.environ["ESTUDIO_SSHD_DIR"] = str(otro)
+        self.arrancar("--contrasena", self.CONTRASENA)
+        self.assertTrue(servidores.poner_con_contrasena("estudio-mi-vps", self.CONTRASENA)[0])
+        (self.bin / "sshd").write_text('#!/bin/sh\n[ "$1" = -T ] && echo "passwordauthentication no"; exit 0\n')
+        (self.bin / "systemctl").write_text("#!/bin/sh\nexit 0\n")
+        for f in ("sshd", "systemctl"):
+            (self.bin / f).chmod(0o755)
+        hecho, motivo = servidores.cerrar_contrasena("estudio-mi-vps")
+        self.assertFalse(hecho)
+        self.assertIn("todavía acepta contraseñas", motivo)
+
+    def test_su_llave_no_se_pega_a_la_ultima_si_el_archivo_no_acaba_en_salto(self):
+        self.arrancar("--contrasena", self.CONTRASENA)
+        casa = self.tmp / "vps" / "home" / ".ssh"
+        casa.mkdir(parents=True, exist_ok=True)
+        (casa / "authorized_keys").write_text("ssh-ed25519 AAAAotra la-del-proveedor")
+        self.assertTrue(servidores.poner_con_contrasena("estudio-mi-vps", self.CONTRASENA)[0])
+        lineas = (casa / "authorized_keys").read_text().splitlines()
+        self.assertEqual(lineas[0], "ssh-ed25519 AAAAotra la-del-proveedor")
+        self.assertEqual(lineas[1], servidores.publica("estudio-mi-vps").strip())
+        self.assertTrue(servidores.comprobar("estudio-mi-vps")[0])
+
+    def test_si_entra_pero_no_puede_dejar_la_llave_no_dice_que_la_contrasena_esta_mal(self):
+        self.arrancar("--contrasena", self.CONTRASENA)
+        casa = self.tmp / "vps" / "home"
+        casa.mkdir(parents=True, exist_ok=True)
+        (casa / ".ssh").write_text("un archivo donde iría la carpeta")
+        entra, motivo = servidores.poner_con_contrasena("estudio-mi-vps", self.CONTRASENA)
+        self.assertFalse(entra)
+        self.assertIn("entré con la contraseña", motivo)
+        self.assertNotIn("no entró", motivo)
+        self.sin_rastro()
+
+    def test_una_carpeta_de_una_vez_vieja_se_barre_y_una_reciente_no(self):
+        self.ssh.mkdir(mode=0o700, parents=True, exist_ok=True)
+        vieja = self.ssh / ".estudio-una-vez-viejo"
+        reciente = self.ssh / ".estudio-una-vez-reciente"
+        for d in (vieja, reciente):
+            d.mkdir()
+        os.utime(vieja, (time.time() - 3600, time.time() - 3600))
+        self.arrancar("--contrasena", self.CONTRASENA)
+        servidores.poner_con_contrasena("estudio-mi-vps", "otra-cosa")
+        self.assertFalse(vieja.exists())
+        self.assertTrue(reciente.exists())
