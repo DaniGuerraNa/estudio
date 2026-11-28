@@ -461,6 +461,44 @@ class TestSeguridad(ConServidor):
         self.assertNotIn("secreta", crudo)
 
 
+class TestPublicacion(ConServidor):
+    """C-0517: lo que el hub necesita para publicar, y lo que la sesión de
+    publicar deja escrito. Sólo el alias del servidor, nunca su IP."""
+    EXTRA = {"ESTUDIO_HUB": "http://127.0.0.1:8787"}
+
+    def test_la_ruta_de_publicar_da_la_carpeta_y_si_trabaja(self):
+        datos = self.srv.json(self.api("publicacion"))
+        self.assertEqual(datos, {"carpeta": str((self.tmp / "app").resolve()), "trabajando": False, "publicacion": None})
+
+    def test_la_ruta_de_publicar_no_la_lee_otro_nombre(self):
+        codigo, _ = self.srv.get(self.api("publicacion"), {"Host": "malo.ejemplo:%d" % self.srv.puerto})
+        self.assertEqual(codigo, 403)
+
+    def test_la_orden_publicacion_apunta_alias_estado_y_url(self):
+        r = self.srv.orden("publicacion", "--proyecto", str(self.tmp / "app"), "--servidor", "estudio-mi-vps",
+                           "--estado", "publicada", "--url", "https://pedidos.ejemplo.org")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        pub = self.estado()["publicacion"]
+        self.assertEqual((pub["servidor"], pub["estado"], pub["url"]), ("estudio-mi-vps", "publicada", "https://pedidos.ejemplo.org"))
+        self.assertEqual(self.srv.json(self.api("publicacion"))["publicacion"]["servidor"], "estudio-mi-vps")
+
+    def test_una_ip_o_algo_raro_no_es_un_alias(self):
+        for malo in ("203.0.113.7 ", "root@203.0.113.7", "-oProxyCommand=id", "Mi VPS"):
+            r = self.srv.orden("publicacion", "--proyecto", str(self.tmp / "app"), "--servidor", malo, "--estado", "preparando")
+            self.assertNotEqual(r.returncode, 0, malo)
+        self.assertIsNone(self.estado()["publicacion"])
+
+    def test_el_enlace_al_hub_es_un_get_a_su_pantalla(self):
+        self.assertEqual(self.estado()["hub_publicar"], f"http://127.0.0.1:8787/estudio?publicar={self.pid}")
+
+
+class TestSinHub(ConServidor):
+    EXTRA = {"ESTUDIO_HUB": "http://otra.web:8787"}
+
+    def test_un_hub_que_no_es_de_esta_maquina_no_se_enlaza(self):
+        self.assertIsNone(self.estado()["hub_publicar"])
+
+
 class TestUso(unittest.TestCase):
     def test_sin_ninguna_medida_no_hay_numero(self):
         with mock.patch.dict(os.environ, {"ESTUDIO_USO": "/no/existe.json"}):
@@ -525,11 +563,40 @@ class TestPermisos(unittest.TestCase):
 
     def test_no_puede_tocar_sus_propios_permisos_ni_git(self):
         prohibidos = estudio.ajustes_claude()["permissions"]["deny"]
-        for regla in ("Edit(./.claude/**)", "Write(./.claude/**)", "Edit(./.git/**)", "Write(./.git/**)", "Bash(git push:*)"):
+        for regla in ("Edit(./.claude/**)", "Write(./.claude/**)", "Edit(./.git/**)", "Write(./.git/**)"):
             self.assertIn(regla, prohibidos)
 
-    def test_cada_turno_lleva_los_mismos_permisos(self):
-        self.assertEqual(estudio.ajustes_claude(), estudio.ajustes_turno())
+    def test_cada_turno_lleva_los_del_proyecto_y_ademas_niega_publicar(self):
+        """C-0517: `git push` sale del settings.json —en la sesión de publicar
+        del hub un deny no se puede aprobar— y se niega en cada turno, junto
+        con ssh y scp: desde el chat del estudio no se publica."""
+        base, turno = estudio.ajustes_claude(), estudio.ajustes_turno()
+        self.assertEqual(base["permissions"]["allow"], turno["permissions"]["allow"])
+        self.assertTrue(set(base["permissions"]["deny"]) <= set(turno["permissions"]["deny"]))
+        for regla in ("Bash(git push:*)", "Bash(ssh:*)", "Bash(scp:*)"):
+            self.assertIn(regla, turno["permissions"]["deny"])
+            self.assertNotIn(regla, base["permissions"]["deny"])
+
+    def test_un_proyecto_viejo_pierde_solo_el_deny_de_git_push(self):
+        with tempfile.TemporaryDirectory() as d:
+            ruta = Path(d)
+            (ruta / ".claude").mkdir()
+            viejo = {"permissions": {"allow": ["Bash(ls:*)"], "deny": ["Bash(sudo:*)", "Bash(git push:*)", "Read(./secreto)"]},
+                     "otra": 1}
+            (ruta / ".claude/settings.json").write_text(json.dumps(viejo))
+            estudio.Proyecto(ruta).refrescar_del_kit()
+            nuevo = json.loads((ruta / ".claude/settings.json").read_text())
+            self.assertEqual(nuevo["permissions"]["deny"], ["Bash(sudo:*)", "Read(./secreto)"])
+            self.assertEqual(nuevo["permissions"]["allow"], ["Bash(ls:*)"])
+            self.assertEqual(nuevo["otra"], 1)
+
+    def test_un_settings_que_no_se_entiende_no_se_toca(self):
+        with tempfile.TemporaryDirectory() as d:
+            ruta = Path(d)
+            (ruta / ".claude").mkdir()
+            (ruta / ".claude/settings.json").write_text("{esto no es json")
+            estudio.Proyecto(ruta).refrescar_del_kit()
+            self.assertEqual((ruta / ".claude/settings.json").read_text(), "{esto no es json")
 
     def test_un_proyecto_python_con_venv_y_uno_de_node_no_se_frenan(self):
         permitidos = estudio.ajustes_claude()["permissions"]["allow"]
@@ -895,7 +962,7 @@ class TestNuevo(unittest.TestCase):
             self.assertIn(str(RAIZ), claude_md)
             self.assertNotIn("@", claude_md.replace("@anthropic", ""))
             ajustes = json.loads((app / ".claude/settings.json").read_text())
-            self.assertIn("Bash(git push:*)", ajustes["permissions"]["deny"])
+            self.assertNotIn("Bash(git push:*)", ajustes["permissions"]["deny"])  # va en cada turno (C-0517)
             self.assertIn("Bash(docker compose down -v:*)", ajustes["permissions"]["deny"])
             self.assertTrue((app / ".claude/skills/estudio/SKILL.md").exists())
             self.assertIn(".env", (app / ".gitignore").read_text().splitlines())

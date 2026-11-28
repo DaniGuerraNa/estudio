@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# El gancho del repositorio de una app: al recibir la rama main, deja el
+# código en app/ y la levanta. Lo que imprime le llega a quien hizo el push.
+#
+#   (lo llama git, por el post-receive que escribe preparar-app.sh)
+set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/comun.sh"
+
+app="${1:-}"
+validar_app "$app"
+d=$(carpeta_app "$app")
+
+main=0
+while read -r _ nuevo ref; do
+  if [[ "$ref" == refs/heads/main ]]; then
+    if [[ "$nuevo" =~ ^0+$ ]]; then
+      mal "se borró la rama main: la app sigue como estaba"
+    else
+      main=1
+    fi
+  fi
+done
+if [[ "$main" == 0 ]]; then
+  nota "sólo se publica la rama main; no se cambia nada"
+  exit 0
+fi
+
+# `checkout -f` y no un clon: el .env (fuera de git) se queda donde está.
+git --git-dir="$d/repo.git" --work-tree="$d/app" checkout -q -f main
+bien "código de main en $d/app ($(git --git-dir="$d/repo.git" rev-parse --short main))"
+bash "$KIT_SERVIDOR/construir.sh" "$app"

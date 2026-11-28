@@ -19,6 +19,7 @@ con `python3 estudio.py servir` y nada más.
     estudio.py tarjeta  --tipo revisa|decide|elige --titulo … --texto … [...]   (la usa Claude)
     estudio.py pagina   --id … --titulo … [--icono …] [--grupo …]               (la usa Claude)
     estudio.py iteracion --titulo … --etapa definir|maqueta|construir|cierre      (la usa Claude)
+    estudio.py publicacion --servidor <alias> --estado …                         (la usa Claude al publicar)
 """
 
 from __future__ import annotations
@@ -45,7 +46,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-VERSION = "0.9"
+VERSION = "0.10"
 ESTE = Path(__file__).resolve()
 KIT = ESTE.parent.parent
 ESTATICOS = ESTE.parent / "estudio"
@@ -134,12 +135,23 @@ _NO_CONCEDIBLE = re.compile(r"[;&|`<>\n]|\$\(")
 #: procesos. Quien construye no tiene por qué saber qué hacen.
 _NUNCA_CON_BOTON = {"rm", "rmdir", "sudo", "su", "chmod", "chown", "dd", "mkfs", "kill", "pkill", "killall",
                     "shutdown", "reboot", "git", "curl", "wget", "ssh", "scp"}
+# 🔴 `git push` no está aquí sino en `PROHIBIDOS_TURNO` (C-0517): un `deny`
+# del settings.json vale también en la sesión de publicar del hub, que es
+# interactiva, y ahí no se puede aprobar. En los turnos del estudio (`-p`)
+# sigue negado: publicar no se hace desde el chat.
 PROHIBIDOS = [
-    "Bash(rm -rf:*)", "Bash(sudo:*)", "Bash(git push:*)", "Bash(git reset --hard:*)",
+    "Bash(rm -rf:*)", "Bash(sudo:*)", "Bash(git reset --hard:*)",
     "Bash(docker compose down -v:*)", "Bash(docker compose down --volumes:*)",
     # Ni sus propios permisos ni la historia de git: tocarlos sería saltarse lo de arriba.
     "Edit(./.claude/**)", "Write(./.claude/**)", "Edit(./.git/**)", "Write(./.git/**)",
 ]
+#: Lo que se niega además en cada turno del estudio, y no en el proyecto.
+PROHIBIDOS_TURNO = ["Bash(git push:*)", "Bash(ssh:*)", "Bash(scp:*)"]
+#: El alias de ~/.ssh/config de su servidor: un puntero, nunca la IP (C-0517).
+ALIAS_VALIDO = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+ESTADOS_PUBLICACION = ("preparando", "publicada", "fallo", "quitada")
+#: Dónde está el hub que publica, si lo hay: sólo en esta máquina.
+HUB_VALIDO = re.compile(r"^http://(127\.0\.0\.1|localhost):\d{1,5}$")
 PLAZO_POR_OMISION_MIN = 30
 #: Lo que se le deja a `claude -p` para salir solo tras su `result`.
 SEGUNDOS_TRAS_RESULTADO = 5
@@ -322,6 +334,7 @@ ESTADO_BASE = {
     "version_claude": None,
     "limite": None,
     "uso_visto": None,            # el uso semanal que trajo el último turno, si lo trae
+    "publicacion": None,          # {servidor, estado, url, nota, momento}: sólo el alias, nunca la IP
 }
 
 
@@ -361,6 +374,17 @@ class Proyecto:
             lineas = ignorar.read_text(encoding="utf-8").splitlines()
             if "estudio/app.log" not in lineas:
                 escribir_atomico(ignorar, "\n".join(lineas + ["estudio/app.log"]) + "\n")
+        ajustes = self.ruta / ".claude/settings.json"
+        if ajustes.is_file():
+            # Los proyectos de antes de la 0.10 negaban `git push` en su
+            # settings.json, y en la sesión de publicar del hub un `deny` no se
+            # puede aprobar (C-0517). Sólo se quita esa regla: lo demás es suyo.
+            with contextlib.suppress(ValueError, OSError, AttributeError, TypeError):
+                datos = json.loads(ajustes.read_text(encoding="utf-8"))
+                deny = datos["permissions"]["deny"]
+                if "Bash(git push:*)" in deny:
+                    datos["permissions"]["deny"] = [r for r in deny if r != "Bash(git push:*)"]
+                    escribir_atomico(ajustes, json.dumps(datos, ensure_ascii=False, indent=2) + "\n")
         claude_md = self.ruta / "CLAUDE.md"
         if claude_md.is_file():
             texto = claude_md.read_text(encoding="utf-8")
@@ -597,7 +621,30 @@ def vista_estado(p: Proyecto) -> dict:
         "decidido": [{"que": k, "valor": v} for k, v in decidido.items() if k][-8:],
         "permitidos": list(e.get("permitidos") or []),
         "n_respuestas": len(respuestas), "ultimo_n": eventos[-1]["n"] if eventos else 0,
+        "publicacion": vista_publicacion(e.get("publicacion")), "hub_publicar": enlace_al_hub(p),
     }
+
+
+def hub() -> str | None:
+    """El hub de esta máquina (`ESTUDIO_HUB`), si se le dijo al instalar."""
+    valor = (os.environ.get("ESTUDIO_HUB") or "").strip().rstrip("/")
+    return valor if HUB_VALIDO.match(valor) else None
+
+
+def enlace_al_hub(p: Proyecto) -> str | None:
+    """Donde se publica este proyecto: la pantalla Estudio del hub (C-0517).
+
+    🔴 Un enlace y nada más: el estudio no le hace POST al hub. Publicar abre
+    una sesión de Claude en el hub que pide permiso para cada orden, y eso lo
+    decide ella allí."""
+    base = hub()
+    return f"{base}/estudio?publicar={p.id}" if base and p.id and ID_VALIDO.match(p.id) else None
+
+
+def vista_publicacion(pub) -> dict | None:
+    if not isinstance(pub, dict) or not ALIAS_VALIDO.match(str(pub.get("servidor") or "")):
+        return None
+    return {k: pub.get(k) for k in ("servidor", "estado", "url", "nota", "momento")}
 
 
 # ── lo que ella manda ──────────────────────────────────────────────────────
@@ -1320,6 +1367,7 @@ def ajustes_turno(p: "Proyecto | None" = None) -> dict:
     # permisos viajan también en cada turno con --settings. Y con ellos las
     # órdenes que quien construye concedió con «Permitir», exactas.
     a = ajustes_claude()
+    a["permissions"]["deny"] += PROHIBIDOS_TURNO
     if p is not None:
         # Las mismas órdenes del entorno con la ruta absoluta del proyecto:
         # Claude Code prefiere rutas absolutas y no casaban con `.venv/…`.
@@ -1560,6 +1608,13 @@ class Manejador(BaseHTTPRequestHandler):
             return self._json(p.eventos(desde))
         if resto == "/api/respuestas":
             return self._json(p.respuestas())
+        if resto == "/api/publicacion":
+            # Lo que el hub necesita para abrir la sesión de publicar en su
+            # carpeta (C-0517). La única respuesta con una ruta: el hub no la
+            # pinta, y otra web no puede leerla (sin CORS, y `Host` validado).
+            e = p.leer_estado()
+            return self._json({"carpeta": str(p.ruta), "trabajando": bool(e.get("turno")),
+                               "publicacion": vista_publicacion(e.get("publicacion"))})
         if resto.startswith("/paginas/"):
             archivo = p.ruta_pagina(resto[len("/paginas/"):])
             if not archivo:
@@ -2035,6 +2090,19 @@ def orden_iteracion(a) -> None:
     print("Iteración apuntada.")
 
 
+def orden_publicacion(a) -> None:
+    """Dónde y cómo quedó publicada: la escribe la sesión de publicar del hub."""
+    if not ALIAS_VALIDO.match(a.servidor or ""):
+        raise SystemExit("--servidor: el alias de ~/.ssh/config (minúsculas, números, punto y guion), nunca una IP")
+    if a.url and not re.match(r"^https?://[A-Za-z0-9.-]+(:\d{1,5})?(/[^\s]*)?$", a.url):
+        raise SystemExit("--url: la dirección donde se abre la app, con http:// o https://")
+    p = proyecto_desde(a.proyecto)
+    nota = (a.nota or "").strip()[:300] or None
+    p.cambiar(lambda e: e.update(publicacion={"servidor": a.servidor, "estado": a.estado, "url": a.url,
+                                              "nota": nota, "momento": ahora()}))
+    print("Publicación apuntada en el estudio.")
+
+
 def main(argv=None) -> None:
     ap = argparse.ArgumentParser(prog="estudio.py", description="El estudio: hablar con Claude y revisar en visual.")
     sub = ap.add_subparsers(dest="orden", required=True)
@@ -2082,6 +2150,12 @@ def main(argv=None) -> None:
     s.add_argument("--proyecto")
     s.add_argument("--orden", dest="comando", help="p. ej. \".venv/bin/python manage.py runserver 127.0.0.1:8000 --noreload\"")
     s.add_argument("--puerto", type=int)
+    s = sub.add_parser("publicacion", help="dónde quedó publicada la app (la usa la sesión de publicar)")
+    s.add_argument("--proyecto")
+    s.add_argument("--servidor", required=True, help="el alias de ~/.ssh/config, nunca la IP")
+    s.add_argument("--estado", choices=ESTADOS_PUBLICACION, required=True)
+    s.add_argument("--url")
+    s.add_argument("--nota")
     a = ap.parse_args(argv)
 
     if a.orden == "servir":
@@ -2109,6 +2183,8 @@ def main(argv=None) -> None:
         orden_app(a)
     elif a.orden == "captura":
         orden_captura(a)
+    elif a.orden == "publicacion":
+        orden_publicacion(a)
 
 
 if __name__ == "__main__":
