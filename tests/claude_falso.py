@@ -7,6 +7,7 @@ Palabras que cambian lo que hace, si van en el mensaje:
   LENTO    se queda esperando un minuto a mitad de turno (para matarlo)
   PERMISO  el resultado trae un permission_denials
   PIDE     igual, con una orden que se puede conceder (make build)
+  INTERNET WebFetch negado tres veces y un curl con ; en la URL
   TARJETA  usa la orden del estudio ($ESTUDIO_CLI) para dejar una tarjeta
   ERROR    el resultado es is_error
   PASOS    dos órdenes con su descripción, con una pausa entre ellas
@@ -69,6 +70,11 @@ emitir({"type": "assistant", "message": {"content": [{"type": "text", "text": "L
 negados = [{"tool_name": "Bash", "tool_use_id": "t1", "tool_input": {"command": "git push origin main"}}] if "PERMISO" in entrada else []
 if "PIDE" in entrada:
     negados.append({"tool_name": "Bash", "tool_use_id": "t2", "tool_input": {"command": "make build"}})
+if "INTERNET" in entrada:
+    # 29-nov: WebFetch tres veces y un curl con & en la URL, como en su chat.
+    for i in range(3):
+        negados.append({"tool_name": "WebFetch", "tool_use_id": f"w{i}", "tool_input": {"url": "https://nominatim.openstreetmap.org/search?q=x&format=json"}})
+    negados.append({"tool_name": "Bash", "tool_use_id": "c1", "tool_input": {"command": 'curl -s "https://router.project-osrm.org/route/v1/driving/-89.5,21.0;-89.6,20.9?overview=false"'}})
 emitir({"type": "result", "subtype": "success", "is_error": "ERROR" in entrada, "result": "Fallo simulado" if "ERROR" in entrada else "Listo",
         "session_id": sid, "total_cost_usd": 0.01, "usage": uso,
         "modelUsage": {modelo: {"contextWindow": 200000, "inputTokens": 6}}, "permission_denials": negados})

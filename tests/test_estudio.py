@@ -221,7 +221,7 @@ class TestTurnos(ConServidor):
         self.mandar("haz PERMISO")
         self.esperar_fin_de_turno()
         avisos = [e["texto"] for e in self.eventos() if e["tipo"] == "aviso"]
-        self.assertTrue(any("git push origin main" in a and "no tiene permiso" in a for a in avisos), avisos)
+        self.assertTrue(any("git push origin main" in a and "no se permite desde aquí" in a for a in avisos), avisos)
 
     def test_una_orden_negada_se_concede_con_permitir_y_viaja_en_el_turno_siguiente(self):
         # 27-nov: Claude se frenaba y pedía editar .claude/settings.json.
@@ -237,6 +237,34 @@ class TestTurnos(ConServidor):
         self.assertIn("Te di permiso", ultima["stdin"])
         ajustes = json.loads(ultima["args"][ultima["args"].index("--settings") + 1])
         self.assertIn("Bash(make build)", ajustes["permissions"]["allow"])
+
+    def test_consultar_internet_se_concede_con_un_boton_y_curl_no_promete_ninguno(self):
+        # 29-nov: su Claude probó WebFetch y curl a un servicio de mapas; no salía
+        # ningún botón, el aviso hablaba de «publicar y borrar» y Claude le
+        # prometía un «Permitir» que no existía.
+        self.mandar("haz INTERNET")
+        self.esperar_fin_de_turno()
+        avisos = [e for e in self.eventos() if e["tipo"] == "aviso"]
+        web = [a for a in avisos if a.get("permiso") == estudio.INTERNET]
+        self.assertEqual(len(web), 3, avisos)
+        self.assertIn("consultar páginas de internet", web[0]["texto"])
+        curl = [a for a in avisos if "curl" in a["texto"]]
+        self.assertEqual(len(curl), 1)
+        self.assertIsNone(curl[0].get("permiso"))
+        self.assertIn("no se permite desde aquí", curl[0]["texto"])
+        self.assertNotIn("publicar y borrar", curl[0]["texto"])
+        codigo, _ = self.srv.post(self.api("permitir"), {"orden": estudio.INTERNET})
+        self.assertEqual(codigo, 200)
+        self.esperar_fin_de_turno(llamadas=2)
+        ultima = self.srv.llamadas()[-1]
+        self.assertIn("consultar páginas de internet", ultima["stdin"])
+        ajustes = json.loads(ultima["args"][ultima["args"].index("--settings") + 1])
+        self.assertIn("WebFetch", ajustes["permissions"]["allow"])
+        self.assertIn("WebSearch", ajustes["permissions"]["allow"])
+        self.assertFalse(any(r.startswith("Bash(consultar") for r in ajustes["permissions"]["allow"]))
+        # curl sigue sin concederse, ni a mano.
+        codigo, _ = self.srv.post(self.api("permitir"), {"orden": curl[0]["texto"]})
+        self.assertEqual(codigo, 400)
 
     def test_permitir_solo_concede_lo_que_se_nego_aqui_y_nunca_lo_peligroso(self):
         self.mandar("haz PERMISO")

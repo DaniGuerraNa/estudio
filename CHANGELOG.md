@@ -1,5 +1,17 @@
 # Cambios del kit estudio
 
+## 0.10.1 — 2026-11-29
+
+- **Consultar internet, con un botón.** Cuando Claude quiere leer una página
+  o una API pública (un mapa, una tarifa), el estudio te lo pide con
+  «Permitir», y vale para todo el proyecto. Antes no salía ningún botón y
+  Claude se quedaba pidiéndolo.
+- **Los avisos dicen la verdad.** Lo que no se permite desde aquí por
+  seguridad (curl, wget, borrar…) lo dice en llano y no promete ningún
+  botón: Claude busca otra forma. El mismo aviso repetido sale una sola vez,
+  con «×3».
+- Una dirección larga en un aviso ya no se sale del recuadro.
+
 ## 0.10 — 2026-11-28
 
 ### Qué tienes que hacer

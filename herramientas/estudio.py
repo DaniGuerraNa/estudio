@@ -51,7 +51,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 import servidores
 
-VERSION = "0.10"
+VERSION = "0.10.1"
 ESTE = Path(__file__).resolve()
 KIT = ESTE.parent.parent
 ESTATICOS = ESTE.parent / "estudio"
@@ -958,7 +958,7 @@ Cómo ejecutar órdenes aquí, para no frenarte con permisos: una orden por llam
 
 Publicar en su servidor se hace aquí, en este chat, con la skill `publicar-en-vps`. Si pide publicarla, pon la tarjeta del servidor con `{cli} servidor` (ahí agrega su servidor, pega su llave y lo comprueba) y espera a que pulse «Publicar en …»: su clic te abre el permiso de ese servidor, y te llega un mensaje del estudio con su alias. Sin ese mensaje no tienes permiso de entrar en ningún servidor: no lo pidas de otra forma. Con él, todo va por `bash {SERVIDOR_SH} <alias> <orden>`, una orden por llamada (ssh, scp, rsync y git push a pelo están negados siempre: el push lo hace `publicar`). Un dato que sólo tiene ella (la llave de un servicio de pagos, por ejemplo) se lo pides con `{cli} valor --clave CLAVE --texto "para qué es y dónde lo encuentra"`: lo pega en el chat y va directo a su servidor; tú no lo ves. Al empezar y al terminar, `{cli} publicacion --estado preparando|publicada|fallo|quitada [--url …]`. En local no hay .env que puedas leer ni escribir: la app arranca con valores de desarrollo por omisión y lo de verdad vive sólo en su servidor. Antes de preguntarle nada sobre publicar, `{cli} decisiones`: lo que ya contestó (dominio, copias, código) no se le vuelve a preguntar. Pregúntale con tarjeta (`tarjeta --tipo elige --clave dominio|copias|codigo`, con una opción «(Recomendada)») sólo lo que cuesta dinero o pide una cuenta suya; lo demás lo decides tú. Las copias de seguridad: `respaldo <app> programar` en su servidor, y `{cli} copias` pone la tarjeta donde elige dónde guardarlas fuera y conecta su Google Drive ella misma. Restaurar una copia o pasar al estudio la app que ya tenía piden su sí antes: `{cli} confirmar --que restaurar|adoptar --texto "…"`.
 
-Si una orden te sale sin permiso, no le pidas que edite .claude/settings.json ni nada de la computadora: el estudio le enseña la orden con un botón «Permitir», y si lo pulsa te llega un mensaje para que lo intentes otra vez. Dile en una línea qué orden es y para qué sirve, y espera."""
+Si una orden te sale sin permiso, no le pidas que edite .claude/settings.json ni nada de la computadora: el estudio le enseña la orden con un botón «Permitir», y si lo pulsa te llega un mensaje para que lo intentes otra vez. Dile en una línea qué orden es y para qué sirve, y espera. Pero el botón sólo sale para una orden simple (sin `;`, `&`, `|` ni redirecciones, aunque vayan dentro de comillas) y nunca para curl, wget, git, rm, sudo, ssh ni parecidas: con ésas no le prometas ningún botón, busca otra forma tú. Para consultar internet (una API pública, una página, un mapa) usa WebFetch o WebSearch, nunca curl ni wget: la primera vez el estudio le pide a ella permiso con un botón «Permitir», que vale para todo el proyecto. No repitas la misma petición negada una y otra vez: si se negó, espera a su permiso o cambia de camino."""
 
 
 def rotulo(nombre: str, entrada: dict, raiz: Path) -> str:
@@ -1034,6 +1034,24 @@ def rotulo_servidor(cmd: str) -> str | None:
     return None
 
 
+#: Consultar internet (sólo leer: WebFetch y WebSearch) se concede con un
+#: botón, por proyecto. `curl` y `wget` no: pueden mandar datos o bajar algo y
+#: ejecutarlo, y por eso siguen en `_NUNCA_CON_BOTON` (29-nov: su Claude probó
+#: `curl` a un servicio de mapas, no había botón, y le prometía uno).
+INTERNET = "consultar páginas de internet (sólo leer)"
+_HERRAMIENTAS_INTERNET = ("WebFetch", "WebSearch")
+
+
+def permiso_de(d: dict) -> str | None:
+    """Lo que el botón «Permitir» concedería para esta negativa, o None."""
+    if d.get("tool_name") in _HERRAMIENTAS_INTERNET:
+        return INTERNET
+    if d.get("tool_name") == "Bash":
+        orden = str((d.get("tool_input") or {}).get("command") or "").strip()
+        return orden if concedible(orden) else None
+    return None
+
+
 def aviso_de_permiso(d: dict) -> str:
     herramienta = d.get("tool_name", "algo")
     entrada = d.get("tool_input") or {}
@@ -1044,11 +1062,14 @@ def aviso_de_permiso(d: dict) -> str:
         que = f"{verbo} {Path(str(entrada['file_path'])).name}"
     else:
         que = f"usar {herramienta}"
+    if herramienta in _HERRAMIENTAS_INTERNET:
+        return ("Claude quiere consultar páginas de internet (sólo leerlas, no manda nada tuyo). "
+                "Si te parece bien, pulsa «Permitir»: vale para este proyecto y Claude sigue.")
     if herramienta == "Bash" and concedible(str(entrada.get("command", ""))):
         return (f"Claude quería {que} y no tiene permiso. Si te parece bien, pulsa «Permitir»: "
                 "vale sólo para esa orden y en este proyecto, y Claude sigue.")
-    return (f"Claude quería {que} y no tiene permiso; publicar y borrar los decides tú. "
-            "Si hace falta, te lo pedirá aquí con una tarjeta.")
+    return (f"Claude quería {que}, y eso no se permite desde aquí por seguridad. "
+            "No tienes que hacer nada: Claude buscará otra forma.")
 
 
 def proceso_es_nuestro(pid: int, marca: str, clave: str = "ESTUDIO_TURNO") -> bool:
@@ -1379,10 +1400,7 @@ class Atendedor:
             if d.get("session_id"):
                 p.cambiar(lambda e: e.update(session_id=d["session_id"]))
             for negado in d.get("permission_denials") or []:
-                orden = str((negado.get("tool_input") or {}).get("command") or "").strip() \
-                    if negado.get("tool_name") == "Bash" else ""
-                p.evento("sistema", "aviso", texto=aviso_de_permiso(negado),
-                         permiso=orden if concedible(orden) else None)
+                p.evento("sistema", "aviso", texto=aviso_de_permiso(negado), permiso=permiso_de(negado))
             if d.get("is_error") and sesion_perdida(d):
                 estado["sesion_perdida"] = True
             elif d.get("is_error"):
@@ -1605,8 +1623,11 @@ def ajustes_turno(p: "Proyecto | None" = None) -> dict:
         a["permissions"]["allow"].append(f"Read(/{p.ruta}/estudio/adjuntos/**)")
         # Lo concedido con «Permitir» pasa otra vez por `concedible`: la lista
         # vive en estado.json, y lo que no casa con eso no se convierte en regla.
-        a["permissions"]["allow"] += [f"Bash({o})" for o in p.leer_estado().get("permitidos") or []
-                                      if isinstance(o, str) and concedible(o)]
+        permitidos = p.leer_estado().get("permitidos") or []
+        a["permissions"]["allow"] += [f"Bash({o})" for o in permitidos
+                                      if isinstance(o, str) and o != INTERNET and concedible(o)]
+        if INTERNET in permitidos:
+            a["permissions"]["allow"] += list(_HERRAMIENTAS_INTERNET)
     return a
 
 
@@ -1647,13 +1668,16 @@ def permitir(p: "Proyecto", orden: str) -> dict:
     negadas = {ev.get("permiso") for ev in p.eventos() if ev.get("tipo") == "aviso"}
     if orden not in negadas:
         raise ValueError("Esa orden no la pidió Claude en este proyecto")
-    if not concedible(orden):
+    if orden != INTERNET and not concedible(orden):
         raise ValueError("Esa orden no se concede desde aquí")
     def poner(e):
         lista = e.setdefault("permitidos", [])
         if orden not in lista:
             lista.append(orden)
     p.cambiar(poner)
+    if orden == INTERNET:
+        return mandar_mensaje(p, "Te di permiso para consultar páginas de internet (WebFetch y WebSearch) en "
+                                 "este proyecto. Inténtalo otra vez con ellas y sigue.")
     return mandar_mensaje(p, f"Te di permiso para ejecutar «{orden}» en este proyecto. Inténtalo otra vez y sigue.")
 
 
