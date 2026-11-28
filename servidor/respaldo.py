@@ -606,6 +606,15 @@ def orden_restaurar(app: str, nombre: str) -> int:
                     esperar_base(c)
                     with tar.extractfile(b["archivo"]) as origen:
                         poner_volcado(c, b["tipo"], origen)
+                    if b["tipo"] == "postgres":
+                        # `pg_dumpall` trae las contraseñas de cuando se copió (de
+                        # la app vieja, si se adoptó): la de su .env de ahora, que
+                        # vive en el contenedor y no sale de él, vuelve a mandar.
+                        docker("exec", "-i", c["nombre"], "sh", "-c",
+                               '[ -n "$POSTGRES_PASSWORD" ] || exit 0; exec psql -q -v ON_ERROR_STOP=1 '
+                               '-v u="${POSTGRES_USER:-postgres}" -v pw="$POSTGRES_PASSWORD" '
+                               '-U "${POSTGRES_USER:-postgres}" -d postgres',
+                               entrada=b"ALTER ROLE :\"u\" WITH PASSWORD :'pw';\n")
                     bien(f"base «{b['servicio']}» restaurada")
             finally:
                 r = docker("compose", "-p", proyecto, "start")
