@@ -173,6 +173,30 @@ cuerpo=$(curl -fsS --max-time 10 "https://$dominio/" 2>/dev/null)
 grep -q "version 2" <<<"$cuerpo" && grep -q "API_KEY puesta" <<<"$cuerpo" \
   && bien "código nuevo y el .env intacto" || falla "tras el segundo push: «$cuerpo»"
 
+titulo "5b · copias de seguridad"
+rr() { ssh -o BatchMode=yes "$alias_" "$(printf '%q ' "$@")"; }
+visitas() { rr sh -c "wc -l < $RAIZ/$APP/app/datos/visitas" 2>/dev/null | tr -d ' '; }
+s respaldo "$APP" programar && bien "copia de cada noche programada" || falla "respaldo programar"
+rr systemctl list-timers --all --no-pager 2>/dev/null | grep -q "estudio" && bien "su temporizador está en systemd" \
+  || falla "no hay temporizador del estudio en systemctl list-timers"
+antes=$(visitas)
+s respaldo "$APP" ahora && bien "copia hecha ahora (visitas: $antes)" || falla "respaldo ahora"
+copia=$(s respaldo "$APP" lista 2>/dev/null | grep -oE "[a-z0-9-]+-[0-9]{8}T[0-9]{6}Z-[a-z-]+\.tar\.gz" | tail -1)
+[[ -n "$copia" ]] && bien "la copia está en la lista: $copia" || falla "respaldo lista no enseña la copia"
+for _ in 1 2 3; do curl -fsS --max-time 10 "https://$dominio/" >/dev/null 2>&1; done
+despues=$(visitas)
+[[ "$despues" -gt "$antes" ]] && bien "los datos cambiaron después de la copia ($despues)" || falla "las visitas no subieron ($antes → $despues)"
+s respaldo "$APP" restaurar "$copia" >/dev/null 2>&1 && falla "restauró sin su sí" || bien "sin su sí, restaurar no entra"
+permiso restaurar
+s respaldo "$APP" restaurar "$copia" && bien "restaurada con su sí" || falla "respaldo restaurar"
+sleep 5
+ahora_=$(visitas)
+[[ "$ahora_" -ge "$antes" && "$ahora_" -lt "$despues" ]] && bien "los datos volvieron a los de la copia ($ahora_)" \
+  || falla "tras restaurar: $ahora_ (copia $antes, después $despues)"
+curl -fsS --max-time 10 "https://$dominio/" | grep -q "API_KEY puesta" && bien "la app sigue contestando con su .env" \
+  || falla "la app no contesta tras restaurar"
+permiso publicar
+
 titulo "6 · desde allí (sólo lectura)"
 # Cada argumento con sus comillas: `ssh` los junta con espacios y la shell de
 # allí los vuelve a partir; sin esto, un `--format '{{A}} {{B}}'` llegaba
