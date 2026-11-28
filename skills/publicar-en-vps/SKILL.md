@@ -32,6 +32,20 @@ servidor: desde ahí, y durante dos horas, puedes usar las órdenes del kit
 sobre ese alias **sin volver a preguntarle**. Su clic es su sí. `ssh`, `scp`,
 `rsync` y `git push` a pelo están negados siempre: todo va por `servidor.sh`.
 
+## Qué se le pregunta y qué no
+
+- **Lo que ya contestó no se repite.** Antes de preguntarle nada,
+  `estudio decisiones`: el dominio, dónde van las copias y dónde vive el
+  código, aunque lo contestara en tarjetas de una versión anterior. Si dice
+  que ya tiene dominio, no le preguntes si quiere uno: pregúntale cuál es (si
+  no lo dijo) y dale el registro exacto (`dns`).
+- **Con tarjeta y una «(Recomendada)»** sólo lo que **cuesta dinero** (un
+  VPS, un dominio) **o pide una cuenta suya** (Google Drive, GitHub):
+  `estudio tarjeta --tipo elige --clave dominio|copias|codigo --titulo … --opcion "… (Recomendada)" --opcion …`.
+  Con `--clave` no se le vuelve a preguntar nunca.
+- **Lo demás lo decides tú**, y se lo dices en una línea: qué instalar, qué
+  puerto, la swap, la hora de las copias, cómo se llama la app.
+
 ## 1. Antes de su clic: dejarlo listo y su servidor
 
 1. **Lo que el servidor necesita, escrito en el repositorio** (y enséñaselo
@@ -49,8 +63,9 @@ sobre ese alias **sin volver a preguntarle**. Su clic es su sí. `ssh`, `scp`,
        el socket de Docker. La memoria y la CPU las pone el servidor.
    - **`.env.ejemplo`**: cada clave que la app lee, con un valor de ejemplo
      o vacío y un comentario de qué es. Nunca un valor de verdad.
-   - **Copias de la base**: un servicio `copias` en el mismo `compose.yaml`
-     que la vuelca una vez al día a `./datos/copias` y guarda las 14 últimas.
+   - **Copias de la base**: no hace falta nada en el `compose.yaml`. Las
+     hace el kit en su servidor (`respaldo`, abajo): la SQLite de `./datos`
+     o de sus volúmenes, y el volcado de su Postgres o MySQL si los usa.
    - Todo guardado en git (commit): se publica lo guardado.
 2. **¿Tiene servidor?** Pon la tarjeta del servidor:
    `estudio servidor --texto "<una línea tuya>"`. Ahí ella elige uno de los
@@ -103,6 +118,12 @@ Al empezar: `estudio publicacion --estado preparando`.
 | `sitio <app> <dominio>` | Su dominio con HTTPS en el Caddy del servidor. |
 | `sitio <app> --prueba` | Sin dominio: `<app>.<su-ip>.sslip.io`, con HTTPS. La IP la pone el kit; la dirección te la dice la salida. |
 | `estado <app>` | En qué quedó y lo último que dijo. |
+| `respaldo <app> programar` | **Siempre, al publicarla la primera vez.** Una copia cada noche (las 3:30 de su hora) en su servidor, las 14 últimas; si conectó su Google Drive, cada una sube también allí. |
+| `respaldo <app> ahora` / `estado` / `lista` | Una copia ya; cómo van (la última, si falló, si va a Drive); cuáles hay. |
+| `respaldo <app> restaurar <copia>` | Sólo si ella lo pide (perdió datos, o un servidor nuevo). Antes guarda lo de ahora («antes-de-restaurar»), para la app, pone la copia y la arranca. La app tiene que estar publicada en ese servidor. |
+| `respaldo <app> adoptar --proyecto <compose>` | Sólo con su sí: la app que ya corría en otro compose (ver «convivir»). |
+| `instalar rclone` | Antes de que ella conecte su Google Drive. |
+| `dns <dominio>` | El registro exacto que tiene que poner en el panel de su dominio (tipo, nombre, la IP de su servidor) y si ya apunta. No hace falta que ella sepa su IP. |
 
 **Un valor que sólo tiene ella** (la llave de un servicio de pagos o de
 correo): pídeselo con `estudio valor --clave <CLAVE> --texto "<para qué es y
@@ -123,12 +144,25 @@ Después, `reconstruir`.
    secreto que la app se inventa, `env <app> fijar …` por cada dato que no es
    secreto (su dirección), la tarjeta `valor` sólo por lo que sólo tiene ella,
    y `reconstruir <app>`.
-3. El dominio, si quiere: dile exactamente qué registro `A` poner en el
-   panel de su dominio (el nombre, y que el valor es la IP de su servidor,
-   la que ve en su proveedor) y espera a que diga que ya. Después
-   `sitio <app> <dominio>`. Sin dominio, `sitio <app> --prueba`; podrá
-   cambiarla por su dominio cuando lo tenga.
-4. Compruébalo (`estado`, y la web por HTTPS si hay dominio) y termina con
+3. El dominio, si tiene: `dns <dominio>` y pásale el registro tal cual sale
+   («en el panel de tu dominio, añade: Tipo A, Nombre …, Valor …») y espera
+   a que diga que ya; vuelve a lanzar `dns` hasta que diga que apunta.
+   Después `sitio <app> <dominio>`. Mientras tanto, o sin dominio,
+   `sitio <app> --prueba`; podrá cambiarla por su dominio cuando lo tenga.
+4. **Las copias**: `respaldo <app> programar` y `respaldo <app> ahora` (la
+   primera, para que no espere a la noche). Fuera del servidor, lo que
+   eligió (`decisiones`):
+   - **Google Drive**: `instalar rclone` y `estudio copias`. En esa tarjeta
+     ella pulsa «Conectar mi Google Drive» y da el permiso en su navegador;
+     tú no tocas nada de eso. 🔴 El permiso de Google (su token) nace en su
+     servidor y se queda allí: no lo pidas, no lo busques y no lo leas.
+   - **Su computadora**: `estudio copias`; el estudio se trae la última cada
+     día que está encendido, a `respaldos/` del proyecto (fuera de git).
+   - **Sin contestar**: `estudio copias`; la tarjeta le da a elegir, con
+     Google Drive como recomendada.
+   Si el estudio te dice que llevan días sin hacerse, `respaldo <app>
+   estado` te dice por qué.
+5. Compruébalo (`estado`, y la web por HTTPS si hay dominio) y termina con
    `estudio publicacion --estado publicada --url https://…`: el estudio le
    enseña «✓ Lista en …» con el enlace y cierra el permiso. Si no salió,
    `--estado fallo --nota "<por qué, en llano>"` y dile qué hacer.
@@ -146,6 +180,26 @@ iba, con el mismo permiso mientras dure.
   --contenedor <nombre> --dir <carpeta> --red <su red>` lo enchufa sin tocar
   su Caddyfile. Si no, dile en llano qué hay y lo único que habría que
   añadir, y espera.
+- **Lo que montó otro (o un Claude de antes):** `mirar` enseña
+  `otro-compose` (otra app con su compose, y su carpeta), `otro-git` (un
+  clon, p. ej. de su GitHub), `nginx` y `cron-root`. No se pisa: el kit va
+  en `/srv/estudio/<app>/`, con su puerto propio.
+  - Si es **otra app**, se queda como está.
+  - Si es **esta misma app** (la que su Claude de antes publicó, a veces
+    bajándola de GitHub con un cron), pregúntale con una tarjeta si la
+    pasamos al esquema del estudio, con «Sí, pásala (Recomendada)»: así
+    tiene copias cada noche y se publica con un clic. Con su sí:
+    `respaldo <app> adoptar --proyecto <su compose>` (copia sus datos y la
+    para, sin borrar nada; comenta las líneas del cron que la levantaban),
+    después `preparar`, `publicar`, el `.env` y `reconstruir`, y por último
+    `respaldo <app> restaurar <la copia «adoptada»>`: sus datos pasan a la
+    nueva. Compruébalo y díselo. Si algo sale mal, la vieja se vuelve a
+    levantar (lo dice la salida de `adoptar`).
+- **Su GitHub**: si el proyecto ya tiene un remoto de GitHub, se respeta como
+  copia del código fuera de su computadora: `publicar` empuja también allí
+  (y si no puede, lo dice sin parar la publicación). El despliegue va
+  siempre directo a su servidor; nada de hacer que el servidor baje de
+  GitHub.
 
 ### Publicar los cambios
 
@@ -172,3 +226,6 @@ desde el chat**: si lo pide, dile que se hace a mano y que se pierden.
   privada.
 - Apuntar la IP en el proyecto: lo que se apunta es el alias, y eso ya lo
   hace el estudio.
+- Leer, enseñar o mover el permiso de su Google Drive (`_drive/` en su
+  servidor), o subir sus copias a otro sitio que no eligió.
+- Restaurar una copia sin que ella lo pida.

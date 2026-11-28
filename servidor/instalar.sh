@@ -5,6 +5,7 @@
 #   bash instalar.sh caddy         el proxy con HTTPS, si el 80 y el 443 están libres
 #   bash instalar.sh cortafuegos   ufw con SSH, 80 y 443 abiertos [--abrir 8080,9000 | --cerrar-los-demas]
 #   bash instalar.sh swap          1 o 2 GB de swap, sólo si el servidor tiene 2 GB o menos y ninguna
+#   bash instalar.sh rclone        para subir las copias a su Google Drive (respaldo.py)
 #
 # 🔴 Cortarlo en cualquier punto (se cae la conexión, se cierra el portátil,
 # se reinicia el VPS) y volver a lanzarlo lo termina: antes de cada apt se
@@ -277,5 +278,19 @@ case "$pieza" in
     grep -qs "^$archivo " "$fstab" || printf '%s none swap sw 0 0\n' "$archivo" >> "$fstab"
     bien "swap de $tam_mb MB en $archivo: tiene $mem_mb MB de memoria, y construir la app puede pedir más" ;;
 
-  *) mal "pieza desconocida: docker, caddy, cortafuegos o swap"; exit 2 ;;
+  rclone)
+    # Lo que sube cada copia de la noche a su Google Drive. El de apt basta:
+    # `authorize` con el alcance en base64 llegó en la 1.56, y Ubuntu 24.04 y
+    # Debian 12 traen la 1.60.
+    if ! command -v rclone >/dev/null; then
+      preparar_apt; "${APT[@]}" update; "${APT[@]}" install -y rclone
+    fi
+    v=$(rclone version 2>/dev/null | sed -nE '1s/^rclone v?([0-9]+)\.([0-9]+).*/\1 \2/p')
+    read -r mayor menor <<<"${v:-0 0}"
+    if (( mayor < 1 || (mayor == 1 && menor < 56) )); then
+      mal "rclone es demasiado viejo (${v:-?}): hace falta 1.56 o más nuevo"; exit 1
+    fi
+    bien "rclone listo ($(rclone version 2>/dev/null | head -1))" ;;
+
+  *) mal "pieza desconocida: docker, caddy, cortafuegos, swap o rclone"; exit 2 ;;
 esac

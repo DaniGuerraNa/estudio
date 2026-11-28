@@ -20,6 +20,8 @@ con `python3 estudio.py servir` y nada más.
     estudio.py pagina   --id … --titulo … [--icono …] [--grupo …]               (la usa Claude)
     estudio.py iteracion --titulo … --etapa definir|maqueta|construir|cierre      (la usa Claude)
     estudio.py servidor [--texto …]                                              (la usa Claude: la tarjeta del servidor)
+    estudio.py decisiones [--json]                                               (la usa Claude: lo que ya contestó para publicar)
+    estudio.py copias [--texto …]                                                (la usa Claude: la tarjeta de las copias)
     estudio.py publicacion --servidor <alias> --estado …                         (la usa Claude al publicar)
 """
 
@@ -371,6 +373,7 @@ ESTADO_BASE = {
     "uso_visto": None,            # el uso semanal que trajo el último turno, si lo trae
     "publicacion": None,          # {servidor, estado, url, nota, momento}: sólo el alias, nunca la IP
     "servidor": None,             # el alias de su servidor para este proyecto (C-0517); su permiso, fuera (permisos/)
+    "copias": None,               # cómo van sus copias, según su servidor (revisar_copias); sin rutas ni secretos
 }
 
 
@@ -664,6 +667,7 @@ def vista_estado(p: Proyecto) -> dict:
         "servidor": _servidor_visible(e.get("servidor")),
         "permiso_servidor": permiso_vigente(p),
         "sin_permisos": sin_permisos(),
+        "copias": vista_copias(p),
     }
 
 
@@ -830,7 +834,7 @@ La app de prueba arráncala con la orden del estudio, no en segundo plano: lo qu
 
 Cómo ejecutar órdenes aquí, para no frenarte con permisos: una orden por llamada y desde la carpeta del proyecto, sin `cd … &&`, sin `source .venv/bin/activate`, sin tuberías ni `2>&1`; el Python del proyecto, con `.venv/bin/python` (o `.venv/bin/pip`, `.venv/bin/django-admin`). En local la app corre sin Docker: `compose.yaml` se escribe, pero se prueba al publicar; si docker falta o no tienes permiso, sigue sin él y no pidas instalarlo. Las capturas, con la orden del estudio: `{cli} captura --url http://127.0.0.1:8000/… --ancho 390|1200 --nombre <pantalla>` (queda en estudio/capturas/<pantalla>-<ancho>.png). Instala el navegador si falta y, si en esta máquina no arranca, usa el de Windows. Nunca uses `install-deps` ni sudo: si ni así sale, díselo en una línea y sigue con el enlace de la app. Para el entorno de Python, si `python3 -m venv` falla porque falta python3-venv o ensurepip, usa `uv venv` y `uv pip install`, que no piden contraseña: nunca le pidas sudo ni la contraseña de administrador.
 
-Publicar en su servidor se hace aquí, en este chat, con la skill `publicar-en-vps`. Si pide publicarla, pon la tarjeta del servidor con `{cli} servidor` (ahí agrega su servidor, pega su llave y lo comprueba) y espera a que pulse «Publicar en …»: su clic te abre el permiso de ese servidor, y te llega un mensaje del estudio con su alias. Sin ese mensaje no tienes permiso de entrar en ningún servidor: no lo pidas de otra forma. Con él, todo va por `bash {SERVIDOR_SH} <alias> <orden>`, una orden por llamada (ssh, scp, rsync y git push a pelo están negados siempre: el push lo hace `publicar`). Un dato que sólo tiene ella (la llave de un servicio de pagos, por ejemplo) se lo pides con `{cli} valor --clave CLAVE --texto "para qué es y dónde lo encuentra"`: lo pega en el chat y va directo a su servidor; tú no lo ves. Al empezar y al terminar, `{cli} publicacion --estado preparando|publicada|fallo|quitada [--url …]`. En local no hay .env que puedas leer ni escribir: la app arranca con valores de desarrollo por omisión y lo de verdad vive sólo en su servidor.
+Publicar en su servidor se hace aquí, en este chat, con la skill `publicar-en-vps`. Si pide publicarla, pon la tarjeta del servidor con `{cli} servidor` (ahí agrega su servidor, pega su llave y lo comprueba) y espera a que pulse «Publicar en …»: su clic te abre el permiso de ese servidor, y te llega un mensaje del estudio con su alias. Sin ese mensaje no tienes permiso de entrar en ningún servidor: no lo pidas de otra forma. Con él, todo va por `bash {SERVIDOR_SH} <alias> <orden>`, una orden por llamada (ssh, scp, rsync y git push a pelo están negados siempre: el push lo hace `publicar`). Un dato que sólo tiene ella (la llave de un servicio de pagos, por ejemplo) se lo pides con `{cli} valor --clave CLAVE --texto "para qué es y dónde lo encuentra"`: lo pega en el chat y va directo a su servidor; tú no lo ves. Al empezar y al terminar, `{cli} publicacion --estado preparando|publicada|fallo|quitada [--url …]`. En local no hay .env que puedas leer ni escribir: la app arranca con valores de desarrollo por omisión y lo de verdad vive sólo en su servidor. Antes de preguntarle nada sobre publicar, `{cli} decisiones`: lo que ya contestó (dominio, copias, código) no se le vuelve a preguntar. Pregúntale con tarjeta (`tarjeta --tipo elige --clave dominio|copias|codigo`, con una opción «(Recomendada)») sólo lo que cuesta dinero o pide una cuenta suya; lo demás lo decides tú. Las copias de seguridad: `respaldo <app> programar` en su servidor, y `{cli} copias` pone la tarjeta donde elige dónde guardarlas fuera y conecta su Google Drive ella misma.
 
 Si una orden te sale sin permiso, no le pidas que edite .claude/settings.json ni nada de la computadora: el estudio le enseña la orden con un botón «Permitir», y si lo pulsa te llega un mensaje para que lo intentes otra vez. Dile en una línea qué orden es y para qué sirve, y espera."""
 
@@ -884,9 +888,11 @@ ROTULOS_SERVIDOR = {
     "publicar": "Subiendo tu app y levantándola", "env": "Escribiendo la configuración de tu app",
     "reconstruir": "Levantando tu app", "sitio": "Poniéndole tu dominio con HTTPS",
     "estado": "Mirando cómo quedó tu app", "quitar": "Quitando tu app del servidor",
+    "respaldo": "Ocupándome de las copias de seguridad", "dns": "Mirando qué poner en tu dominio",
 }
 ROTULOS_INSTALAR = {"docker": "Instalando Docker", "caddy": "Instalando Caddy, el que pone el HTTPS",
-                    "cortafuegos": "Preparando el cortafuegos", "swap": "Dándole memoria de reserva"}
+                    "cortafuegos": "Preparando el cortafuegos", "swap": "Dándole memoria de reserva",
+                    "rclone": "Preparando lo que sube las copias a tu Google Drive"}
 
 
 def rotulo_servidor(cmd: str) -> str | None:
@@ -1575,7 +1581,7 @@ def cerrar_permiso(p: Proyecto) -> bool:
 
 #: Lo que abre cada permiso. «Quitar» es otro clic: el de publicar no la saca.
 ORDENES_DEL_PERMISO = {
-    "publicar": {"mirar", "instalar", "preparar", "publicar", "env", "reconstruir", "sitio", "estado"},
+    "publicar": {"mirar", "instalar", "preparar", "publicar", "env", "reconstruir", "sitio", "estado", "respaldo", "dns"},
     "quitar": {"mirar", "estado", "quitar"},
 }
 
@@ -1645,7 +1651,8 @@ def publicar(p: Proyecto, alias: str, que: str = "publicar") -> dict:
         para_claude = (f"[El estudio: pulsó «Publicar en «{s['nombre']}»». Su servidor es el alias {alias} (la IP vive en "
                        f"~/.ssh/config: no la apuntes). La app se llama «{app}» en el servidor. Tienes permiso para ese "
                        f"servidor durante {PERMISO_SERVIDOR_HORAS} h: su clic es su sí, no se lo vuelvas a preguntar. "
-                       f"Sigue la skill publicar-en-vps, «Publicar»: todo con {sh} <orden>, una orden por llamada.]")
+                       f"Sigue la skill publicar-en-vps, «Publicar»: todo con {sh} <orden>, una orden por llamada.\n"
+                       + decisiones_en_llano(p) + "]")
     ev = p.evento("tu", "texto", texto=visible)
     encolar(p, {"id": ev["n"], "texto": para_claude})
     return ev
@@ -1740,6 +1747,224 @@ def poner_valor(p: Proyecto, tarjeta: int, valor: str) -> dict:
     encolar(p, {"id": ev["n"], "texto": f"[El estudio: ya puso el valor de {clave} en el .env de su servidor. "
                                         "Tú no lo ves ni lo necesitas. Sigue donde ibas.]"})
     return ev
+
+
+# ── lo que ya contestó para publicar (C-0517, 28-nov) ──────────────────────
+#
+# Su Claude de la 0.9 le preguntó con tarjetas improvisadas (sin clave) por el
+# dominio, las copias y el código, y ella ya contestó. 🔴 No se le vuelve a
+# preguntar: se reconoce cada una por su título y su respuesta. Las de ahora
+# llevan `--clave` y no hace falta adivinar.
+
+CLAVES_PUBLICAR = ("dominio", "copias", "codigo")
+_RECONOCER = {
+    "dominio": (r"dominio|direcci[oó]n (web|de (tu|la) app)|con qu[eé] direcci[oó]n|\burl\b", (("tiene", r"ya tengo|tengo uno|tengo (un |mi )?dominio|apuntarlo|lo apunto"),
+                             ("comprar", r"compr|contrat|registrar uno|uno nuevo"),
+                             ("no", r"sin dominio|todav[ií]a no|de prueba|no (lo )?necesito|m[aá]s adelante|despu[eé]s"))),
+    "copias": (r"copia|respaldo|backup|si el servidor se perd", (("drive", r"drive|google"),
+                                                                  ("computadora", r"computadora|ordenador|\bpc\b|port[aá]til|laptop|mi equipo"),
+                                                                  ("servidor", r"s[oó]lo (en )?el (mismo )?servidor"))),
+    "codigo": (r"c[oó]digo|repositorio|github", (("github", r"github"),
+                                                 ("servidor", r"directo|sin repositorio|s[oó]lo (en )?el servidor"))),
+}
+
+
+def decisiones(p: Proyecto) -> dict:
+    """Lo que contestó sobre publicar: {clave: {valor, respuesta, titulo, tarjeta}}.
+    La última respuesta manda. `valor` es None si no se reconoce: entonces
+    Claude lee su respuesta tal cual."""
+    por_n = {ev["n"]: ev for ev in p.eventos() if ev.get("tipo") in (*TIPOS_TARJETA, "copias")}
+    salida: dict[str, dict] = {}
+    for r in p.respuestas():
+        ev = por_n.get(int(r["tarjeta"])) if r.get("tarjeta") else None
+        if not ev or r.get("clave") in ("tipo", "quien"):
+            continue
+        texto = str(r.get("texto") or "")
+        clave = ev.get("clave") if ev.get("clave") in CLAVES_PUBLICAR else None
+        # Primero el título; si no dice nada, su texto y sus opciones.
+        opciones = " ".join(str(o.get("titulo", "")) for o in ev.get("opciones") or [] if isinstance(o, dict))
+        for donde in (ev.get("titulo", ""), f"{ev.get('texto') or ''} {opciones}"):
+            if not clave:
+                clave = next((k for k, (patron, _) in _RECONOCER.items() if re.search(patron, donde, re.I)), None)
+        if not clave:
+            continue
+        valor = next((v for v, patron in _RECONOCER[clave][1] if re.search(patron, texto, re.I)), None)
+        salida[clave] = {"valor": valor, "respuesta": texto[:400], "titulo": ev.get("titulo", ""), "tarjeta": ev["n"]}
+    return salida
+
+
+def decisiones_en_llano(p: Proyecto) -> str:
+    d = decisiones(p)
+    if not d:
+        return "Todavía no contestó nada sobre publicar (dominio, copias, código)."
+    lineas = ["Ya contestó (no se lo vuelvas a preguntar):"]
+    for k in CLAVES_PUBLICAR:
+        if k in d:
+            x = d[k]
+            lineas.append(f"- {k}: {x['valor'] or '(léelo)'} — «{x['respuesta']}» (tarjeta n.º {x['tarjeta']}, "
+                          f"«{x['titulo']}»)")
+    falta = [k for k in CLAVES_PUBLICAR if k not in d]
+    if falta:
+        lineas.append("Sin contestar: " + ", ".join(falta) + ".")
+    return "\n".join(lineas)
+
+
+# ── las copias de su app (C-0517, 28-nov) ───────────────────────────────────
+#
+# Cada noche su servidor guarda una copia (`servidor.sh … respaldo <app>
+# programar`). Fuera del servidor, lo que ella eligió: su Google Drive (las
+# sube el servidor con rclone; el token nace y vive allí) o su computadora
+# (las trae el estudio cuando está encendido). El estudio mira una vez cada
+# unas horas cómo van y, si llevan días sin hacerse, se lo dice en llano.
+
+#: Cada cuánto se le pregunta a su servidor, y cuándo se avisa.
+COPIAS_MIRAR_H = 6
+COPIAS_TRAER_H = 20
+COPIAS_AVISO_DIAS = 2
+_DRIVE: dict[str, "servidores.ConexionDrive"] = {}
+
+
+def poner_tarjeta_copias(p: Proyecto, texto: str | None = None) -> dict:
+    return p.evento("claude", "copias", que="Copias de seguridad", titulo="¿Dónde guardamos las copias?",
+                    texto=(texto or "").strip()[:600] or None)
+
+
+def _alias_publicado(p: Proyecto) -> str | None:
+    e = p.leer_estado()
+    pub = e.get("publicacion") or {}
+    alias = pub.get("servidor") or e.get("servidor")
+    return alias if servidores.es_alias(alias) and servidores.de(alias) else None
+
+
+def _dias_desde(iso: str | None) -> float | None:
+    t = _momento(iso) if iso else 0
+    return (time.time() - t) / 86400 if t else None
+
+
+def vista_copias(p: Proyecto) -> dict | None:
+    e = p.leer_estado()
+    c = e.get("copias")
+    donde = (decisiones(p).get("copias") or {}).get("valor")
+    if not isinstance(c, dict) and not donde:
+        return None
+    c = c if isinstance(c, dict) else {}
+    dias = _dias_desde(c.get("ultima"))
+    aviso = None
+    pub = (e.get("publicacion") or {}).get("estado")
+    if c.get("comprobado") and pub == "publicada":
+        if c.get("ultima") is None:
+            aviso = "Tu app todavía no tiene ninguna copia de seguridad. Pídele a Claude «revisa las copias»."
+        elif dias is not None and dias >= COPIAS_AVISO_DIAS:
+            aviso = (f"Hace {int(dias)} días que no se hace la copia de seguridad de tu app. "
+                     "Pídele a Claude «revisa las copias».")
+        elif donde == "drive" and c.get("drive") == "conectado" and str(c.get("drive_ultima") or "").startswith("fallo"):
+            aviso = "Las copias se hacen en tu servidor, pero no están llegando a tu Google Drive: vuelve a conectarlo."
+    return {"donde": donde, "ultima": c.get("ultima"), "dias": None if dias is None else round(dias, 1),
+            "drive": c.get("drive"), "drive_ultima": c.get("drive_ultima"), "programada": c.get("programada"), "en_tu_computadora": c.get("traida"),
+            "comprobado": c.get("comprobado"), "aviso": aviso}
+
+
+def revisar_copias(p: Proyecto, forzar: bool = False) -> dict | None:
+    """Pregunta a su servidor cómo van sus copias y, si ella eligió su
+    computadora, se trae la última. No despierta a Claude: si llevan días sin
+    hacerse, deja una línea en el chat (una vez al día) y en «Publicar»."""
+    alias = _alias_publicado(p)
+    if not alias:
+        return None
+    previo = p.leer_estado().get("copias") or {}
+    hace = _dias_desde(previo.get("comprobado"))
+    if not forzar and hace is not None and hace * 24 < COPIAS_MIRAR_H:
+        return previo
+    app = nombre_app(p)
+    nuevo = dict(previo)
+    try:
+        s = servidores.estado_copias(alias, app)
+        nuevo.update(comprobado=ahora(), ultima=s.get("ultima"), fallo=s.get("fallo"), drive=s.get("drive"),
+                     drive_ultima=s.get("drive_ultima"),
+                     programada=s.get("programada"), cuantas=s.get("cuantas"), error=None)
+        if ((decisiones(p).get("copias") or {}).get("valor") == "computadora" and s.get("archivo")
+                and s.get("archivo") != previo.get("traida_archivo")
+                and (forzar or (_dias_desde(previo.get("traida")) or COPIAS_TRAER_H) * 24 >= COPIAS_TRAER_H)):
+            nombre = servidores.traer_copia(alias, app, p.ruta / "respaldos")
+            nuevo.update(traida=ahora(), traida_archivo=nombre)
+    except (servidores.NoSePudo, OSError, subprocess.SubprocessError) as exc:
+        nuevo.update(error=str(exc)[:200], intentado=ahora())
+    p.cambiar(lambda e: e.update(copias=nuevo))
+    v = vista_copias(p)
+    hoy = ahora()[:10]
+    if v and v["aviso"] and previo.get("avisado") != hoy:
+        p.evento("sistema", "texto", texto="⚠ " + v["aviso"])
+        p.cambiar(lambda e: e["copias"].update(avisado=hoy))
+    return nuevo
+
+
+def vigilar_copias() -> None:
+    """Hilo del estudio: cada media hora, las copias de cada proyecto publicado."""
+    while not ATENDEDOR.parando:
+        for pid in list(registro()):
+            with contextlib.suppress(Exception):
+                p = proyecto_por_id(pid)
+                if p:
+                    revisar_copias(p)
+        for _ in range(180):
+            if ATENDEDOR.parando:
+                return
+            time.sleep(10)
+
+
+def accion_copias(p: Proyecto, datos: dict) -> dict:
+    """Lo que se pulsa en la tarjeta de las copias. Es suyo: no despierta a
+    Claude salvo al elegir dónde (eso él lo tiene que saber)."""
+    accion = datos.get("accion")
+    alias = _alias_publicado(p)
+    if accion == "elegir":
+        donde = datos.get("donde")
+        if donde not in ("drive", "computadora"):
+            raise ValueError("Elige Google Drive o tu computadora")
+        n = int(datos.get("tarjeta") or 0)
+        original = next((x for x in p.eventos(n - 1) if x["n"] == n), None) if n else None
+        if not original or original.get("tipo") != "copias":
+            raise ValueError("Esa tarjeta no existe")
+        texto = {"drive": "En mi Google Drive", "computadora": "En mi computadora"}[donde]
+        anadir_respuesta(p, {"tarjeta": n, "clave": "copias", "accion": "elige", "texto": texto})
+        ev = p.evento("tu", "texto", texto=f"Las copias, {texto[0].lower() + texto[1:]}")
+        encolar(p, {"id": ev["n"], "texto": f"[El estudio: para las copias eligió «{texto}». "
+                    + ("Si falta, `instalar rclone` en su servidor; ella conecta su Drive en la tarjeta."
+                       if donde == "drive" else "El estudio se las trae cada día que está encendido; no hace falta nada más.")
+                    + " Sigue donde ibas.]"})
+        return {"ok": True}
+    if not alias:
+        raise ValueError("Tu app todavía no está en un servidor")
+    if accion == "drive":
+        vieja = _DRIVE.pop(alias, None)
+        if vieja:
+            vieja.cancelar()
+        c = servidores.ConexionDrive(alias, int(os.environ.get("ESTUDIO_PUERTO_DRIVE") or servidores.PUERTO_DRIVE),
+                                     int(os.environ.get("ESTUDIO_PUERTO_DRIVE_SERVIDOR") or servidores.PUERTO_DRIVE))
+        try:
+            c.empezar()
+        except servidores.NoSePudo as exc:
+            raise ValueError(str(exc)) from exc
+        _DRIVE[alias] = c
+        return {"ok": True, **c.vista()}
+    if accion == "drive_estado":
+        c = _DRIVE.get(alias)
+        v = c.vista() if c else {"estado": "nada"}
+        if v["estado"] == "listo" and not (p.leer_estado().get("copias") or {}).get("drive_avisado"):
+            p.cambiar(lambda e: e.update(copias={**(e.get("copias") or {}), "drive_avisado": ahora(), "comprobado": None}))
+            p.evento("sistema", "texto", texto="✓ Tu Google Drive quedó conectado: cada copia de la noche se guardará "
+                                               "también allí, en la carpeta «Estudio».")
+        return {"ok": True, **v}
+    if accion == "traer":
+        try:
+            nombre = servidores.traer_copia(alias, nombre_app(p), p.ruta / "respaldos")
+        except servidores.NoSePudo as exc:
+            raise ValueError(str(exc)) from exc
+        p.cambiar(lambda e: e.update(copias={**(e.get("copias") or {}), "traida": ahora(), "traida_archivo": nombre}))
+        return {"ok": True, "archivo": nombre}
+    if accion == "mirar":
+        return {"ok": True, "copias": (revisar_copias(p, forzar=True) and vista_copias(p))}
+    raise ValueError("Acción desconocida")
 
 
 # ── «sin pedir permiso»: un ajuste de la persona, para todos sus proyectos ──
@@ -2007,7 +2232,7 @@ class Manejador(BaseHTTPRequestHandler):
         # 🔴 Lo que abre o usa el permiso de su servidor, o quita el de pedir
         # permiso, sólo desde la página del estudio: con `Origin` y el suyo.
         # Sin `Origin` podría ser una orden de Claude fingiendo el clic.
-        if (accion in ("publicar", "servidor", "valor") or "sin_permisos" in datos) and not self._origen_presente():
+        if (accion in ("publicar", "servidor", "valor", "copias") or "sin_permisos" in datos) and not self._origen_presente():
             return self._error(403, "Esto sólo se hace desde la página del estudio")
         if accion == "mensaje":
             tarjeta = datos.get("tarjeta")
@@ -2040,6 +2265,8 @@ class Manejador(BaseHTTPRequestHandler):
             return self._json({"ok": True})
         if accion == "servidor":
             return self._json(accion_servidor(p, datos))
+        if accion == "copias":
+            return self._json(accion_copias(p, datos))
         if accion == "valor":
             ev = poner_valor(p, int(datos.get("tarjeta") or 0), str(datos.get("valor") or ""))
             return self._json({"ok": True, "n": ev["n"]})
@@ -2140,6 +2367,8 @@ def servir(puerto: int) -> None:
         threading.Thread(target=lambda: (ATENDEDOR.parar_todo(), servidor.shutdown()), daemon=True).start()
 
     signal.signal(signal.SIGTERM, parar)
+    if os.environ.get("ESTUDIO_SIN_VIGIA") != "1":
+        threading.Thread(target=vigilar_copias, daemon=True, name="copias").start()
     print(f"Estudio en http://127.0.0.1:{puerto}/", flush=True)
     try:
         servidor.serve_forever()
@@ -2175,7 +2404,7 @@ def orden_tarjeta(a) -> None:
     if a.tipo == "elige" and len(a.opcion or []) < 2:
         raise SystemExit("Una tarjeta «elige» necesita al menos dos --opcion")
     que = {"revisa": "Revisa", "decide": "Decide", "elige": "Elige"}[a.tipo]
-    ev = p.evento("claude", a.tipo, titulo=a.titulo, texto=a.texto, pagina=a.pagina, foco=a.foco,
+    ev = p.evento("claude", a.tipo, titulo=a.titulo, texto=a.texto, pagina=a.pagina, foco=a.foco, clave=a.clave,
                   boton=a.boton or ("Revisar →" if a.tipo == "revisa" else "Decidir →") if a.pagina else None,
                   que=a.que or que, opciones=[{"id": o, "titulo": o} for o in a.opcion] if a.opcion else None,
                   varias=True if a.varias else None)
@@ -2516,6 +2745,20 @@ def orden_permiso_servidor(a) -> None:
         raise SystemExit(1)
 
 
+def orden_decisiones(a) -> None:
+    p = proyecto_desde(a.proyecto)
+    print(json.dumps(decisiones(p), ensure_ascii=False, indent=2) if a.json else decisiones_en_llano(p))
+
+
+def orden_copias(a) -> None:
+    p = proyecto_desde(a.proyecto)
+    ev = poner_tarjeta_copias(p, a.texto)
+    donde = (decisiones(p).get("copias") or {}).get("valor")
+    print(f"Tarjeta de las copias (n.º {ev['n']}) en el estudio."
+          + (f" Ya eligió «{donde}»: la tarjeta se lo enseña y, si es Drive, ahí lo conecta ella." if donde else
+             " Ahí elige dónde (Google Drive, la recomendada, o su computadora); te llegará lo que elija."))
+
+
 def orden_servidor(a) -> None:
     p = proyecto_desde(a.proyecto)
     ev = poner_tarjeta_servidor(p, a.texto)
@@ -2546,6 +2789,7 @@ def main(argv=None) -> None:
     s.add_argument("--que", help="la etiqueta pequeña de arriba (por omisión, Revisa / Decide / Elige)")
     s.add_argument("--opcion", action="append")
     s.add_argument("--varias", action="store_true", help="con --opcion: se pueden marcar varias")
+    s.add_argument("--clave", choices=CLAVES_PUBLICAR, help="qué decide, para no volver a preguntarlo (publicar)")
     s = sub.add_parser("pagina")
     s.add_argument("--proyecto")
     s.add_argument("--id", required=True)
@@ -2577,6 +2821,12 @@ def main(argv=None) -> None:
     s.add_argument("--proyecto")
     s.add_argument("--clave", required=True, help="la clave del .env, p. ej. CLAVE_DE_PAGOS")
     s.add_argument("--texto", help="para qué es y dónde lo encuentra, en llano")
+    s = sub.add_parser("decisiones", help="lo que ya contestó sobre publicar (dominio, copias, código)")
+    s.add_argument("--proyecto")
+    s.add_argument("--json", action="store_true")
+    s = sub.add_parser("copias", help="la tarjeta de las copias: dónde guardarlas y conectar su Google Drive")
+    s.add_argument("--proyecto")
+    s.add_argument("--texto", help="una línea tuya encima de la tarjeta (opcional)")
     s = sub.add_parser("permiso-servidor", help="(la usa servidor.sh) si se puede entrar en su servidor")
     s.add_argument("--proyecto")
     s.add_argument("alias")
@@ -2616,6 +2866,10 @@ def main(argv=None) -> None:
         orden_captura(a)
     elif a.orden == "publicacion":
         orden_publicacion(a)
+    elif a.orden == "decisiones":
+        orden_decisiones(a)
+    elif a.orden == "copias":
+        orden_copias(a)
     elif a.orden == "servidor":
         orden_servidor(a)
     elif a.orden == "valor":
