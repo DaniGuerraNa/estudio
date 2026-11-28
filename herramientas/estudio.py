@@ -19,6 +19,7 @@ con `python3 estudio.py servir` y nada más.
     estudio.py tarjeta  --tipo revisa|decide|elige --titulo … --texto … [...]   (la usa Claude)
     estudio.py pagina   --id … --titulo … [--icono …] [--grupo …]               (la usa Claude)
     estudio.py iteracion --titulo … --etapa definir|maqueta|construir|cierre      (la usa Claude)
+    estudio.py servidor [--texto …]                                              (la usa Claude: la tarjeta del servidor)
     estudio.py publicacion --servidor <alias> --estado …                         (la usa Claude al publicar)
 """
 
@@ -45,6 +46,8 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
+
+import servidores
 
 VERSION = "0.10"
 ESTE = Path(__file__).resolve()
@@ -135,24 +138,45 @@ _NO_CONCEDIBLE = re.compile(r"[;&|`<>\n]|\$\(")
 #: procesos. Quien construye no tiene por qué saber qué hacen.
 _NUNCA_CON_BOTON = {"rm", "rmdir", "sudo", "su", "chmod", "chown", "dd", "mkfs", "kill", "pkill", "killall",
                     "shutdown", "reboot", "git", "curl", "wget", "ssh", "scp"}
-# 🔴 `git push` no está aquí sino en `PROHIBIDOS_TURNO` (C-0517): un `deny`
-# del settings.json vale también en la sesión de publicar del hub, que es
-# interactiva, y ahí no se puede aprobar. En los turnos del estudio (`-p`)
-# sigue negado: publicar no se hace desde el chat.
+# 🔴 `git push`, `ssh`, `scp` y `rsync` no están aquí sino en
+# `PROHIBIDOS_TURNO` (C-0517): en un turno con el permiso de su servidor se
+# cambian por las reglas exactas de ese alias, y un `deny` del settings.json
+# ganaría siempre a esas reglas.
 PROHIBIDOS = [
     "Bash(rm -rf:*)", "Bash(sudo:*)", "Bash(git reset --hard:*)",
     "Bash(docker compose down -v:*)", "Bash(docker compose down --volumes:*)",
     # Ni sus propios permisos ni la historia de git: tocarlos sería saltarse lo de arriba.
     "Edit(./.claude/**)", "Edit(./.git/**)",
 ]
-#: Lo que se niega además en cada turno del estudio, y no en el proyecto.
-PROHIBIDOS_TURNO = ["Bash(git push:*)", "Bash(ssh:*)", "Bash(scp:*)"]
+#: 🔴 Lo que se niega en cada turno, siempre (decisión 483 del hub): a su
+#: servidor se entra sólo por `servidor.sh`. Medido el 28-nov: `ssh` lee
+#: también las opciones que van DESPUÉS del destino (`ssh alias -R …`, `-o
+#: ProxyCommand=…`), y `scp * alias:/*` casa con `scp ~/.ssh/otra alias:/tmp`:
+#: una regla «sólo hacia su alias» no limita lo que parece.
+PROHIBIDOS_TURNO = ["Bash(git push:*)", "Bash(ssh:*)", "Bash(scp:*)", "Bash(rsync:*)"]
+#: 🔴 Lo que no se hace nunca en un turno: con el permiso de su servidor o
+#: sin él, y también «sin pedir permiso» (medido el 28-nov: las `deny` de
+#: `--settings` valen con `--dangerously-skip-permissions`). Túneles que
+#: abrirían su computadora a la red, sus llaves, el `.env`, borrar la base y
+#: desarmar el cortafuegos del servidor. Las reglas `Bash(…)` casan por el
+#: principio de la orden (`ssh alias -R` no lo pilla): son la barrera para lo
+#: evidente, no una jaula.
+PROHIBIDOS_SIEMPRE = [
+    "Bash(ssh -R:*)", "Bash(ssh -L:*)", "Bash(ssh -D:*)", "Bash(ssh -w:*)",
+    "Bash(tailscale:*)", "Bash(tailscale.exe:*)", "Bash(cloudflared:*)", "Bash(ngrok:*)",
+    "Read(~/.ssh/**)", "Edit(~/.ssh/**)", "Read(./.env)", "Read(**/.env)",
+    "Bash(docker compose down -v:*)", "Bash(docker compose down --volumes:*)",
+    "Bash(ufw disable:*)", "Bash(ufw reset:*)", "Bash(ufw delete:*)",
+    "Bash(sudo ufw disable:*)", "Bash(sudo ufw reset:*)", "Bash(sudo ufw delete:*)",
+]
 #: El alias de ~/.ssh/config de su servidor: un puntero, nunca la IP (C-0517).
 ALIAS_VALIDO = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 ESTADOS_PUBLICACION = ("preparando", "publicada", "fallo", "quitada")
-#: Dónde está el hub que publica, si lo hay: sólo en esta máquina.
-HUB_VALIDO = re.compile(r"^http://(127\.0\.0\.1|localhost):\d{1,5}$")
+#: Cuánto dura el permiso de su servidor tras su clic, si Claude no termina antes.
+PERMISO_SERVIDOR_HORAS = 2
+SERVIDOR_SH = KIT / "herramientas" / "servidor.sh"
 PLAZO_POR_OMISION_MIN = 30
+PLAZO_PUBLICAR_MIN = 60
 #: Lo que se le deja a `claude -p` para salir solo tras su `result`.
 SEGUNDOS_TRAS_RESULTADO = 5
 
@@ -335,6 +359,7 @@ ESTADO_BASE = {
     "limite": None,
     "uso_visto": None,            # el uso semanal que trajo el último turno, si lo trae
     "publicacion": None,          # {servidor, estado, url, nota, momento}: sólo el alias, nunca la IP
+    "servidor": None,             # el alias de su servidor para este proyecto (C-0517); su permiso, fuera (permisos/)
 }
 
 
@@ -377,8 +402,8 @@ class Proyecto:
         ajustes = self.ruta / ".claude/settings.json"
         if ajustes.is_file():
             # Los proyectos de antes de la 0.10 negaban `git push` en su
-            # settings.json, y en la sesión de publicar del hub un `deny` no se
-            # puede aprobar (C-0517). Y llevaban `Write(…)`, que nunca casa
+            # settings.json, y un `deny` de ahí gana a la regla exacta de su
+            # servidor en el turno de publicar (C-0517). Y llevaban `Write(…)`, que nunca casa
             # (Claude Code lo avisa al arrancar; `Edit(…)` ya lo cubre). Sólo se
             # quitan esas reglas: lo demás es suyo.
             with contextlib.suppress(ValueError, OSError, AttributeError, TypeError):
@@ -624,24 +649,18 @@ def vista_estado(p: Proyecto) -> dict:
         "decidido": [{"que": k, "valor": v} for k, v in decidido.items() if k][-8:],
         "permitidos": list(e.get("permitidos") or []),
         "n_respuestas": len(respuestas), "ultimo_n": eventos[-1]["n"] if eventos else 0,
-        "publicacion": vista_publicacion(e.get("publicacion")), "hub_publicar": enlace_al_hub(p),
+        "publicacion": vista_publicacion(e.get("publicacion")),
+        "servidor": _servidor_visible(e.get("servidor")),
+        "permiso_servidor": permiso_vigente(p),
+        "sin_permisos": sin_permisos(),
     }
 
 
-def hub() -> str | None:
-    """El hub de esta máquina (`ESTUDIO_HUB`), si se le dijo al instalar."""
-    valor = (os.environ.get("ESTUDIO_HUB") or "").strip().rstrip("/")
-    return valor if HUB_VALIDO.match(valor) else None
-
-
-def enlace_al_hub(p: Proyecto) -> str | None:
-    """Donde se publica este proyecto: la pantalla Estudio del hub (C-0517).
-
-    🔴 Un enlace y nada más: el estudio no le hace POST al hub. Publicar abre
-    una sesión de Claude en el hub que pide permiso para cada orden, y eso lo
-    decide ella allí."""
-    base = hub()
-    return f"{base}/estudio?publicar={p.id}" if base and p.id and ID_VALIDO.match(p.id) else None
+def _servidor_visible(alias) -> dict | None:
+    """El servidor elegido para el proyecto, con su nombre; None si ya no está
+    en esta computadora (se borró su bloque o su llave)."""
+    s = servidores.de(alias) if servidores.es_alias(alias) else None
+    return {"alias": s["alias"], "nombre": s["nombre"]} if s else None
 
 
 def vista_publicacion(pub) -> dict | None:
@@ -800,6 +819,8 @@ La app de prueba arráncala con la orden del estudio, no en segundo plano: lo qu
 
 Cómo ejecutar órdenes aquí, para no frenarte con permisos: una orden por llamada y desde la carpeta del proyecto, sin `cd … &&`, sin `source .venv/bin/activate`, sin tuberías ni `2>&1`; el Python del proyecto, con `.venv/bin/python` (o `.venv/bin/pip`, `.venv/bin/django-admin`). En local la app corre sin Docker: `compose.yaml` se escribe, pero se prueba al publicar; si docker falta o no tienes permiso, sigue sin él y no pidas instalarlo. Las capturas, con la orden del estudio: `{cli} captura --url http://127.0.0.1:8000/… --ancho 390|1200 --nombre <pantalla>` (queda en estudio/capturas/<pantalla>-<ancho>.png). Instala el navegador si falta y, si en esta máquina no arranca, usa el de Windows. Nunca uses `install-deps` ni sudo: si ni así sale, díselo en una línea y sigue con el enlace de la app. Para el entorno de Python, si `python3 -m venv` falla porque falta python3-venv o ensurepip, usa `uv venv` y `uv pip install`, que no piden contraseña: nunca le pidas sudo ni la contraseña de administrador.
 
+Publicar en su servidor se hace aquí, en este chat, con la skill `publicar-en-vps`. Si pide publicarla, pon la tarjeta del servidor con `{cli} servidor` (ahí agrega su servidor, pega su llave y lo comprueba) y espera a que pulse «Publicar en …»: su clic te abre el permiso de ese servidor, y te llega un mensaje del estudio con su alias. Sin ese mensaje no tienes permiso de entrar en ningún servidor: no lo pidas de otra forma. Con él, todo va por `bash {SERVIDOR_SH} <alias> <orden>`, una orden por llamada (ssh, scp, rsync y git push a pelo están negados siempre: el push lo hace `publicar`). Un dato que sólo tiene ella (la llave de un servicio de pagos, por ejemplo) se lo pides con `{cli} valor --clave CLAVE --texto "para qué es y dónde lo encuentra"`: lo pega en el chat y va directo a su servidor; tú no lo ves. Al empezar y al terminar, `{cli} publicacion --estado preparando|publicada|fallo|quitada [--url …]`. En local no hay .env que puedas leer ni escribir: la app arranca con valores de desarrollo por omisión y lo de verdad vive sólo en su servidor.
+
 Si una orden te sale sin permiso, no le pidas que edite .claude/settings.json ni nada de la computadora: el estudio le enseña la orden con un botón «Permitir», y si lo pulsa te llega un mensaje para que lo intentes otra vez. Dile en una línea qué orden es y para qué sirve, y espera."""
 
 
@@ -820,6 +841,9 @@ def rotulo(nombre: str, entrada: dict, raiz: Path) -> str:
         return "Buscando en el proyecto"
     if nombre == "Bash":
         cmd = str(entrada.get("command", ""))
+        en_servidor = rotulo_servidor(cmd)
+        if en_servidor:
+            return en_servidor
         if "herramientas/estudio.py" in cmd or "ESTUDIO_CLI" in cmd:
             partes = cmd.split("estudio.py", 1)[-1].split()
             sub = partes[0] if partes else ""
@@ -841,6 +865,34 @@ def rotulo(nombre: str, entrada: dict, raiz: Path) -> str:
     if nombre in ("TodoWrite", "TaskCreate", "TaskUpdate"):
         return "Ordenando lo que falta"
     return "Trabajando"
+
+
+#: Lo que hace cada orden de `servidor.sh`, dicho para quien no ve la terminal.
+ROTULOS_SERVIDOR = {
+    "mirar": "Conectándome a tu servidor", "preparar": "Preparando el sitio de tu app en el servidor",
+    "publicar": "Subiendo tu app y levantándola", "env": "Escribiendo la configuración de tu app",
+    "reconstruir": "Levantando tu app", "sitio": "Poniéndole tu dominio con HTTPS",
+    "estado": "Mirando cómo quedó tu app", "quitar": "Quitando tu app del servidor",
+}
+ROTULOS_INSTALAR = {"docker": "Instalando Docker", "caddy": "Instalando Caddy, el que pone el HTTPS",
+                    "cortafuegos": "Preparando el cortafuegos"}
+
+
+def rotulo_servidor(cmd: str) -> str | None:
+    """El rótulo de una orden que va a su servidor, o None si no es una."""
+    m = re.search(r"servidor\.sh['\"]?\s+\S+\s+([a-z]+)(?:\s+([a-z]+))?", cmd)
+    if m:
+        if m.group(1) == "instalar":
+            return ROTULOS_INSTALAR.get(m.group(2) or "", "Instalando lo que falta en tu servidor")
+        return ROTULOS_SERVIDOR.get(m.group(1), "Trabajando en tu servidor")
+    primera = cmd.strip().split(None, 2)
+    if primera[:1] == ["ssh"]:
+        return "Conectándome a tu servidor"
+    if primera[:1] in (["scp"], ["rsync"]):
+        return "Subiendo archivos a tu servidor"
+    if primera[:2] == ["git", "push"]:
+        return "Subiendo tu app"
+    return None
 
 
 def aviso_de_permiso(d: dict) -> str:
@@ -982,10 +1034,16 @@ class Atendedor:
         args = [binario_claude(), "-p", "--output-format", "stream-json", "--verbose", "--model", e["modelo"]]
         if e.get("session_id"):
             args += ["--resume", e["session_id"]]
-        args += ["--permission-mode", "acceptEdits",
+        # «Sin pedir permiso» (decisión 484): lo encendió ella, con su aviso.
+        # Las `deny` de `--settings` siguen valiendo (medido el 28-nov).
+        modo = "bypassPermissions" if sin_permisos() else "acceptEdits"
+        args += ["--permission-mode", modo,
                  "--append-system-prompt", reglas_del_estudio(p),
                  "--settings", json.dumps(ajustes_turno(p))]
         entorno = dict(os.environ)
+        # El cerrojo de su servidor no va en el entorno: `servidor.sh` pregunta
+        # en cada llamada (`permiso-servidor`), y así «Cerrar ahora» vale ya,
+        # a mitad de turno.
         entorno["PATH"] = os.pathsep.join([str(Path.home() / ".local/bin"), entorno.get("PATH", "/usr/bin:/bin")])
         entorno["ESTUDIO_CLI"] = " ".join(shlex.quote(x) for x in cli)
         entorno["ESTUDIO_PROYECTO"] = str(p.ruta)
@@ -1009,7 +1067,10 @@ class Atendedor:
         clave = str(p.ruta)
         self._cortes.pop(clave, None)
         self._procesos[clave] = proc
-        plazo = threading.Timer(plazo_minutos() * 60, lambda: self.cortar(p, "plazo"))
+        # Instalar Docker y construir en un servidor de 1 GB pasa de 30 min:
+        # con el permiso de su servidor abierto, el turno tiene una hora.
+        minutos = max(plazo_minutos(), PLAZO_PUBLICAR_MIN) if permiso_vigente(p) else plazo_minutos()
+        plazo = threading.Timer(minutos * 60, lambda: self.cortar(p, "plazo"))
         plazo.daemon = True
         plazo.start()
         p.cambiar(lambda e: e["turno"] and e["turno"].update(pid=proc.pid))
@@ -1060,13 +1121,20 @@ class Atendedor:
             interrumpir(p, {
                 "apagado": "Se interrumpió: la PC se apagó o el estudio se reinició.",
                 "parar": "Lo paraste: el turno quedó a medias. «Retomar» lo continúa.",
-                "plazo": f"El turno pasó del plazo de {plazo_minutos():g} min y lo paré. «Retomar» lo continúa.",
+                "plazo": f"El turno pasó del plazo de {minutos:g} min y lo paré. «Retomar» lo continúa.",
             }[motivo])
             return "cortado"
         if estado.get("sesion_perdida") and e.get("session_id"):
             return self._sin_sesion(p, texto)
         if estado["resultado"] is None and proc.returncode != 0:
             cola_err = b"".join(errores).decode("utf-8", errors="replace").strip()[-400:]
+            if modo == "bypassPermissions" and re.search(r"bypass|dangerously|root|sudo", cola_err, re.I):
+                # Claude Code no lo admite aquí (como root, o lo prohíbe una
+                # política de la empresa): se apaga y se dice, no se reintenta.
+                poner_sin_permisos(False)
+                interrumpir(p, "En esta computadora Claude no puede trabajar «sin pedir permiso», así que lo apagué. "
+                               "«Retomar» manda otra vez tu mensaje, pidiendo permiso como siempre.")
+                return "cortado"
             p.evento("sistema", "aviso", texto=f"Claude se detuvo sin terminar (código {proc.returncode}). {cola_err}".strip())
 
         if especial == "compactar":
@@ -1370,12 +1438,25 @@ def ajustes_turno(p: "Proyecto | None" = None) -> dict:
     # permisos viajan también en cada turno con --settings. Y con ellos las
     # órdenes que quien construye concedió con «Permitir», exactas.
     a = ajustes_claude()
-    a["permissions"]["deny"] += PROHIBIDOS_TURNO
+    permiso = permiso_vigente(p) if p is not None else None
+    if permiso:
+        # Su clic abrió el permiso de ESE servidor (decisión 483): las órdenes
+        # del kit hacia ese alias, y nada más. ssh, scp, rsync y git push
+        # siguen negados: el push lo hace `servidor.sh publicar`.
+        a["permissions"]["allow"] += reglas_servidor(permiso["alias"])
+    a["permissions"]["deny"] += PROHIBIDOS_TURNO + PROHIBIDOS_SIEMPRE
+    # 🔴 Ni sus propios permisos: el estado del proyecto y lo del estudio de
+    # la persona (sus ajustes, los permisos de su servidor) los escribe el
+    # estudio, nunca la herramienta Edit de Claude.
+    a["permissions"]["deny"] += ["Edit(./estudio/estado.json)", f"Edit(/{home().resolve()}/**)"]
     if p is not None:
         # Las mismas órdenes del entorno con la ruta absoluta del proyecto:
         # Claude Code prefiere rutas absolutas y no casaban con `.venv/…`.
         a["permissions"]["allow"] += [f"Bash({p.ruta}/{r[5:]}" for r in PERMITIDOS if r.startswith("Bash(.venv/")]
-        a["permissions"]["allow"] += [f"Bash({o})" for o in p.leer_estado().get("permitidos") or []]
+        # Lo concedido con «Permitir» pasa otra vez por `concedible`: la lista
+        # vive en estado.json, y lo que no casa con eso no se convierte en regla.
+        a["permissions"]["allow"] += [f"Bash({o})" for o in p.leer_estado().get("permitidos") or []
+                                      if isinstance(o, str) and concedible(o)]
     return a
 
 
@@ -1388,15 +1469,25 @@ def concedible(orden: str) -> bool:
     if ".claude" in orden or ".git/" in orden or orden.split()[0] in _NUNCA_CON_BOTON:
         return False
     # 🔴 También lo del turno: su `deny` sólo mira cómo empieza la orden, y
-    # `env git push` o `bash -c "ssh …"` lo esquivan. Publicar es cosa de la
-    # ventana del hub, nunca de un botón del chat (C-0517, decisión 468).
+    # `env git push` o `bash -c "ssh …"` lo esquivan. Entrar en su servidor lo
+    # abre su clic en la tarjeta, nunca «Permitir» (C-0517, decisión 483).
     for regla in PROHIBIDOS + PROHIBIDOS_TURNO:
         if regla.startswith("Bash(") and regla[5:].removesuffix(":*)").removesuffix(")") in orden:
             return False
     nombres = {palabra.rsplit("/", 1)[-1] for palabra in re.findall(r"[^\s'\"]+", orden)}
-    if nombres & {"ssh", "scp", "servidor.sh"}:
+    if nombres & {"ssh", "scp", "rsync", "servidor.sh"}:
         return False
     return True
+
+
+def reglas_servidor(alias: str) -> list[str]:
+    """Lo que puede hacer un turno con el permiso de su servidor: las órdenes
+    del kit hacia ese alias. Medido el 28-nov (Claude Code 2.1.322): el `:*`
+    casa con límite de palabra, así que `estudio-x` no deja `estudio-x2`."""
+    if not servidores.es_alias(alias):
+        return []
+    sh = str(SERVIDOR_SH)
+    return [f"Bash(bash {sh} {alias}:*)", f"Bash({sh} {alias}:*)"]
 
 
 def permitir(p: "Proyecto", orden: str) -> dict:
@@ -1414,6 +1505,238 @@ def permitir(p: "Proyecto", orden: str) -> dict:
             lista.append(orden)
     p.cambiar(poner)
     return mandar_mensaje(p, f"Te di permiso para ejecutar «{orden}» en este proyecto. Inténtalo otra vez y sigue.")
+
+
+# ── publicar en su servidor, dentro del chat (C-0517, decisiones 474 y 482-484 del hub) ──
+#
+# 🔴 Claude no se da permiso a sí mismo. Puede poner la tarjeta del servidor
+# (`estudio.py servidor`), pero el permiso de entrar en él lo abre sólo el
+# clic de ella: «Publicar en …» en la tarjeta o «Publicar» en el bloque de la
+# derecha. Son POST al estudio, con Host y Origin comprobados.
+
+def pid_de(p: Proyecto) -> str | None:
+    """El id del proyecto en el registro (la orden de Claude lo crea sin él)."""
+    if p.id:
+        return p.id
+    return next((pid for pid, d in registro().items() if Path(d.get("ruta", "")).resolve() == p.ruta), None)
+
+
+def _ruta_permiso(p: Proyecto) -> Path | None:
+    """🔴 Fuera del proyecto, en el estudio de la persona: Claude escribe en
+    el proyecto, y un permiso que estuviera ahí se lo podría abrir él solo."""
+    pid = pid_de(p)
+    return home() / "permisos" / f"{pid}.json" if pid and ID_VALIDO.match(pid) else None
+
+
+def permiso_vigente(p: Proyecto) -> dict | None:
+    """El permiso de su servidor si sigue abierto: lo abrió su clic, no ha
+    pasado su plazo y su alias es de los del estudio."""
+    ruta = _ruta_permiso(p)
+    permiso = leer_json(ruta, None) if ruta else None
+    if not isinstance(permiso, dict) or not servidores.es_alias(permiso.get("alias")):
+        return None
+    if permiso.get("que") not in ("publicar", "quitar") or _momento(permiso.get("hasta")) <= time.time():
+        return None
+    return {k: permiso.get(k) for k in ("alias", "que", "desde", "hasta")}
+
+
+def abrir_permiso(p: Proyecto, alias: str, que: str) -> dict:
+    ruta = _ruta_permiso(p)
+    if ruta is None:
+        raise ValueError("Este proyecto no está registrado en el estudio")
+    hasta = datetime.fromtimestamp(time.time() + PERMISO_SERVIDOR_HORAS * 3600).astimezone().isoformat(timespec="seconds")
+    permiso = {"alias": alias, "que": que, "desde": ahora(), "hasta": hasta}
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    escribir_atomico(ruta, json.dumps(permiso, ensure_ascii=False, indent=2) + "\n")
+    return permiso
+
+
+def cerrar_permiso(p: Proyecto) -> bool:
+    ruta = _ruta_permiso(p)
+    if ruta is None or not ruta.exists():
+        return False
+    ruta.unlink(missing_ok=True)
+    return True
+
+
+#: Lo que abre cada permiso. «Quitar» es otro clic: el de publicar no la saca.
+ORDENES_DEL_PERMISO = {
+    "publicar": {"mirar", "instalar", "preparar", "publicar", "env", "reconstruir", "sitio", "estado"},
+    "quitar": {"mirar", "estado", "quitar"},
+}
+
+
+def puede_entrar(p: Proyecto, alias: str, orden: str) -> tuple[bool, str]:
+    """Lo que pregunta `servidor.sh` antes de cada orden que no teclea una persona."""
+    permiso = permiso_vigente(p)
+    if not permiso:
+        return False, ("no tienes permiso para entrar en su servidor: lo abre ella con su clic en «Publicar» "
+                       "(o «Quitar del servidor») en el estudio. Pon la tarjeta con la orden del estudio "
+                       "`servidor` y espera.")
+    if permiso["alias"] != alias:
+        return False, f"el permiso que abrió es para su servidor «{permiso['alias']}», no para «{alias}»"
+    if orden not in ORDENES_DEL_PERMISO[permiso["que"]]:
+        return False, (f"con el permiso de «{permiso['que']}» no se puede «{orden}»: "
+                       + ("para quitarla, que pulse «Quitar del servidor»" if orden == "quitar" else
+                          "para eso, que pulse «Publicar»"))
+    return True, "sí"
+
+
+def nombre_app(p: Proyecto) -> str:
+    """El nombre de la app en el servidor: el id del proyecto, en lo que cabe
+    (`servidor.sh` admite hasta 40, minúsculas, números y guiones)."""
+    return (p.id or a_id(p.nombre))[:40].strip("-") or "app"
+
+
+def poner_tarjeta_servidor(p: Proyecto, texto: str | None = None, origen: str | None = None) -> dict:
+    """La tarjeta del servidor en la conversación: elegir uno, agregarlo con
+    su llave y comprobar que entra. La pinta `ui.js` con `/api/servidores`."""
+    return p.evento("claude", "servidor", origen=origen, que="Tu servidor", titulo="¿Dónde la publicamos?",
+                    texto=(texto or "").strip()[:600] or None)
+
+
+def empezar_a_publicar(p: Proyecto) -> dict:
+    """«Publicar» del bloque de la derecha. Con un servidor ya elegido, es su
+    sí; sin él, la tarjeta en el chat (la escribe el estudio, sin gastar modelo)."""
+    alias = p.leer_estado().get("servidor")
+    if servidores.es_alias(alias) and servidores.de(alias):
+        return publicar(p, alias)
+    p.evento("tu", "texto", texto="Quiero publicarla")
+    p.evento("claude", "texto", origen="estudio",
+             texto="¡Vamos! Para publicarla necesito tu servidor: un VPS con Ubuntu al que se entra como root. "
+                   "Te guío paso a paso aquí mismo.")
+    return poner_tarjeta_servidor(p, origen="estudio")
+
+
+def publicar(p: Proyecto, alias: str, que: str = "publicar") -> dict:
+    """Su clic: elige ese servidor para el proyecto, abre su permiso y le pasa
+    el turno a Claude. «Quitar» igual, para sacar la app de ahí."""
+    if que not in ("publicar", "quitar"):
+        raise ValueError("Acción desconocida")
+    s = servidores.de(alias) if servidores.es_alias(alias) else None
+    if not s:
+        raise ValueError("Ese servidor no está agregado en esta computadora: agrégalo en la tarjeta del chat")
+    abrir_permiso(p, alias, que)
+    p.cambiar(lambda e: e.update(servidor=alias))
+    app = nombre_app(p)
+    sh = f"bash {SERVIDOR_SH} {alias}"
+    if que == "quitar":
+        visible = f"Quítala de «{s['nombre']}»"
+        para_claude = (f"[El estudio: pulsó «Quitar del servidor». Su servidor es «{s['nombre']}» (alias {alias}); "
+                       f"la app se llama «{app}». Tienes permiso para ese servidor durante {PERMISO_SERVIDOR_HORAS} h: "
+                       f"su clic es su sí. Sigue la skill publicar-en-vps, «Quitar del servidor»: {sh} quitar {app}, "
+                       "sin borrar sus datos.]")
+    else:
+        visible = f"Publícala en «{s['nombre']}»"
+        para_claude = (f"[El estudio: pulsó «Publicar en «{s['nombre']}»». Su servidor es el alias {alias} (la IP vive en "
+                       f"~/.ssh/config: no la apuntes). La app se llama «{app}» en el servidor. Tienes permiso para ese "
+                       f"servidor durante {PERMISO_SERVIDOR_HORAS} h: su clic es su sí, no se lo vuelvas a preguntar. "
+                       f"Sigue la skill publicar-en-vps, «Publicar»: todo con {sh} <orden>, una orden por llamada.]")
+    ev = p.evento("tu", "texto", texto=visible)
+    encolar(p, {"id": ev["n"], "texto": para_claude})
+    return ev
+
+
+def vista_servidores(p: Proyecto) -> dict:
+    """Lo que pinta la tarjeta del servidor. La dirección sale porque la
+    escribió ella y la ve en su panel; la llave, sólo la pública."""
+    e = p.leer_estado()
+    lista = [{**s, "publica": servidores.publica(s["alias"]), "consola": servidores.linea_consola(s["alias"])}
+             for s in servidores.lista()]
+    return {"servidores": lista, "elegido": e.get("servidor"), "permiso": permiso_vigente(p),
+            "publicacion": vista_publicacion(e.get("publicacion"))}
+
+
+def accion_servidor(p: Proyecto, datos: dict) -> dict:
+    """Lo que se pulsa en la tarjeta del servidor. Nada de esto despierta a
+    Claude salvo «Publicar en …» (`publicar`), que es su sí."""
+    accion = datos.get("accion")
+    try:
+        if accion == "agregar":
+            hecho = servidores.agregar(str(datos.get("nombre") or ""), str(datos.get("direccion") or ""))
+            return {"ok": True, "alias": hecho["alias"], "nuevo": hecho["nuevo"]}
+        if accion == "comprobar":
+            entra, motivo = servidores.comprobar(str(datos.get("servidor") or ""))
+            return {"ok": True, "entra": entra, "motivo": motivo}
+        if accion == "direccion":
+            servidores.cambiar_direccion(str(datos.get("servidor") or ""), str(datos.get("direccion") or ""))
+            return {"ok": True}
+    except servidores.NoSePudo as exc:
+        raise ValueError(str(exc)) from exc
+    if accion == "tarjeta":
+        poner_tarjeta_servidor(p, origen="estudio")
+        return {"ok": True}
+    if accion == "cerrar":
+        # «Cerrar ahora»: Claude deja de poder entrar, también a mitad de turno.
+        if cerrar_permiso(p):
+            p.evento("sistema", "texto", texto="Cerraste el permiso de tu servidor: Claude ya no puede entrar en él.")
+        return {"ok": True}
+    raise ValueError("Acción desconocida")
+
+
+CLAVE_VALIDA = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
+
+
+def poner_tarjeta_valor(p: Proyecto, clave: str, texto: str | None = None) -> dict:
+    """La tarjeta «valor»: un dato que sólo tiene ella (la llave de un servicio)
+    y que va a su servidor sin pasar por Claude."""
+    if not CLAVE_VALIDA.match(clave or ""):
+        raise ValueError("--clave: mayúsculas, números y _, como en el .env (p. ej. CLAVE_DE_PAGOS)")
+    return p.evento("claude", "valor", que="Un dato tuyo", clave=clave,
+                    titulo=f"Pega aquí tu {clave}", texto=(texto or "").strip()[:600] or None)
+
+
+def poner_valor(p: Proyecto, tarjeta: int, valor: str) -> dict:
+    """Su valor, a su servidor por stdin (`servidor.sh env <app> poner <clave>
+    --stdin`). 🔴 No se escribe en ningún archivo, ni en la conversación, ni
+    se le dice a Claude: a él sólo le llega que ya lo puso."""
+    original = next((x for x in p.eventos(tarjeta - 1) if x["n"] == tarjeta), None)
+    if not original or original.get("tipo") != "valor":
+        raise ValueError("Esa tarjeta no existe")
+    if tarjeta in resolucion(p.eventos(), p.respuestas())[1]:
+        raise ValueError("Ese valor ya lo pusiste")
+    clave = original.get("clave") or ""
+    valor = (valor or "").strip()
+    if not valor or "\n" in valor or len(valor) > 4000:
+        raise ValueError("Pega el valor en una línea")
+    permiso = permiso_vigente(p)
+    if not permiso or permiso["que"] != "publicar":
+        raise ValueError("Para mandarlo a tu servidor, primero pulsa «Publicar»")
+    entorno = {k: v for k, v in os.environ.items() if k != "ESTUDIO_TURNO"}
+    entorno["ESTUDIO_PROYECTO"] = str(p.ruta)
+    try:
+        r = subprocess.run(["bash", str(SERVIDOR_SH), permiso["alias"], "env", nombre_app(p), "poner", clave, "--stdin"],
+                           input=valor + "\n", capture_output=True, text=True, timeout=120, cwd=p.ruta, env=entorno)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError(f"No se pudo llegar a tu servidor: {exc}") from exc
+    if r.returncode != 0:
+        motivo = " ".join(r.stderr.replace(valor, "•••").split())[:300] or "no se pudo"
+        raise ValueError(f"Tu servidor no lo guardó: {motivo}")
+    anadir_respuesta(p, {"tarjeta": tarjeta, "accion": "comenta", "texto": f"puso {clave}"})
+    ev = p.evento("tu", "texto", texto=f"Puse mi {clave} (guardado en tu servidor, no aquí)")
+    encolar(p, {"id": ev["n"], "texto": f"[El estudio: ya puso el valor de {clave} en el .env de su servidor. "
+                                        "Tú no lo ves ni lo necesitas. Sigue donde ibas.]"})
+    return ev
+
+
+# ── «sin pedir permiso»: un ajuste de la persona, para todos sus proyectos ──
+
+def ajustes_persona() -> dict:
+    datos = leer_json(home() / "ajustes.json", {})
+    return datos if isinstance(datos, dict) else {}
+
+
+def sin_permisos() -> bool:
+    return ajustes_persona().get("sin_permisos") is True
+
+
+def poner_sin_permisos(valor: bool) -> None:
+    base = home()
+    base.mkdir(parents=True, exist_ok=True)
+    with cerrojo_de(base / ".cerrojo"):
+        datos = ajustes_persona()
+        datos["sin_permisos"] = bool(valor)
+        escribir_atomico(base / "ajustes.json", json.dumps(datos, ensure_ascii=False, indent=2) + "\n")
 
 
 def identidad_git(ruta: Path) -> dict:
@@ -1550,6 +1873,9 @@ class Manejador(BaseHTTPRequestHandler):
         origen = self.headers.get("Origin")
         return origen is None or origen in {f"http://{h}" for h in self._hosts()}
 
+    def _origen_presente(self) -> bool:
+        return self.headers.get("Origin") in {f"http://{h}" for h in self._hosts()}
+
     def _cuerpo(self) -> dict:
         largo = int(self.headers.get("Content-Length") or 0)
         if largo > 1_000_000:
@@ -1617,13 +1943,8 @@ class Manejador(BaseHTTPRequestHandler):
             return self._json(p.eventos(desde))
         if resto == "/api/respuestas":
             return self._json(p.respuestas())
-        if resto == "/api/publicacion":
-            # Lo que el hub necesita para abrir la sesión de publicar en su
-            # carpeta (C-0517). La única respuesta con una ruta: el hub no la
-            # pinta, y otra web no puede leerla (sin CORS, y `Host` validado).
-            e = p.leer_estado()
-            return self._json({"carpeta": str(p.ruta), "trabajando": bool(e.get("turno")),
-                               "publicacion": vista_publicacion(e.get("publicacion"))})
+        if resto == "/api/servidores":
+            return self._json(vista_servidores(p))
         if resto.startswith("/paginas/"):
             archivo = p.ruta_pagina(resto[len("/paginas/"):])
             if not archivo:
@@ -1660,6 +1981,11 @@ class Manejador(BaseHTTPRequestHandler):
         if not p:
             return self._error(404, "No existe")
         accion = m.group(2)
+        # 🔴 Lo que abre o usa el permiso de su servidor, o quita el de pedir
+        # permiso, sólo desde la página del estudio: con `Origin` y el suyo.
+        # Sin `Origin` podría ser una orden de Claude fingiendo el clic.
+        if (accion in ("publicar", "servidor", "valor") or "sin_permisos" in datos) and not self._origen_presente():
+            return self._error(403, "Esto sólo se hace desde la página del estudio")
         if accion == "mensaje":
             tarjeta = datos.get("tarjeta")
             ev = mandar_mensaje(p, str(datos.get("texto", "")), int(tarjeta) if tarjeta else None)
@@ -1685,7 +2011,24 @@ class Manejador(BaseHTTPRequestHandler):
             if "autocompactar" in datos:
                 valor = datos["autocompactar"] in (True, "true", "1", 1)
                 p.cambiar(lambda e: e.update(autocompactar=valor))
+            if "sin_permisos" in datos:
+                # De la persona, no del proyecto: vale para todos los suyos.
+                poner_sin_permisos(datos["sin_permisos"] in (True, "true", "1", 1))
             return self._json({"ok": True})
+        if accion == "servidor":
+            return self._json(accion_servidor(p, datos))
+        if accion == "valor":
+            ev = poner_valor(p, int(datos.get("tarjeta") or 0), str(datos.get("valor") or ""))
+            return self._json({"ok": True, "n": ev["n"]})
+        if accion == "publicar":
+            que = datos.get("que") or "publicar"
+            if datos.get("servidor"):
+                ev = publicar(p, str(datos["servidor"]), que)
+            elif que == "publicar":
+                ev = empezar_a_publicar(p)
+            else:
+                raise ValueError("Elige de qué servidor quitarla")
+            return self._json({"ok": True, "n": ev["n"]})
         return self._error(404, "No existe")
 
 
@@ -2100,16 +2443,61 @@ def orden_iteracion(a) -> None:
 
 
 def orden_publicacion(a) -> None:
-    """Dónde y cómo quedó publicada: la escribe la sesión de publicar del hub."""
-    if not ALIAS_VALIDO.match(a.servidor or ""):
+    """Dónde y cómo quedó publicada: la escribe Claude en el turno de publicar.
+    Al terminar (publicada, fallo o quitada) se cierra el permiso de su
+    servidor: otra vez hará falta su clic."""
+    if a.servidor is not None and not ALIAS_VALIDO.match(a.servidor):
         raise SystemExit("--servidor: el alias de ~/.ssh/config (minúsculas, números, punto y guion), nunca una IP")
     if a.url and not re.match(r"^https?://[A-Za-z0-9.-]+(:\d{1,5})?(/[^\s]*)?$", a.url):
         raise SystemExit("--url: la dirección donde se abre la app, con http:// o https://")
     p = proyecto_desde(a.proyecto)
     nota = (a.nota or "").strip()[:300] or None
-    p.cambiar(lambda e: e.update(publicacion={"servidor": a.servidor, "estado": a.estado, "url": a.url,
+    # Un solo sitio dice cuál es su servidor: el que eligió con su clic.
+    elegido = p.leer_estado().get("servidor")
+    if a.servidor and elegido and a.servidor != elegido:
+        raise SystemExit(f"--servidor: su servidor para este proyecto es «{elegido}», no «{a.servidor}»")
+    servidor = elegido or a.servidor
+    if not servidor:
+        raise SystemExit("Este proyecto aún no tiene servidor: pon la tarjeta con la orden `servidor`")
+    terminal = a.estado != "preparando"
+    p.cambiar(lambda e: e.update(publicacion={"servidor": servidor, "estado": a.estado, "url": a.url,
                                               "nota": nota, "momento": ahora()}))
-    print("Publicación apuntada en el estudio.")
+    if terminal:
+        cerrar_permiso(p)
+    if a.estado == "publicada" and a.url:
+        # «Lista en …», con su enlace: lo último que ve del despliegue.
+        p.evento("claude", "publicada", origen="estudio", url=a.url, servidor=servidor, texto=nota)
+    print("Publicación apuntada en el estudio." + (" Se cerró el permiso de su servidor." if terminal else ""))
+
+
+def orden_valor(a) -> None:
+    p = proyecto_desde(a.proyecto)
+    try:
+        ev = poner_tarjeta_valor(p, a.clave, a.texto)
+    except ValueError as exc:
+        raise SystemExit(str(exc))
+    print(f"Tarjeta n.º {ev['n']}: ella pega ahí su {a.clave} y va directo a su servidor. Te llegará «ya lo puso»; "
+          "el valor no lo verás.")
+
+
+def orden_permiso_servidor(a) -> None:
+    """La pregunta de `servidor.sh` antes de cada orden: 0 si puede, 1 si no."""
+    try:
+        p = proyecto_desde(a.proyecto)
+    except SystemExit:
+        print("✗ esto se corre en la carpeta de un proyecto del estudio", file=sys.stderr)
+        raise SystemExit(1)
+    ok, motivo = puede_entrar(p, a.alias, a.que)
+    if not ok:
+        print(f"✗ {motivo}", file=sys.stderr)
+        raise SystemExit(1)
+
+
+def orden_servidor(a) -> None:
+    p = proyecto_desde(a.proyecto)
+    ev = poner_tarjeta_servidor(p, a.texto)
+    print(f"Tarjeta del servidor (n.º {ev['n']}) en el estudio. Cuando pulse «Publicar en …» te llega un mensaje con "
+          "su alias y el permiso; hasta entonces, espera.")
 
 
 def main(argv=None) -> None:
@@ -2159,9 +2547,20 @@ def main(argv=None) -> None:
     s.add_argument("--proyecto")
     s.add_argument("--orden", dest="comando", help="p. ej. \".venv/bin/python manage.py runserver 127.0.0.1:8000 --noreload\"")
     s.add_argument("--puerto", type=int)
-    s = sub.add_parser("publicacion", help="dónde quedó publicada la app (la usa la sesión de publicar)")
+    s = sub.add_parser("servidor", help="la tarjeta del servidor en el chat: agregarlo, su llave y comprobar")
     s.add_argument("--proyecto")
-    s.add_argument("--servidor", required=True, help="el alias de ~/.ssh/config, nunca la IP")
+    s.add_argument("--texto", help="una línea tuya encima de la tarjeta (opcional)")
+    s = sub.add_parser("valor", help="la tarjeta para que ella pegue un dato suyo, que va directo a su servidor")
+    s.add_argument("--proyecto")
+    s.add_argument("--clave", required=True, help="la clave del .env, p. ej. CLAVE_DE_PAGOS")
+    s.add_argument("--texto", help="para qué es y dónde lo encuentra, en llano")
+    s = sub.add_parser("permiso-servidor", help="(la usa servidor.sh) si se puede entrar en su servidor")
+    s.add_argument("--proyecto")
+    s.add_argument("alias")
+    s.add_argument("que")
+    s = sub.add_parser("publicacion", help="dónde quedó publicada la app (la usa Claude al publicar)")
+    s.add_argument("--proyecto")
+    s.add_argument("--servidor", help="el alias de su servidor (opcional: es el que ella eligió)")
     s.add_argument("--estado", choices=ESTADOS_PUBLICACION, required=True)
     s.add_argument("--url")
     s.add_argument("--nota")
@@ -2194,6 +2593,12 @@ def main(argv=None) -> None:
         orden_captura(a)
     elif a.orden == "publicacion":
         orden_publicacion(a)
+    elif a.orden == "servidor":
+        orden_servidor(a)
+    elif a.orden == "valor":
+        orden_valor(a)
+    elif a.orden == "permiso-servidor":
+        orden_permiso_servidor(a)
 
 
 if __name__ == "__main__":

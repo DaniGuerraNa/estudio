@@ -40,6 +40,11 @@ expone:
   - id: despliegue#publicar-en-su-servidor
     tipo: script
     ruta: herramientas/servidor.sh
+  # La llave de cada servidor y su bloque en ~/.ssh/config: el único que
+  # escribe los alias estudio-* (decisión 482 del hub).
+  - id: despliegue#agregar-servidor
+    tipo: script
+    ruta: herramientas/servidores.py
   - id: aplicacion#reglas-de-alcance
     tipo: documento
     ruta: metodo/reglas-de-alcance.md
@@ -51,9 +56,11 @@ consume: []
 
 requiere:
   # python3 (3.10 o más) corre el estudio, sólo con la librería estándar.
-  # git, para el proyecto. ssh y ssh-keygen, para publicar en su servidor
-  # (docker hace falta allí, no aquí).
+  # git, para el proyecto. ssh y ssh-keygen, sólo para publicar en su
+  # servidor: sin ellos el estudio funciona y la tarjeta lo dice (docker
+  # hace falta allí, no aquí).
   binarios: [claude, python3, git]
+  opcionales: [ssh, ssh-keygen]
 
 # ── Qué escribe en el consumidor ─────────────────────────────────────────────
 #

@@ -23,13 +23,15 @@ Tres piezas:
   donde ella habla con Claude, abre las páginas que él dibuja (diagramas,
   maquetas de teléfono y computadora, decisiones con medidores) y contesta.
   Sale del prototipo aprobado; sólo usa la librería estándar de Python 3.10+.
-- **Publicar en su servidor** (`herramientas/servidor.sh` y `servidor/`):
-  las órdenes que usa la sesión de publicar del hub, una por permiso —mirar
-  qué hay, instalar lo que falte, preparar la carpeta y el puerto de la app,
-  `git push` con un gancho que la construye con límites de memoria y el
-  compose revisado, el `.env` escrito sin leerlo, el sitio en Caddy y
-  quitarla—. En el servidor sólo hace falta root por SSH, Ubuntu 24.04+ o
-  Debian 12, git y python3.
+- **Publicar en su servidor, dentro del chat** (`herramientas/servidores.py`,
+  `herramientas/servidor.sh` y `servidor/`): la tarjeta del servidor (agregar
+  el suyo, su llave pública con «Copiar» y «Ya la pegué» para comprobar que
+  entra) y, con su clic en «Publicar», las órdenes que usa Claude en ese
+  mismo chat —mirar qué hay, instalar lo que falte, preparar la carpeta y el
+  puerto de la app, subirla con un gancho que la construye con límites de
+  memoria y el compose revisado, el `.env` escrito sin leerlo, el sitio en
+  Caddy y quitarla—. En el servidor sólo hace falta root por SSH, Ubuntu
+  24.04+ o Debian 12, git y python3.
 
 ## Cómo se usa
 
@@ -59,8 +61,9 @@ Variables: `ESTUDIO_PUERTO` (8795), `ESTUDIO_HOME` (registro de proyectos,
 `~/.local/share/estudio/`), `ESTUDIO_CLAUDE` (qué `claude` lanzar; si no, el
 del `PATH`), `ESTUDIO_USO` (dónde leer el uso semanal; por omisión
 `~/.claude/ultimo-uso.json`), `ESTUDIO_PLAZO_MIN` (plazo de un turno antes de
-cortarlo; 30), `ESTUDIO_HUB` (el hub de esta máquina, `http://127.0.0.1:8787`:
-la tarjeta «Publicar» enlaza a su pantalla Estudio; `install.sh --hub`).
+cortarlo; 30, y al menos 60 con el permiso de su servidor abierto),
+`ESTUDIO_SSH` (dónde están su `config` y sus llaves; por omisión `~/.ssh`:
+sólo para las pruebas, porque `ssh` no lee el de `$HOME`).
 
 🔴 **Si lo arrancas en otro puerto** (`--puerto`), el hub no lo encuentra
 solo: necesita `ESTUDIO_PUERTO=<ese puerto>` en su entorno (en su servicio).

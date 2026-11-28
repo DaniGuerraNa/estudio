@@ -28,14 +28,18 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
 RAIZ = Path(__file__).resolve().parent.parent
 SERVIDOR = RAIZ / "servidor"
 ENVOLTORIO = RAIZ / "herramientas" / "servidor.sh"
 FALSO_SSH = Path(__file__).resolve().parent / "servidor_ssh_falso.py"
+ESTUDIO = RAIZ / "herramientas" / "estudio.py"
 sys.path.insert(0, str(SERVIDOR))
+sys.path.insert(0, str(RAIZ / "herramientas"))
 import revisar_compose  # noqa: E402
+import servidores  # noqa: E402
 
 DOCKER_FALSO = r'''#!/usr/bin/env python3
 # Un docker que no hace nada: apunta lo que se le pide y da un compose resuelto.
@@ -428,7 +432,9 @@ class TestDePuntaAPunta(unittest.TestCase):
         envuelto.chmod(0o755)
         self.entorno = {"HOME": str(self.casa), "PATH": f"{self.bin_local}:{os.environ['PATH']}",
                         "ESTUDIO_SERVIDOR_RAIZ": str(self.raiz), "GIT_AUTHOR_NAME": "Prueba",
-                        "GIT_AUTHOR_EMAIL": "p@x", "GIT_COMMITTER_NAME": "Prueba", "GIT_COMMITTER_EMAIL": "p@x"}
+                        "GIT_AUTHOR_EMAIL": "p@x", "GIT_COMMITTER_NAME": "Prueba", "GIT_COMMITTER_EMAIL": "p@x",
+                        # El estudio de esta prueba: su registro y el permiso que abre su clic.
+                        "ESTUDIO_HOME": str(self.tmp / "estudio-home")}
         self.entorno.pop("TMUX", None)
         self.proyecto = self.tmp / "pedidos"
         self.proyecto.mkdir()
@@ -439,6 +445,15 @@ class TestDePuntaAPunta(unittest.TestCase):
         (self.proyecto / ".gitignore").write_text(".env\n")
         correr(["git", "add", "-A"], self.entorno, cwd=self.proyecto)
         correr(["git", "commit", "-q", "-m", "primera"], self.entorno, cwd=self.proyecto)
+        r = correr([sys.executable, str(ESTUDIO), "registrar", str(self.proyecto), "--nombre", "Pedidos"], self.entorno)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.pid = r.stdout.strip()
+
+    def permiso(self, que="publicar"):
+        """Lo que hace su clic en «Publicar» (o «Quitar del servidor»)."""
+        with unittest.mock.patch.dict(os.environ, {"ESTUDIO_HOME": self.entorno["ESTUDIO_HOME"]}):
+            import estudio
+            estudio.abrir_permiso(estudio.proyecto_por_id(self.pid), "estudio-mi-vps", que)
 
     def tearDown(self):
         self.proc.kill()
@@ -456,8 +471,22 @@ class TestDePuntaAPunta(unittest.TestCase):
         return subprocess.run(["bash", str(ENVOLTORIO), "estudio-mi-vps", *args], input=entrada, capture_output=True,
                               text=True, timeout=120, env=self.env_entorno(), cwd=self.proyecto)
 
+    def test_sin_su_clic_no_entra_ni_a_mirar(self):
+        r = self.s("mirar")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("permiso", r.stderr)
+        self.assertNotIn("sistema:", r.stdout)
+        # Con el de publicar, no se quita; y borrar los datos nunca desde aquí.
+        self.permiso("publicar")
+        self.assertNotEqual(self.s("quitar", "pedidos").returncode, 0)
+        self.permiso("quitar")
+        r = self.s("quitar", "pedidos", "--borrar-datos")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("a mano", r.stderr)
+
     def test_de_la_llave_al_push_al_env_y_a_quitar(self):
-        # Entrar con la llave, sin contraseña, como lo comprueba el hub.
+        self.permiso("publicar")
+        # Entrar con la llave, sin contraseña, como lo comprueba el estudio.
         r = correr(["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", "estudio-mi-vps", "true"],
                    self.entorno)
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -487,8 +516,13 @@ class TestDePuntaAPunta(unittest.TestCase):
         self.assertNotIn(valor, r.stdout + r.stderr)
         self.assertEqual(stat.S_IMODE(env.stat().st_mode), 0o600)
         self.assertEqual(self.s("env", "pedidos", "hay", "SECRET_KEY").stdout.strip(), "sí")
-        # Poner un valor sin terminal ni tmux no se hace a ciegas.
+        # Poner un valor sin terminal sólo con --stdin, que es lo que usa la
+        # tarjeta «valor» del estudio: Claude no puede «pegarlo» por ella.
         self.assertNotEqual(self.s("env", "pedidos", "poner", "API_KEY", entrada="x\n").returncode, 0)
+        r = self.s("env", "pedidos", "poner", "API_KEY", "--stdin", entrada="valor-de-ella\n")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("API_KEY=valor-de-ella", env.read_text())
+        self.assertNotIn("valor-de-ella", r.stdout + r.stderr)
 
         app = AppContestando(puerto)
         try:
@@ -516,6 +550,7 @@ class TestDePuntaAPunta(unittest.TestCase):
         (self.proyecto / "compose.yaml").write_text("services: {}\n")
         self.assertNotEqual(self.s("publicar", "pedidos").returncode, 0)
 
+        self.permiso("quitar")
         r = self.s("quitar", "pedidos")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn("--volumes", [l for l in self.log.read_text().splitlines() if " down" in l][-1])
@@ -544,3 +579,138 @@ class TestDePuntaAPunta(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestServidores(unittest.TestCase):
+    """La llave de cada servidor y su bloque (decisión 482): un ~/.ssh de
+    mentira en ESTUDIO_SSH, porque ssh no lee el de $HOME."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="estudio-ssh-"))
+        self.ssh = self.tmp / "ssh"
+        self.parche = unittest.mock.patch.dict(os.environ, {"ESTUDIO_SSH": str(self.ssh)})
+        self.parche.start()
+
+    def tearDown(self):
+        self.parche.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def config(self):
+        return (self.ssh / "config").read_text()
+
+    def test_el_alias_sale_del_nombre_y_un_nombre_sin_letras_no_vale(self):
+        self.assertEqual(servidores.alias_de("Mi VPS Nuevo"), "estudio-mi-vps-nuevo")
+        self.assertEqual(servidores.alias_de("Café ñandú"), "estudio-cafe-nandu")
+        with self.assertRaises(servidores.NoSePudo):
+            servidores.alias_de("¡¡!!")
+
+    def test_agregar_crea_su_llave_y_su_bloque_y_repetirlo_no_duplica(self):
+        hecho = servidores.agregar("Mi VPS", "203.0.113.10")
+        self.assertEqual(hecho["alias"], "estudio-mi-vps")
+        self.assertTrue(hecho["publica"].startswith("ssh-ed25519 "))
+        self.assertEqual(stat.S_IMODE((self.ssh / "estudio-mi-vps").stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE((self.ssh / "config").stat().st_mode), 0o600)
+        for linea in ("Host estudio-mi-vps", "HostName 203.0.113.10", "User root", "Port 22",
+                      "IdentitiesOnly yes", "HostKeyAlias estudio-mi-vps"):
+            self.assertIn(linea, self.config())
+        antes = self.config()
+        self.assertFalse(servidores.agregar("Mi VPS", "203.0.113.10")["nuevo"])
+        self.assertEqual(self.config(), antes)
+        self.assertEqual(servidores.lista(), [{"alias": "estudio-mi-vps", "nombre": "Mi VPS",
+                                               "direccion": "203.0.113.10", "usuario": "root"}])
+
+    def test_un_alias_que_ya_apunta_a_otro_servidor_no_se_reutiliza(self):
+        servidores.agregar("Mi VPS", "203.0.113.10")
+        with self.assertRaises(servidores.NoSePudo) as caso:
+            servidores.agregar("mi vps", "198.51.100.3")
+        self.assertIn("otra dirección", str(caso.exception))
+        self.assertIn("203.0.113.10", self.config())
+        self.assertNotIn("198.51.100.3", self.config())
+
+    def test_una_direccion_con_directivas_no_toca_nada(self):
+        for malo in ("203.0.113.10\nProxyCommand id", "-oProxyCommand=id", "1.2.3.4 5.6.7.8", "a'b", ""):
+            with self.assertRaises(servidores.NoSePudo):
+                servidores.agregar("x", malo)
+        self.assertFalse((self.ssh / "config").exists())
+        self.assertFalse((self.ssh / "estudio-x").exists())
+
+    def test_lo_que_ya_habia_en_su_config_se_queda_delante_y_entero(self):
+        self.ssh.mkdir(mode=0o700)
+        propio = "ServerAliveInterval 60\n\nHost casa\n    HostName 10.0.0.2\n    User yo\n"
+        (self.ssh / "config").write_text(propio)
+        servidores.agregar("Mi VPS", "203.0.113.10")
+        self.assertTrue(self.config().startswith(propio))
+        self.assertEqual([s["alias"] for s in servidores.lista()], ["estudio-mi-vps"])
+
+    def test_un_config_que_es_un_enlace_sigue_siendolo(self):
+        self.ssh.mkdir(mode=0o700)
+        real = self.tmp / "config-real"
+        real.write_text("Host casa\n    HostName 10.0.0.2\n")
+        (self.ssh / "config").symlink_to(real)
+        servidores.agregar("Mi VPS", "203.0.113.10")
+        self.assertTrue((self.ssh / "config").is_symlink())
+        self.assertIn("Host estudio-mi-vps", real.read_text())
+
+    def test_cambiar_la_direccion_conserva_la_llave(self):
+        publica = servidores.agregar("Mi VPS", "203.0.113.10")["publica"]
+        (self.ssh / "known_hosts").write_text("estudio-mi-vps ssh-ed25519 AAAAvieja\n")
+        servidores.cambiar_direccion("estudio-mi-vps", "198.51.100.3")
+        self.assertEqual(servidores.lista()[0]["direccion"], "198.51.100.3")
+        self.assertEqual(servidores.publica("estudio-mi-vps"), publica)
+        self.assertNotIn("AAAAvieja", (self.ssh / "known_hosts").read_text())
+        with self.assertRaises(servidores.NoSePudo):
+            servidores.cambiar_direccion("estudio-mi-vps", "1.2.3.4 ProxyCommand=id")
+
+    def test_un_alias_ajeno_no_es_del_estudio(self):
+        self.ssh.mkdir(mode=0o700)
+        (self.ssh / "config").write_text("Host vps-test\n    HostName 10.0.0.9\n")
+        (self.ssh / "vps-test").write_text("x")
+        self.assertEqual(servidores.lista(), [])
+        self.assertIsNone(servidores.publica("vps-test"))
+        self.assertFalse(servidores.comprobar("vps-test")[0])
+
+    def test_la_linea_de_la_consola_lleva_solo_la_llave_publica(self):
+        servidores.agregar("Mi VPS", "203.0.113.10")
+        linea = servidores.linea_consola("estudio-mi-vps")
+        self.assertIn(servidores.publica("estudio-mi-vps"), linea)
+        self.assertIn(">> ~/.ssh/authorized_keys", linea)
+        self.assertNotIn("PRIVATE", linea)
+
+
+@unittest.skipUnless(python_con_asyncssh() and shutil.which("ssh") and shutil.which("ssh-keygen"),
+                     "hace falta un Python con asyncssh (ESTUDIO_PY_SSH), ssh y ssh-keygen")
+class TestComprobarContraElFalso(unittest.TestCase):
+    """«Ya la pegué»: sin pegarla no entra y lo dice en llano; pegada, entra;
+    cambiar la dirección sigue entrando sin quejarse de huella (HostKeyAlias)."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="estudio-comprobar-"))
+        self.ssh = self.tmp / "ssh"
+        self.parche = unittest.mock.patch.dict(os.environ, {"ESTUDIO_SSH": str(self.ssh)})
+        self.parche.start()
+        self.autorizadas = self.tmp / "authorized_keys"
+        self.autorizadas.write_text("")
+        (self.tmp / "vps").mkdir()
+        self.proc = subprocess.Popen([python_con_asyncssh(), str(FALSO_SSH), "--llaves", str(self.autorizadas),
+                                      "--raiz", str(self.tmp / "vps")], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.puerto = int(self.proc.stdout.readline().strip())
+
+    def tearDown(self):
+        self.proc.kill(); self.proc.wait()
+        self.proc.stdout.close(); self.proc.stderr.close()
+        self.parche.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_sin_pegarla_no_entra_y_pegada_si(self):
+        hecho = servidores.agregar("Mi VPS", "127.0.0.1")
+        # El servidor falso escucha en otro puerto: sólo eso se cambia a mano.
+        cfg = self.ssh / "config"
+        cfg.write_text(cfg.read_text().replace("Port 22", f"Port {self.puerto}"))
+        entra, motivo = servidores.comprobar("estudio-mi-vps")
+        self.assertFalse(entra)
+        self.assertIn("llave", motivo)
+        self.assertIn("pegaste", motivo)
+        self.autorizadas.write_text(hecho["publica"] + "\n")
+        self.assertEqual(servidores.comprobar("estudio-mi-vps"), (True, "Entra con la llave, sin contraseña."))
+        servidores.cambiar_direccion("estudio-mi-vps", "localhost")
+        self.assertTrue(servidores.comprobar("estudio-mi-vps")[0])

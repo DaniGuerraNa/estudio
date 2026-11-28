@@ -4,39 +4,61 @@
 
 ### Qué tienes que hacer
 
-- Reiniciar el estudio para que cargue la versión nueva: en el hub,
-  pantalla Estudio, «Preparar con Claude». Así además sabe dónde está el
-  hub, y la tarjeta «Publicar» funciona.
+- Reiniciar el estudio para que cargue la versión nueva (en el hub,
+  pantalla Estudio, «Preparar con Claude»). Nada más: publicar ya no
+  necesita el hub.
 
 ### Nuevo
 
-- **Publicar en tu servidor.** Cada proyecto tiene una tarjeta «Publicar»:
-  «Agregar mi servidor» (nombre y dirección de tu VPS) y «Publicar». Las dos
-  te llevan al hub, que te da una llave para pegar en el panel de tu
-  proveedor, comprueba que entra y abre una ventana con Claude que hace los
-  pasos por SSH, pidiéndote permiso para cada uno. Un VPS vacío (Ubuntu
-  24.04 o más nuevo, o Debian 12) se prepara entero: Docker, Caddy con
-  HTTPS y el cortafuegos, sólo lo que falte. Si tu servidor ya tiene cosas,
-  no se reinstala ni se toca nada de lo suyo, y el cortafuegos no se
-  enciende sin preguntarte por lo que ya escucha hacia fuera.
+- **Publicar en tu servidor, en el mismo chat.** Dile a Claude «quiero
+  publicarla» o pulsa «🚀 Publicar» en el bloque de la derecha. En la
+  conversación te sale la tarjeta de tu servidor:
+  - ¿Ya tienes uno? Si no, Claude te explica qué contratar: un VPS con
+    Ubuntu 24.04 o más nuevo, de 1 a 2 GB, cerca de quien la va a usar.
+  - «Agregar mi servidor»: un nombre y su dirección. El estudio le hace una
+    llave y te la enseña con un botón «Copiar», para pegarla en «SSH keys»
+    del panel de tu proveedor (o una línea para su consola).
+  - «Ya la pegué» comprueba que entra, y si no, te dice qué revisar.
+  - «🚀 Publicar en …»: ése es tu sí. Claude hace los pasos y tú ves cada
+    uno: «Conectándome a tu servidor», «Instalando Docker», «Levantando tu
+    app»… hasta «✓ Lista en https://…».
+- **Varios servidores**: cada proyecto elige el suyo, y si recreas uno se
+  le cambia la dirección sin rehacer la llave.
+- **Un VPS vacío se prepara entero** (Docker, Caddy con HTTPS y el
+  cortafuegos, sólo lo que falte). Si ya tiene cosas, no se reinstala ni se
+  toca nada de lo suyo, y el cortafuegos no se enciende sin preguntarte por
+  lo que ya escucha hacia fuera.
 - **Cada app con su carpeta, su puerto y sus límites** en el servidor
   (`/srv/estudio/<app>/`, sólo en 127.0.0.1, 256 MB y media CPU por
   servicio), y su compose se revisa antes de levantarla.
-- **El `.env` se escribe en el servidor sin que nadie lo lea**: los secretos
-  que la app se inventa se generan allí, y los tuyos los pegas en una
-  ventana aparte.
+- **El `.env` se escribe en el servidor sin que nadie lo lea.** Los secretos
+  que la app se inventa se generan allí. Los tuyos (la llave de un servicio
+  de pagos, por ejemplo) los pegas en un campo del chat y van directo a tu
+  servidor: Claude no los ve.
 - **«Quitar del servidor»**: para la app y la saca del proxy, sin borrar sus
-  datos.
+  datos. Es un clic aparte.
+- **«Sin pedir permiso»**, en «Sesión de Claude»: si lo enciendes, Claude
+  deja de pedirte permiso para cada orden, en todos tus proyectos. Antes te
+  avisa de lo que significa. Siguen prohibidos entrar en tu servidor sin tu
+  clic, los túneles, leer tus llaves y tus `.env` y borrar los datos de una
+  app publicada. Cada chat lo enseña con una placa.
 - Al elegir la tecnología, Claude te propone también dónde vive: directo en
   tu VPS o sólo en tu computadora por ahora.
 
 ### Qué cambia en lo que ya usabas
 
-- Desde el chat del estudio Claude sigue sin poder publicar: `git push`,
-  `ssh` y `scp` se niegan en cada turno. Pero `git push` ya no se niega en
-  el `.claude/settings.json` del proyecto (en la ventana de publicar no se
-  podría aprobar); los proyectos viejos lo pierden solos al arrancar el
-  estudio, y nada más de ese archivo cambia.
+- Mientras tu clic en «Publicar» tiene abierto el permiso de tu servidor
+  (dos horas como mucho), el chat lo dice, con «Cerrar ahora». Claude entra
+  en él sólo por las órdenes del kit: `ssh`, `scp`, `rsync` y `git push` a
+  pelo se le niegan siempre.
+- En local, Claude ya no puede leer ni escribir un `.env`. La app arranca con
+  valores de desarrollo por omisión; lo de verdad vive sólo en tu servidor.
+- `git push` ya no se niega en el `.claude/settings.json` del proyecto (allí
+  ganaría a la regla de tu servidor); se niega en cada turno. Los proyectos
+  viejos lo pierden solos al arrancar el estudio, y nada más de ese archivo
+  cambia.
+- Un turno con el permiso de tu servidor abierto tiene una hora, no 30
+  minutos: instalar Docker y construir en un servidor pequeño tarda.
 
 ## 0.9 — 2026-11-28
 
