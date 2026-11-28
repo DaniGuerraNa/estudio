@@ -174,7 +174,10 @@ grep -q "version 2" <<<"$cuerpo" && grep -q "API_KEY puesta" <<<"$cuerpo" \
   && bien "código nuevo y el .env intacto" || falla "tras el segundo push: «$cuerpo»"
 
 titulo "6 · desde allí (sólo lectura)"
-r() { ssh -o BatchMode=yes "$alias_" "$@"; }
+# Cada argumento con sus comillas: `ssh` los junta con espacios y la shell de
+# allí los vuelve a partir; sin esto, un `--format '{{A}} {{B}}'` llegaba
+# partido y sólo salía A (lo vio la prueba en un VPS real, 28-nov).
+r() { ssh -o BatchMode=yes "$alias_" "$(printf '%q ' "$@")"; }
 r ufw status | sed 's/^/  /'
 r ufw status | grep -q "Status: active" && bien "ufw activo" || falla "ufw no está activo"
 for p in 22 80 443; do r ufw status | grep -qE "^$p(/tcp)? +ALLOW" && bien "ufw abre $p" || falla "ufw no abre $p"; done
