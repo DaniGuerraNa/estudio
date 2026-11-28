@@ -31,6 +31,14 @@ if os.environ.get("FALSO_LOG"):
                             "cli": os.environ.get("ESTUDIO_CLI")}, ensure_ascii=False) + "\n")
 
 
+if "--resume" in args and os.environ.get("FALSO_SESIONES_PERDIDAS") and sid in open(os.environ["FALSO_SESIONES_PERDIDAS"]).read():
+    # Lo que contesta el real (2.1.322, medido el 27-nov) si no encuentra la conversación.
+    print(json.dumps({"type": "result", "subtype": "error_during_execution", "is_error": True, "num_turns": 0,
+                      "session_id": sid, "permission_denials": [],
+                      "errors": [f"No conversation found with session ID: {sid}"]}), flush=True)
+    sys.exit(1)
+
+
 def emitir(d):
     print(json.dumps(d, ensure_ascii=False), flush=True)
 

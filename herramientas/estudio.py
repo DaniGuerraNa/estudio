@@ -33,6 +33,7 @@ import re
 import shlex
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -44,7 +45,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-VERSION = "0.7"
+VERSION = "0.8"
 ESTE = Path(__file__).resolve()
 KIT = ESTE.parent.parent
 ESTATICOS = ESTE.parent / "estudio"
@@ -352,6 +353,12 @@ class Proyecto:
             origen = KIT / "skills" / skill / "SKILL.md"
             if destino.is_file() and origen.is_file() and destino.read_bytes() != origen.read_bytes():
                 shutil.copyfile(origen, destino)
+        ignorar = self.ruta / ".gitignore"
+        if ignorar.is_file() and "estudio/estado.json" in ignorar.read_text(encoding="utf-8"):
+            # Sólo en un .gitignore que escribió el estudio (lleva su estado.json).
+            lineas = ignorar.read_text(encoding="utf-8").splitlines()
+            if "estudio/app.log" not in lineas:
+                escribir_atomico(ignorar, "\n".join(lineas + ["estudio/app.log"]) + "\n")
         claude_md = self.ruta / "CLAUDE.md"
         if claude_md.is_file():
             texto = claude_md.read_text(encoding="utf-8")
@@ -734,7 +741,11 @@ Sigue la skill `estudio` (si no está en el proyecto, léela en {KIT}/skills/est
 
 Usa siempre la orden del estudio tal como va arriba: si recuerdas otra ruta de antes, es de una versión vieja.
 
-Cómo ejecutar órdenes aquí, para no frenarte con permisos: una orden por llamada y desde la carpeta del proyecto, sin `cd … &&`, sin `source .venv/bin/activate`, sin tuberías ni `2>&1`; el Python del proyecto, con `.venv/bin/python` (o `.venv/bin/pip`, `.venv/bin/django-admin`). En local la app corre sin Docker: `compose.yaml` se escribe, pero se prueba al publicar; si docker falta o no tienes permiso, sigue sin él y no pidas instalarlo. Si el navegador de las capturas no arranca porque faltan librerías del sistema, no uses `install-deps` ni sudo: díselo en una línea, sigue sin capturas y déjale el enlace para que lo vea ella. Para el entorno de Python, si `python3 -m venv` falla porque falta python3-venv o ensurepip, usa `uv venv` y `uv pip install`, que no piden contraseña: nunca le pidas sudo ni la contraseña de administrador.
+La app de prueba arráncala con la orden del estudio, no en segundo plano: lo que lanzas tú se apaga al terminar tu turno y su enlace dejaría de funcionar. Así sigue viva entre turnos:
+  {cli} app arrancar --puerto 8000 --orden ".venv/bin/python manage.py runserver 127.0.0.1:8000 --noreload"
+(o `npm run dev`, `.venv/bin/python -m uvicorn …`; siempre en 127.0.0.1). Tras cambiar el código, vuelve a arrancarla igual; `{cli} app parar` la para y `{cli} app estado` dice si sigue. Su registro está en estudio/app.log.
+
+Cómo ejecutar órdenes aquí, para no frenarte con permisos: una orden por llamada y desde la carpeta del proyecto, sin `cd … &&`, sin `source .venv/bin/activate`, sin tuberías ni `2>&1`; el Python del proyecto, con `.venv/bin/python` (o `.venv/bin/pip`, `.venv/bin/django-admin`). En local la app corre sin Docker: `compose.yaml` se escribe, pero se prueba al publicar; si docker falta o no tienes permiso, sigue sin él y no pidas instalarlo. Las capturas, con la orden del estudio: `{cli} captura --url http://127.0.0.1:8000/… --ancho 390|1200 --nombre <pantalla>` (queda en estudio/capturas/<pantalla>-<ancho>.png). Instala el navegador si falta y, si en esta máquina no arranca, usa el de Windows. Nunca uses `install-deps` ni sudo: si ni así sale, díselo en una línea y sigue con el enlace de la app. Para el entorno de Python, si `python3 -m venv` falla porque falta python3-venv o ensurepip, usa `uv venv` y `uv pip install`, que no piden contraseña: nunca le pidas sudo ni la contraseña de administrador.
 
 Si una orden te sale sin permiso, no le pidas que edite .claude/settings.json ni nada de la computadora: el estudio le enseña la orden con un botón «Permitir», y si lo pulsa te llega un mensaje para que lo intentes otra vez. Dile en una línea qué orden es y para qué sirve, y espera."""
 
@@ -789,8 +800,8 @@ def aviso_de_permiso(d: dict) -> str:
             "Si hace falta, te lo pedirá aquí con una tarjeta.")
 
 
-def proceso_es_nuestro(pid: int, marca: str) -> bool:
-    """Si `pid` vive y es un turno lanzado por el estudio.
+def proceso_es_nuestro(pid: int, marca: str, clave: str = "ESTUDIO_TURNO") -> bool:
+    """Si `pid` vive y es un turno (o la app de prueba) lanzado por el estudio.
 
     No basta con que el pid exista: tras un reinicio el número pudo pasar a
     otro programa. La marca va en el entorno del turno y se lee de /proc.
@@ -799,7 +810,7 @@ def proceso_es_nuestro(pid: int, marca: str) -> bool:
         datos = Path(f"/proc/{pid}/environ").read_bytes()
     except OSError:
         return False
-    return f"ESTUDIO_TURNO={marca}".encode() in datos.split(b"\0")
+    return f"{clave}={marca}".encode() in datos.split(b"\0")
 
 
 class Atendedor:
@@ -977,6 +988,8 @@ class Atendedor:
                 "plazo": f"El turno pasó del plazo de {plazo_minutos():g} min y lo paré. «Retomar» lo continúa.",
             }[motivo])
             return "cortado"
+        if estado.get("sesion_perdida") and e.get("session_id"):
+            return self._sin_sesion(p, texto)
         if estado["resultado"] is None and proc.returncode != 0:
             cola_err = b"".join(errores).decode("utf-8", errors="replace").strip()[-400:]
             p.evento("sistema", "aviso", texto=f"Claude se detuvo sin terminar (código {proc.returncode}). {cola_err}".strip())
@@ -990,6 +1003,21 @@ class Atendedor:
             pend = resolucion(p.eventos(), p.respuestas())[0]
             p.evento("sistema", "esperando",
                      texto="revisa lo que te dejé, o escríbeme aquí abajo." if pend else "contéstale a Claude aquí abajo.")
+
+    def _sin_sesion(self, p: Proyecto, texto: str) -> None:
+        """La conversación de Claude ya no existe: Claude Code borra las viejas
+        (30 días por omisión) y no la encuentra si la carpeta se movió. Con el
+        `session_id` puesto, cada turno fallaba igual y «Retomar» también
+        (27-nov). Se olvida, y el mismo mensaje vuelve el primero a la cola
+        con una nota para que Claude se ponga al día con lo del proyecto."""
+        def olvidar(e):
+            e["session_id"] = None
+            e["ctx"] = None
+            e["turno"] = None
+            e["cola"].insert(0, {"id": None, "texto": NOTA_SESION_NUEVA + texto})
+        p.cambiar(olvidar)
+        p.evento("sistema", "aviso", texto="La conversación anterior con Claude ya no existía (Claude Code borra las "
+                 "antiguas). Empieza una nueva con todo lo que hay en el proyecto; tu mensaje no se perdió.")
 
     def _evento_claude(self, p: Proyecto, d: dict, marca: str, estado: dict, especial: str | None) -> None:
         tipo = d.get("type")
@@ -1067,7 +1095,9 @@ class Atendedor:
                     if negado.get("tool_name") == "Bash" else ""
                 p.evento("sistema", "aviso", texto=aviso_de_permiso(negado),
                          permiso=orden if concedible(orden) else None)
-            if d.get("is_error"):
+            if d.get("is_error") and sesion_perdida(d):
+                estado["sesion_perdida"] = True
+            elif d.get("is_error"):
                 p.evento("sistema", "aviso", texto=f"Claude no pudo terminar: {str(d.get('result') or d.get('subtype') or '')[:600]}")
 
     def _poner_ctx(self, p: Proyecto, tokens: int, ventana: int | None) -> None:
@@ -1145,6 +1175,20 @@ def _matar_grupo(proc: subprocess.Popen) -> None:
     t.start()
 
 
+#: Lo que lleva delante el mensaje cuando la conversación anterior se perdió.
+NOTA_SESION_NUEVA = ("[Nota del estudio: la conversación anterior se perdió y esta empieza de cero. Antes de "
+                     "seguir, ponte al día en el proyecto: CLAUDE.md, estudio/respuestas.jsonl, estudio/estado.json "
+                     "(la iteración en curso) y el historial de git. No le preguntes lo que ya está ahí.]\n\n")
+
+
+def sesion_perdida(resultado: dict) -> bool:
+    """Si un `result` dice que no encontró la conversación de `--resume`.
+    Medido con el claude real (2.1.322) el 27-nov: `is_error`,
+    `num_turns: 0` y «No conversation found with session ID: …» en `errors`."""
+    textos = [str(x) for x in resultado.get("errors") or []] + [str(resultado.get("result") or "")]
+    return any("No conversation found" in x for x in textos)
+
+
 def interrumpir(p: Proyecto, aviso: str) -> None:
     """El turno en marcha pasa a interrumpido, con su mensaje, y se dice por qué."""
     def marcar(e):
@@ -1199,6 +1243,7 @@ respaldos/
 estudio/estado.json
 estudio/conversacion.jsonl
 estudio/.cerrojo
+estudio/app.log
 estudio/.*.tmp
 
 __pycache__/
@@ -1619,6 +1664,8 @@ def servir(puerto: int) -> None:
                 p.preparar()
                 p.refrescar_del_kit()
                 revisar_al_arrancar(p)
+            with contextlib.suppress(Exception):
+                revivir_app(p)
     # 🔴 Sólo 127.0.0.1: desde aquí se lanza Claude Code con permisos de
     # escritura en el proyecto. Abrirlo a la red sería dar eso a cualquiera.
     servidor = ThreadingHTTPServer(("127.0.0.1", puerto), Manejador)
@@ -1696,6 +1743,257 @@ def orden_pagina(a) -> None:
 ENLACE_LOCAL = re.compile(r"^https?://(127\.0\.0\.1|localhost)(:\d{1,5})?(/[^\s]*)?$")
 
 
+# ── la app de prueba ───────────────────────────────────────────────────────
+# Claude la levantaba en segundo plano dentro de su turno, y Claude Code la
+# apaga al terminarlo: el enlace «pruébala» llevaba a nada (27-nov, medido
+# con el claude real). La arranca el estudio, desligada del turno.
+#
+# 🔴 La orden del estudio está permitida siempre, así que esto no puede
+# ejecutar cualquier cosa: sólo servidores de desarrollo conocidos, sin shell
+# y sin abrirse a la red.
+
+_PY = ("python", "python3")
+_APPS = (
+    ("{py}", "manage.py", "runserver"),
+    ("{py}", "-m", "http.server"),
+    ("{py}", "-m", "uvicorn"),
+    ("{py}", "-m", "flask", "run"),
+    (".venv/bin/uvicorn",),
+    (".venv/bin/flask", "run"),
+    ("uv", "run", "manage.py", "runserver"),
+    ("uv", "run", "python", "manage.py", "runserver"),
+    ("npm", "run", "dev"), ("npm", "run", "start"), ("npm", "run", "preview"), ("npm", "start"),
+)
+_LOCALES = ("127.0.0.1", "localhost")
+
+
+def orden_app_valida(partes: list[str], ruta: Path) -> str | None:
+    """None si `partes` es un servidor de desarrollo admitido; si no, por qué no."""
+    if not partes:
+        return "falta la orden"
+    abs_venv = f"{ruta}/.venv/bin/"
+    norm = [x[len(str(ruta)) + 1:] if x.startswith(abs_venv) else x for x in partes]
+    pythons = {".venv/bin/python", ".venv/bin/python3", "python3", "python"}
+    admitida = False
+    for patron in _APPS:
+        if patron[0] == "{py}":
+            if norm[0] in pythons and norm[1:len(patron)] == list(patron[1:]):
+                admitida = True
+        elif norm[:len(patron)] == list(patron):
+            admitida = True
+    if not admitida:
+        return ("sólo arranca servidores de desarrollo: .venv/bin/python manage.py runserver, "
+                ".venv/bin/python -m uvicorn|flask run|http.server, npm run dev|start|preview")
+    for i, x in enumerate(partes):
+        if "0.0.0.0" in x or "::" in x:
+            return "la app de prueba escucha sólo en esta máquina (127.0.0.1), nunca en 0.0.0.0"
+        if x in ("--host", "--bind", "-b"):
+            valor = partes[i + 1] if i + 1 < len(partes) else ""
+        elif x.startswith(("--host=", "--bind=")):
+            valor = x.partition("=")[2]
+        else:
+            continue
+        if valor.split(":")[0] not in _LOCALES:
+            return "la app de prueba escucha sólo en 127.0.0.1 o localhost"
+    return None
+
+
+def _puerto_ocupado(puerto: int) -> bool:
+    with contextlib.closing(socket.socket(socket.AF_INET, socket.SOCK_STREAM)) as s:
+        s.settimeout(0.3)
+        return s.connect_ex(("127.0.0.1", puerto)) == 0
+
+
+def app_viva(p: Proyecto) -> dict | None:
+    """La app de prueba del proyecto si sigue corriendo y es la nuestra."""
+    app = p.leer_estado().get("app") or {}
+    if app.get("pid") and proceso_es_nuestro(int(app["pid"]), app.get("marca", ""), "ESTUDIO_APP"):
+        return app
+    return None
+
+
+def parar_app(p: Proyecto, olvidar: bool = True) -> bool:
+    """Para la app de prueba si es nuestra. `olvidar` la quita también de lo
+    que el estudio levanta al arrancar."""
+    app = app_viva(p)
+    if app:
+        with contextlib.suppress(OSError):
+            os.killpg(int(app["pid"]), signal.SIGTERM)
+        for _ in range(30):
+            if not proceso_es_nuestro(int(app["pid"]), app["marca"], "ESTUDIO_APP"):
+                break
+            time.sleep(0.1)
+        else:
+            with contextlib.suppress(OSError):
+                os.killpg(int(app["pid"]), signal.SIGKILL)
+    if olvidar:
+        p.cambiar(lambda e: e.update(app=None))
+    return bool(app)
+
+
+def arrancar_app(p: Proyecto, orden: str, puerto: int, espera: float = 20.0) -> str:
+    """Arranca la app de prueba, desligada del turno, y espera a que conteste.
+    Devuelve su enlace; lanza ValueError si no se puede."""
+    try:
+        partes = shlex.split(orden)
+    except ValueError as exc:
+        raise ValueError(f"--orden no se entiende: {exc}")
+    motivo = orden_app_valida(partes, p.ruta)
+    if motivo:
+        raise ValueError(motivo)
+    if not 1024 <= puerto <= 65535:
+        raise ValueError("--puerto: entre 1024 y 65535")
+    parar_app(p, olvidar=False)
+    if _puerto_ocupado(puerto):
+        raise ValueError(f"el puerto {puerto} lo usa otro programa: elige otro (y ponlo también en la orden)")
+    marca = uuid.uuid4().hex
+    entorno = {k: v for k, v in os.environ.items() if k != "ESTUDIO_TURNO"}
+    entorno["ESTUDIO_APP"] = marca
+    registro_app = p.dir / "app.log"
+    with open(registro_app, "ab") as salida:
+        salida.write(f"\n── {ahora()} · {orden}\n".encode())
+        proc = subprocess.Popen(partes, cwd=p.ruta, env=entorno, stdin=subprocess.DEVNULL, stdout=salida,
+                                stderr=subprocess.STDOUT, start_new_session=True)
+    enlace = f"http://127.0.0.1:{puerto}/"
+    p.cambiar(lambda e: e.update(app={"pid": proc.pid, "marca": marca, "orden": orden, "puerto": puerto,
+                                      "enlace": enlace, "desde": ahora()}))
+    limite = time.monotonic() + espera
+    while time.monotonic() < limite:
+        if proc.poll() is not None:
+            break
+        if _puerto_ocupado(puerto):
+            def poner_enlace(e):
+                if e.get("iteracion"):
+                    e["iteracion"]["enlace"] = enlace
+            p.cambiar(poner_enlace)
+            return enlace
+        time.sleep(0.25)
+    parar_app(p)
+    cola = registro_app.read_text(encoding="utf-8", errors="replace")[-1500:]
+    raise ValueError(f"la app no contestó en el puerto {puerto}. Lo último de estudio/app.log:\n{cola}")
+
+
+def revivir_app(p: Proyecto) -> None:
+    """Al arrancar el estudio: la app que estaba en marcha murió con él
+    (systemd para todo el servicio), y se vuelve a levantar."""
+    app = p.leer_estado().get("app")
+    if app and not app_viva(p):
+        try:
+            arrancar_app(p, app["orden"], int(app["puerto"]), espera=5)
+        except ValueError as exc:
+            p.cambiar(lambda e: e.update(app=None))
+            p.evento("sistema", "aviso", texto=f"No pude volver a levantar la app de prueba: {str(exc)[:300]}")
+
+
+def orden_app(a) -> None:
+    p = proyecto_desde(a.proyecto)
+    if a.accion == "arrancar":
+        if not a.comando or not a.puerto:
+            raise SystemExit("app arrancar necesita --orden \"…\" y --puerto N")
+        try:
+            print(f"✓ La app de prueba está en marcha en {arrancar_app(p, a.comando, a.puerto)} "
+                  "y sigue viva al acabar tu turno. Su registro: estudio/app.log")
+        except ValueError as exc:
+            raise SystemExit(f"✗ {exc}")
+    elif a.accion == "parar":
+        print("✓ Parada." if parar_app(p) else "No había ninguna en marcha.")
+    else:
+        app = app_viva(p)
+        print(f"En marcha en {app['enlace']} ({app['orden']})" if app else "No hay ninguna en marcha.")
+
+
+# ── capturas ───────────────────────────────────────────────────────────────
+# Las capturas a 390 y 1200 px son parte del método. En una WSL mínima el
+# Chromium de Playwright no arranca (le faltan librerías del sistema, y
+# ponerlas pide sudo): ahí se usa el Edge o el Chrome de Windows, que ven la
+# app de la WSL por 127.0.0.1 (medido el 27-nov: 390×844 en 1,8 s).
+
+ALTO_DE = {390: 844, 1200: 800}
+NAVEGADORES_WINDOWS = ("/mnt/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+                       "/mnt/c/Program Files/Microsoft/Edge/Application/msedge.exe",
+                       "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe")
+
+
+def en_wsl() -> bool:
+    if os.environ.get("ESTUDIO_WSL") is not None:
+        return os.environ["ESTUDIO_WSL"] == "1"
+    try:
+        return "microsoft" in Path("/proc/version").read_text().lower()
+    except OSError:
+        return False
+
+
+def _navegador_windows() -> str | None:
+    propio = os.environ.get("ESTUDIO_NAVEGADOR_WINDOWS")
+    for c in ([propio] if propio else []) + list(NAVEGADORES_WINDOWS):
+        if c and Path(c).is_file():
+            return c
+    return None
+
+
+def _correr(args: list[str], cwd: Path, espera: float = 180) -> tuple[bool, str]:
+    try:
+        r = subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=espera)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return False, str(exc)
+    return r.returncode == 0, (r.stdout + r.stderr)[-800:]
+
+
+def capturar(p: Proyecto, url: str, ancho: int, nombre: str, completa: bool = False) -> str:
+    """Hace la captura y devuelve por qué vía; ValueError si no hubo forma."""
+    if not ENLACE_LOCAL.match(url):
+        raise ValueError("--url: sólo la app de prueba, en http://127.0.0.1 o http://localhost")
+    if ancho not in ALTO_DE:
+        raise ValueError("--ancho: 390 (teléfono) o 1200 (computadora)")
+    archivo = f"{nombre}-{ancho}.png"
+    if not CAPTURA_VALIDA.match(archivo):
+        raise ValueError("--nombre: minúsculas, números, - y _ (p. ej. agenda-dia)")
+    destino = p.dir / "capturas" / archivo
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    destino.unlink(missing_ok=True)
+    tamano = f"{ancho},{ALTO_DE[ancho]}"
+    motivos = []
+    propio = p.ruta / ".venv/bin/playwright"
+    base = [str(propio)] if propio.is_file() else (["npx", "-y", "playwright"] if shutil.which("npx") else None)
+    if base:
+        orden = base + ["screenshot", f"--viewport-size={tamano}"] + (["--full-page"] if completa else []) + [url, str(destino)]
+        ok, salida = _correr(orden, p.ruta)
+        if not ok and "Executable doesn't exist" in salida:
+            # Falta el navegador de Playwright: se baja una vez y se reintenta.
+            _correr(base + ["install", "chromium"], p.ruta, espera=600)
+            ok, salida = _correr(orden, p.ruta)
+        if ok and destino.is_file():
+            return "Playwright"
+        motivos.append("Playwright: " + (salida.strip().splitlines() or ["no arrancó"])[-1][:200])
+    else:
+        motivos.append("Playwright: no está (ni .venv/bin/playwright ni npx)")
+    navegador = _navegador_windows() if en_wsl() else None
+    if navegador:
+        ok, ruta_w = _correr(["wslpath", "-w", str(destino)], p.ruta, espera=10)
+        if ok:
+            for intento in range(4):
+                ok, salida = _correr([navegador, "--headless=new", "--disable-gpu", "--hide-scrollbars",
+                                      f"--window-size={tamano}", f"--screenshot={ruta_w.strip()}", url], p.ruta, espera=60)
+                if destino.is_file():
+                    return "el navegador de Windows"
+                if "ERR_CONNECTION_REFUSED" not in salida:
+                    break
+                # Windows tarda en ver un puerto recién abierto en la WSL
+                # (medido: con la app recién arrancada, el primer intento falla).
+                time.sleep(1.5)
+            motivos.append("navegador de Windows: " + (salida.strip().splitlines() or ["sin captura"])[-1][:200])
+    raise ValueError("no pude hacer la captura. " + " · ".join(motivos))
+
+
+def orden_captura(a) -> None:
+    p = proyecto_desde(a.proyecto)
+    try:
+        via = capturar(p, a.url, a.ancho, a.nombre, a.completa)
+    except ValueError as exc:
+        raise SystemExit(f"✗ {exc}")
+    print(f"✓ estudio/capturas/{a.nombre}-{a.ancho}.png (con {via}). Mírala antes de enseñarla.")
+
+
 def orden_iteracion(a) -> None:
     # Sólo la app de prueba en esta máquina: el enlace se pinta en el estudio
     # y ella lo pulsa, así que no puede llevar a otra parte.
@@ -1742,6 +2040,17 @@ def main(argv=None) -> None:
     s.add_argument("--titulo", required=True)
     s.add_argument("--etapa", choices=ETAPAS, required=True)
     s.add_argument("--enlace", help="dirección local de la app de prueba, si la hay")
+    s = sub.add_parser("captura", help="una captura de la app de prueba a 390 o 1200 px")
+    s.add_argument("--proyecto")
+    s.add_argument("--url", required=True)
+    s.add_argument("--ancho", type=int, required=True, choices=sorted(ALTO_DE))
+    s.add_argument("--nombre", required=True, help="la pantalla, p. ej. agenda-dia: queda en estudio/capturas/<nombre>-<ancho>.png")
+    s.add_argument("--completa", action="store_true", help="la página entera, no sólo lo que cabe (sólo con Playwright)")
+    s = sub.add_parser("app", help="la app de prueba: la arranca el estudio y sigue viva entre turnos")
+    s.add_argument("accion", choices=("arrancar", "parar", "estado"))
+    s.add_argument("--proyecto")
+    s.add_argument("--orden", dest="comando", help="p. ej. \".venv/bin/python manage.py runserver 127.0.0.1:8000 --noreload\"")
+    s.add_argument("--puerto", type=int)
     a = ap.parse_args(argv)
 
     if a.orden == "servir":
@@ -1765,6 +2074,10 @@ def main(argv=None) -> None:
         orden_pagina(a)
     elif a.orden == "iteracion":
         orden_iteracion(a)
+    elif a.orden == "app":
+        orden_app(a)
+    elif a.orden == "captura":
+        orden_captura(a)
 
 
 if __name__ == "__main__":
