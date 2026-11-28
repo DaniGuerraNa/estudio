@@ -34,6 +34,9 @@ PUERTO = 8896  # el de pruebas: nunca el del servicio de verdad
 FALSO_SSH = Path(__file__).resolve().parent / "servidor_ssh_falso.py"
 
 
+CONTRASENA = "La-De-Root-Del-Proveedor-7731"
+
+
 class SshFalso:
     """El servidor SSH de mentira, para que «Ya la pegué» entre de verdad."""
 
@@ -42,7 +45,9 @@ class SshFalso:
         self.llaves = tmp / "authorized_keys"
         self.llaves.write_text("")
         (tmp / "vps").mkdir()
-        self.proc = subprocess.Popen([python, str(FALSO_SSH), "--llaves", str(self.llaves), "--raiz", str(tmp / "vps")],
+        # Como un VPS recién creado: root entra también con la contraseña del proveedor.
+        self.proc = subprocess.Popen([python, str(FALSO_SSH), "--llaves", str(self.llaves), "--raiz", str(tmp / "vps"),
+                                      "--contrasena", CONTRASENA],
                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
         self.puerto = int(self.proc.stdout.readline().strip())
 
@@ -220,28 +225,61 @@ def main():
                 tarjeta.locator("input[name=nombre]").fill(nombre_srv)
                 tarjeta.locator("input[name=direccion]").fill("127.0.0.1")
                 tarjeta.locator("button.cta", has_text="Crear su llave").click()
-                tarjeta.locator("code.llave").first.wait_for(timeout=8000)
-                llave = tarjeta.locator("code.llave").first.inner_text().strip()
-                comprobar(fallos, ancho, llave.startswith("ssh-ed25519 "), "enseña la llave pública")
-                comprobar(fallos, ancho, "PRIVATE" not in tarjeta.inner_text(), "nunca la privada")
-                tarjeta.locator("button", has_text="Copiar la llave").click()
-                pg.wait_for_function("navigator.clipboard.readText().then(t => t.startsWith('ssh-ed25519 '))", timeout=5000)
-                comprobar(fallos, ancho, pg.evaluate("navigator.clipboard.readText()") == llave, "«Copiar» deja la llave en el portapapeles")
-                desborde(fallos, ancho, pg, "la llave")
+                # Dos caminos, y ella elige (28-nov).
+                tarjeta.locator(".opcion-srv").first.wait_for(timeout=8000)
+                comprobar(fallos, ancho, tarjeta.locator(".opcion-srv").count() == 2, "ofrece «Lo hago yo» y «Hazlo tú»")
+                desborde(fallos, ancho, pg, "los dos caminos")
                 tarjeta.scroll_into_view_if_needed()
-                time.sleep(0.3); pg.screenshot(path=str(capturas / f"{ancho}-7b-llave.png"))
+                time.sleep(0.3); pg.screenshot(path=str(capturas / f"{ancho}-7a2-como.png"))
                 alias = "estudio-" + nombre_srv.lower().replace(" ", "-")
-                if ssh_falso:
+                if ancho == 390 and ssh_falso:
+                    # «Hazlo tú»: la contraseña de root del proveedor, una vez.
                     ssh_falso.apuntar(alias)
-                tarjeta.locator("button", has_text="Ya la pegué").click()
-                tarjeta.locator(".mal").wait_for(timeout=30000)
-                comprobar(fallos, ancho, "Todavía no entra" in tarjeta.inner_text(), "sin pegarla, dice qué revisar")
-                time.sleep(0.3); pg.screenshot(path=str(capturas / f"{ancho}-7c-no-entra.png"))
-                if ssh_falso:
-                    ssh_falso.autorizar(llave)
-                    tarjeta.locator("button", has_text="Volver a comprobar").click()
-                    tarjeta.locator(".bien").wait_for(timeout=30000)
+                    tarjeta.locator(".opcion-srv", has_text="Hazlo tú").click()
+                    tarjeta.locator("input[type=password][name=contrasena]").wait_for(timeout=5000)
+                    tarjeta.locator("input[name=contrasena]").fill("no-es-esta")
+                    tarjeta.locator("button.cta", has_text="Entrar y dejar la llave").click()
+                    tarjeta.locator(".mal").wait_for(timeout=40000)
+                    comprobar(fallos, ancho, "la contraseña no entró" in tarjeta.inner_text(), "una contraseña mala lo dice en llano")
+                    comprobar(fallos, ancho, tarjeta.locator("input[name=contrasena]").input_value() == "", "el campo no se queda con ella")
+                    desborde(fallos, ancho, pg, "la contraseña")
+                    tarjeta.scroll_into_view_if_needed()
+                    time.sleep(0.3); pg.screenshot(path=str(capturas / f"{ancho}-7b-contrasena-mal.png"))
+                    tarjeta.locator("input[name=contrasena]").fill(CONTRASENA)
+                    tarjeta.locator("button.cta", has_text="Entrar y dejar la llave").click()
+                    tarjeta.locator(".bien", has_text="Dejé tu llave").wait_for(timeout=40000)
+                    comprobar(fallos, ancho, tarjeta.locator("button", has_text="ciérrala").count() == 1,
+                              "ofrece cerrar la entrada con contraseña, sin hacerlo")
+                    desborde(fallos, ancho, pg, "cerrar la contraseña")
+                    tarjeta.scroll_into_view_if_needed()
+                    time.sleep(0.3); pg.screenshot(path=str(capturas / f"{ancho}-7c-cerrar-contrasena.png"))
+                    tarjeta.locator("button", has_text="Déjala así").click()
+                    tarjeta.locator(".bien", has_text="Entro en").wait_for(timeout=8000)
                     time.sleep(0.3); pg.screenshot(path=str(capturas / f"{ancho}-7d-entra.png"))
+                else:
+                    tarjeta.locator(".opcion-srv", has_text="Lo hago yo").click()
+                    tarjeta.locator("code.llave").first.wait_for(timeout=8000)
+                    llave = tarjeta.locator("code.llave").first.inner_text().strip()
+                    comprobar(fallos, ancho, llave.startswith("ssh-ed25519 "), "enseña la llave pública")
+                    comprobar(fallos, ancho, "PRIVATE" not in tarjeta.inner_text(), "nunca la privada")
+                    tarjeta.locator("button", has_text="Copiar la llave").click()
+                    pg.wait_for_function("navigator.clipboard.readText().then(t => t.startsWith('ssh-ed25519 '))", timeout=5000)
+                    comprobar(fallos, ancho, pg.evaluate("navigator.clipboard.readText()") == llave, "«Copiar» deja la llave en el portapapeles")
+                    desborde(fallos, ancho, pg, "la llave")
+                    tarjeta.scroll_into_view_if_needed()
+                    time.sleep(0.3); pg.screenshot(path=str(capturas / f"{ancho}-7b-llave.png"))
+                    if ssh_falso:
+                        ssh_falso.apuntar(alias)
+                    tarjeta.locator("button", has_text="Ya la pegué").click()
+                    tarjeta.locator(".mal").wait_for(timeout=30000)
+                    comprobar(fallos, ancho, "Todavía no entra" in tarjeta.inner_text(), "sin pegarla, dice qué revisar")
+                    time.sleep(0.3); pg.screenshot(path=str(capturas / f"{ancho}-7c-no-entra.png"))
+                    if ssh_falso:
+                        ssh_falso.autorizar(llave)
+                        tarjeta.locator("button", has_text="Volver a comprobar").click()
+                        tarjeta.locator(".bien").wait_for(timeout=30000)
+                        time.sleep(0.3); pg.screenshot(path=str(capturas / f"{ancho}-7d-entra.png"))
+                if ssh_falso:
                     tarjeta.locator("button.cta", has_text="Publicar en").click()
                     pg.wait_for_selector("#permiso-abierto:not([hidden])", timeout=8000)
                     comprobar(fallos, ancho, nombre_srv in pg.inner_text("#permiso-abierto"), "el permiso abierto se ve")
@@ -297,6 +335,11 @@ def main():
             comprobar(fallos, 1280, "Origen no admitido" not in pg.content() and "/p/" in pg.url,
                       f"«Proyecto nuevo» desde el formulario (acabó en {pg.url})")
             nav.close()
+        # La contraseña de root no quedó en ningún archivo de la prueba.
+        if ssh_falso:
+            con_ella = [str(f) for f in tmp.rglob("*") if f.is_file() and not f.is_symlink()
+                        and CONTRASENA.encode() in f.read_bytes()]
+            comprobar(fallos, 390, not con_ella, f"la contraseña no está en ningún archivo {con_ella}")
     finally:
         servidor.terminate()
         servidor.wait(timeout=10)

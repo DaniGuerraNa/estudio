@@ -54,9 +54,15 @@ sobre ese alias **sin volver a preguntarle**. Su clic es su sí. `ssh`, `scp`,
    - Todo guardado en git (commit): se publica lo guardado.
 2. **¿Tiene servidor?** Pon la tarjeta del servidor:
    `estudio servidor --texto "<una línea tuya>"`. Ahí ella elige uno de los
-   suyos o lo agrega (nombre y dirección), copia su llave pública, la pega
-   en el panel de su proveedor y pulsa «Ya la pegué» para comprobar. Tú
-   no ves su IP ni la necesitas.
+   suyos o lo agrega (nombre y dirección), y elige cómo darle la llave:
+   **«Lo hago yo»** (copia la llave pública, la pega en el panel de su
+   proveedor y pulsa «Ya la pegué») o **«Hazlo tú»** (pega en un campo de la
+   tarjeta la contraseña de root que le dio el proveedor; el estudio la usa
+   una vez para dejar la llave y le ofrece cerrar la entrada con
+   contraseña). Tú no ves su IP ni la necesitas.
+   - 🔴 **Su contraseña nunca en el chat.** Si te la escribe en un mensaje,
+     no la uses ni la repitas: dile que la pegue en el campo de la tarjeta
+     («Hazlo tú») y que, si quiere, la cambie después en su panel.
    - Si dice que **todavía no tiene**, explícale qué contratar, sin nombrar
      proveedores: un VPS con **Ubuntu 24.04 o más nuevo** (o Debian 12),
      **1 o 2 GB de memoria** (sobra para empezar), la **región cerca de

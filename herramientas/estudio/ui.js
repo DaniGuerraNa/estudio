@@ -726,11 +726,56 @@
         e.preventDefault(); enviar.disabled = true;
         try {
           const r = await api('/api/servidor', { accion: 'agregar', nombre: f.nombre.value.trim(), direccion: f.direccion.value.trim() });
-          await cargarServidores(); ir_('llave', { alias: r.alias, motivo: null });
+          await cargarServidores(); ir_('como', { alias: r.alias, motivo: null });
         } catch (err) { fugaz(err.message); enviar.disabled = false; }
       };
       cuerpo.appendChild(f);
       if (lista.length) fila().appendChild(boton('← Volver a mis servidores', 'boton', () => ir_('elegir')));
+    } else if (paso === 'como' && srv) {
+      // Dos caminos y ella elige (el dueño, 28-nov): hacerlo ella, o darle al
+      // estudio los datos del proveedor para que lo haga él.
+      cuerpo.appendChild(parrafo('Para que me deje entrar en «' + srv.nombre + '» hay que darle una llave. ¿Cómo prefieres?'));
+      const op = document.createElement('div'); op.className = 'opciones-srv';
+      const opcion = (titulo, texto, clase, fn) => {
+        const b = document.createElement('button'); b.type = 'button'; b.className = 'opcion-srv ' + clase;
+        b.innerHTML = '<b></b><span></span>'; $('b', b).textContent = titulo; $('span', b).textContent = texto;
+        b.onclick = fn; op.appendChild(b);
+      };
+      opcion('Lo hago yo', 'Copio una llave y la pego en el panel de mi proveedor (o en su consola).', '', () => ir_('llave'));
+      opcion('Hazlo tú', 'Te doy la contraseña de root que me dio el proveedor y tú dejas la llave.', '', () => ir_('contrasena'));
+      cuerpo.appendChild(op);
+    } else if (paso === 'contrasena' && srv) {
+      cuerpo.appendChild(parrafo('Pega la contraseña de root que te dio tu proveedor al crear «' + srv.nombre + '» (en su panel o en el correo de bienvenida).'));
+      const f = document.createElement('form'); f.className = 'pub-form';
+      const i = document.createElement('input'); i.type = 'password'; i.name = 'contrasena'; i.autocomplete = 'off';
+      i.placeholder = 'Contraseña de root'; i.setAttribute('aria-label', 'Contraseña de root');
+      f.appendChild(i);
+      f.appendChild(parrafo('La uso una sola vez, para dejar tu llave en el servidor. No se guarda en ningún sitio y Claude no la ve.', 'chico sub'));
+      if (t.motivo) f.appendChild(parrafo(t.motivo, 'mal'));
+      const enviar = document.createElement('button'); enviar.className = 'cta'; enviar.textContent = 'Entrar y dejar la llave'; f.appendChild(enviar);
+      f.onsubmit = async (e) => {
+        e.preventDefault(); if (!i.value) return; enviar.disabled = true; i.disabled = true;
+        enviar.textContent = 'Entrando en tu servidor…';
+        const valor = i.value; i.value = '';
+        try {
+          const r = await api('/api/servidor', { accion: 'contrasena', servidor: srv.alias, contrasena: valor });
+          ir_(r.entra ? 'cerrar' : 'contrasena', { motivo: r.entra ? null : r.motivo });
+        } catch (err) { ir_('contrasena', { motivo: err.message }); }
+      };
+      cuerpo.appendChild(f);
+      fila().appendChild(boton('Prefiero hacerlo yo', 'boton', () => ir_('llave', { motivo: null })));
+    } else if (paso === 'cerrar' && srv) {
+      cuerpo.appendChild(parrafo('✓ Dejé tu llave en «' + srv.nombre + '» y ya entro con ella, sin contraseña.', 'bien'));
+      cuerpo.appendChild(parrafo('¿Cierro la entrada con contraseña? Así nadie puede entrar probando contraseñas. Tú sigues entrando con la llave desde esta computadora, y con la contraseña en la consola del panel de tu proveedor.'));
+      if (t.motivo) cuerpo.appendChild(parrafo(t.motivo, 'mal'));
+      const f = fila();
+      f.appendChild(boton('Sí, ciérrala (recomendado)', 'cta', async () => {
+        try {
+          const r = await api('/api/servidor', { accion: 'cerrar_contrasena', servidor: srv.alias });
+          if (r.hecho) { fugaz(r.motivo); ir_('listo', { motivo: null }); } else ir_('cerrar', { motivo: r.motivo });
+        } catch (err) { ir_('cerrar', { motivo: err.message }); }
+      }));
+      f.appendChild(boton('Déjala así', 'boton', () => ir_('listo', { motivo: null })));
     } else if (paso === 'llave' && srv) {
       cuerpo.appendChild(parrafo('Ahora dale a «' + srv.nombre + '» esta llave, para que me deje entrar. Es la parte pública: se puede pegar sin miedo.'));
       cuerpo.appendChild(bloqueCopiar('1 · En el panel de tu proveedor, busca «SSH keys» (o «Claves SSH»), añade una y pega esto:', srv.publica || '', '📋 Copiar la llave'));
@@ -740,6 +785,7 @@
       const f = fila();
       f.appendChild(boton(t.motivo ? 'Volver a comprobar' : 'Ya la pegué, comprobar', 'cta', () => comprobarSrv(t, srv.alias)));
       if (t.motivo) f.appendChild(boton('Cambiar la dirección', 'boton', () => ir_('direccion')));
+      f.appendChild(boton('Mejor hazlo tú', 'boton', () => ir_('contrasena', { motivo: null })));
     } else if (paso === 'direccion' && srv) {
       cuerpo.appendChild(parrafo('Si recreaste «' + srv.nombre + '», tendrá otra dirección. La llave sigue siendo la misma.'));
       const f = document.createElement('form'); f.className = 'pub-form';

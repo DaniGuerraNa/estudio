@@ -1028,8 +1028,112 @@ class TestComprobarContraElFalso(unittest.TestCase):
         entra, motivo = servidores.comprobar("estudio-mi-vps")
         self.assertFalse(entra)
         self.assertIn("llave", motivo)
-        self.assertIn("pegaste", motivo)
+        self.assertRegex(motivo, "pegaste|pégala")
         self.autorizadas.write_text(hecho["publica"] + "\n")
         self.assertEqual(servidores.comprobar("estudio-mi-vps"), (True, "Entra con la llave, sin contraseña."))
         servidores.cambiar_direccion("estudio-mi-vps", "localhost")
         self.assertTrue(servidores.comprobar("estudio-mi-vps")[0])
+
+
+
+class TestConLaContrasenaDelProveedor(unittest.TestCase):
+    """«Dame los datos de tu proveedor y lo hago yo» (28-nov): con la
+    contraseña de root, el estudio entra UNA vez, deja la llave y comprueba
+    que entra con ella. La contraseña no queda en ningún archivo."""
+
+    CONTRASENA = "Cl4ve-De-Root-Que-No-Debe-Quedar-Escrita"
+
+    def arrancar(self, *extra):
+        self.proc = subprocess.Popen([python_con_asyncssh(), str(FALSO_SSH), "--llaves", str(self.autorizadas),
+                                      "--raiz", str(self.tmp / "vps"), "--bin", str(self.bin), *extra],
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.puerto = int(self.proc.stdout.readline().strip())
+        servidores.agregar("Mi VPS", "127.0.0.1")
+        cfg = self.ssh / "config"
+        cfg.write_text(cfg.read_text().replace("Port 22", f"Port {self.puerto}"))
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="estudio-contrasena-"))
+        self.ssh = self.tmp / "ssh"
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        self.sshd_d = self.tmp / "vps" / "sshd_config.d"
+        self.parche = unittest.mock.patch.dict(os.environ, {"ESTUDIO_SSH": str(self.ssh),
+                                                            "ESTUDIO_SSHD_DIR": str(self.sshd_d)})
+        self.parche.start()
+        self.autorizadas = self.tmp / "authorized_keys"
+        self.autorizadas.write_text("")
+        (self.tmp / "vps").mkdir()
+        self.proc = None
+
+    def tearDown(self):
+        if self.proc:
+            self.proc.kill()
+            self.proc.wait()
+            self.proc.stdout.close()
+            self.proc.stderr.close()
+        self.parche.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def sin_rastro(self):
+        """Ni en el ~/.ssh de la prueba, ni en el servidor, ni en ningún otro archivo."""
+        for f in self.tmp.rglob("*"):
+            if f.is_file() and not f.is_symlink():
+                self.assertNotIn(self.CONTRASENA.encode(), f.read_bytes(), f)
+        self.assertFalse(list(self.ssh.glob(".estudio-una-vez-*")), "quedó la carpeta de un solo uso")
+
+    def test_con_la_contrasena_deja_su_llave_y_despues_entra_sin_ella(self):
+        self.arrancar("--contrasena", self.CONTRASENA)
+        self.assertFalse(servidores.comprobar("estudio-mi-vps")[0])
+        entra, motivo = servidores.poner_con_contrasena("estudio-mi-vps", self.CONTRASENA)
+        self.assertTrue(entra, motivo)
+        llaves = (self.tmp / "vps" / "home" / ".ssh" / "authorized_keys").read_text()
+        self.assertIn(servidores.publica("estudio-mi-vps"), llaves)
+        # Otra vez no la duplica.
+        self.assertTrue(servidores.poner_con_contrasena("estudio-mi-vps", self.CONTRASENA)[0])
+        self.assertEqual((self.tmp / "vps" / "home" / ".ssh" / "authorized_keys").read_text(), llaves)
+        self.assertTrue(servidores.comprobar("estudio-mi-vps")[0])
+        self.sin_rastro()
+
+    def test_una_contrasena_equivocada_lo_dice_en_llano_y_no_deja_nada(self):
+        self.arrancar("--contrasena", self.CONTRASENA)
+        entra, motivo = servidores.poner_con_contrasena("estudio-mi-vps", "otra-cosa")
+        self.assertFalse(entra)
+        self.assertIn("la contraseña no entró", motivo)
+        self.assertFalse((self.tmp / "vps" / "home" / ".ssh" / "authorized_keys").exists())
+        self.assertFalse(list(self.ssh.glob(".estudio-una-vez-*")))
+
+    def test_si_el_proveedor_obliga_a_cambiarla_lo_dice(self):
+        self.arrancar("--contrasena", self.CONTRASENA, "--caducada")
+        entra, motivo = servidores.poner_con_contrasena("estudio-mi-vps", self.CONTRASENA)
+        self.assertFalse(entra)
+        self.assertIn("cambiar la contraseña", motivo)
+        self.sin_rastro()
+
+    def test_lo_que_no_es_una_linea_no_se_manda(self):
+        self.arrancar("--contrasena", self.CONTRASENA)
+        for mala in ("", "dos\nlineas"):
+            self.assertFalse(servidores.poner_con_contrasena("estudio-mi-vps", mala)[0])
+        self.assertFalse(servidores.poner_con_contrasena("estudio-otro", self.CONTRASENA)[0])
+
+    def test_cerrar_la_entrada_con_contrasena_solo_con_la_llave_dentro_y_validado(self):
+        self.arrancar("--contrasena", self.CONTRASENA)
+        # Sin la llave dentro, no se toca: la dejaría fuera.
+        self.sshd_d.mkdir()
+        self.assertFalse(servidores.cerrar_contrasena("estudio-mi-vps")[0])
+        self.assertFalse(list(self.sshd_d.iterdir()))
+        self.assertTrue(servidores.poner_con_contrasena("estudio-mi-vps", self.CONTRASENA)[0])
+        for nombre, cuerpo in (("sshd", "exit 0"), ("systemctl", "exit 0")):
+            (self.bin / nombre).write_text(f"#!/bin/sh\n{cuerpo}\n")
+            (self.bin / nombre).chmod(0o755)
+        hecho, motivo = servidores.cerrar_contrasena("estudio-mi-vps")
+        self.assertTrue(hecho, motivo)
+        conf = (self.sshd_d / "00-estudio-sin-contrasena.conf").read_text()
+        self.assertIn("PasswordAuthentication no", conf)
+        # Si sshd no lo valida, se quita y lo dice.
+        (self.sshd_d / "00-estudio-sin-contrasena.conf").unlink()
+        (self.bin / "sshd").write_text("#!/bin/sh\nexit 1\n")
+        hecho, motivo = servidores.cerrar_contrasena("estudio-mi-vps")
+        self.assertFalse(hecho)
+        self.assertIn("no aceptó", motivo)
+        self.assertFalse(list(self.sshd_d.iterdir()))
