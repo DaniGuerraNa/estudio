@@ -44,7 +44,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-VERSION = "0.6"
+VERSION = "0.7"
 ESTE = Path(__file__).resolve()
 KIT = ESTE.parent.parent
 ESTATICOS = ESTE.parent / "estudio"
@@ -54,10 +54,11 @@ PUERTO_POR_OMISION = 8795
 # Con una forma tan cerrada no hay nada que escapar ni que normalizar.
 ID_VALIDO = re.compile(r"^[a-z0-9][a-z0-9-]{0,47}$")
 PAGINA_VALIDA = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
-CAPTURA_VALIDA = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}\.(png|jpe?g|webp)$")
+CAPTURA_VALIDA = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}\.(png|jpe?g|webp)$")
 TIPOS_IMAGEN = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "image/webp"}
 ACCIONES = ("elige", "aprueba", "comenta")
 TIPOS_TARJETA = ("revisa", "decide", "elige")
+SKILLS_COPIADAS = ("estudio", "iterar-en-visual", "elegir-tecnologia", "publicar-en-vps")
 ETAPAS = ("definir", "maqueta", "construir", "cierre")
 LARGO_MAXIMO = 8000
 
@@ -114,7 +115,16 @@ PERMITIDOS = [
     "Bash(npm install:*)", "Bash(npm ci:*)", "Bash(npm run:*)", "Bash(npm test:*)",
     # Sin `python3-venv` (Ubuntu no lo trae y pide contraseña de administrador),
     # uv crea el entorno igual y sin ella (27-nov).
-    "Bash(uv venv:*)", "Bash(uv pip install:*)", "Bash(uv pip sync:*)",
+    "Bash(uv venv:*)", "Bash(uv pip install:*)", "Bash(uv pip sync:*)", "Bash(uv init:*)", "Bash(uv --version)",
+    # Lo del entorno del proyecto, medido con el claude real el 27-nov: para
+    # empezar un Django usa `.venv/bin/django-admin` y `.venv/bin/python -m
+    # django`. Ejecutar Python del proyecto no da nada que `manage.py` no
+    # diera ya: el código lo escribe Claude igual. Los permisos son la
+    # barrera para lo evidente (arriba); lo grave sigue en PROHIBIDOS.
+    "Bash(.venv/bin/python:*)", "Bash(.venv/bin/pip:*)", "Bash(.venv/bin/django-admin:*)",
+    "Bash(.venv/bin/playwright:*)",
+    "Bash(npx -y playwright screenshot:*)", "Bash(npx --yes playwright screenshot:*)",
+    "Bash(npx -y playwright install:*)", "Bash(node --version)", "Bash(npm --version)",
 ]
 #: Lo que se puede conceder con «Permitir» va en una sola orden: con un
 #: encadenado o una redirección, la orden peligrosa iría escondida dentro.
@@ -332,6 +342,22 @@ class Proyecto:
 
     def cerrojo(self):
         return cerrojo_de(self.dir / ".cerrojo")
+
+    def refrescar_del_kit(self) -> None:
+        """Pone al día lo que el estudio copió al crearlo: las skills, y la ruta
+        del kit en CLAUDE.md. Se copiaban una vez y un proyecto viejo seguía
+        con el texto y la ruta de la versión con la que nació (27-nov)."""
+        for skill in SKILLS_COPIADAS:
+            destino = self.ruta / ".claude/skills" / skill / "SKILL.md"
+            origen = KIT / "skills" / skill / "SKILL.md"
+            if destino.is_file() and origen.is_file() and destino.read_bytes() != origen.read_bytes():
+                shutil.copyfile(origen, destino)
+        claude_md = self.ruta / "CLAUDE.md"
+        if claude_md.is_file():
+            texto = claude_md.read_text(encoding="utf-8")
+            nuevo = re.sub(re.escape(str(KIT.parent)) + r"/[0-9][0-9.]*/", str(KIT) + "/", texto)
+            if nuevo != texto:
+                escribir_atomico(claude_md, nuevo)
 
     def preparar(self, nombre: str | None = None) -> None:
         """Crea `estudio/` si falta y siembra el inicio. Repetirlo no cambia nada."""
@@ -697,7 +723,7 @@ def reglas_del_estudio(p: Proyecto) -> str:
     cli = " ".join(shlex.quote(x) for x in orden_estudio())
     return f"""Hablas con quien construye esta aplicación a través del «estudio», una web local. No ve la terminal: cada texto tuyo le llega como un mensaje de chat. Escribe corto, en español llano, explica cada término técnico la primera vez y da siempre una opción recomendada.
 
-Para pedirle que revise, decida o elija algo, usa la orden del estudio (también en $ESTUDIO_CLI):
+Para pedirle que revise, decida o elija algo, usa la orden del estudio, escrita así, con su ruta entera (el permiso va por el texto exacto):
   {cli} tarjeta --tipo revisa|decide|elige --titulo "…" --texto "…" [--pagina <id>] [--foco "<selector>"] [--boton "Revisar →"] [--opcion "…"]...
 Las páginas visuales las escribes en estudio/paginas/<id>.html con los componentes del estudio y las das de alta con:
   {cli} pagina --id <id> --titulo "…" --icono "🧩" --grupo "…"
@@ -706,7 +732,9 @@ Sus respuestas te llegan como mensajes y quedan en estudio/respuestas.jsonl.
 
 Sigue la skill `estudio` (si no está en el proyecto, léela en {KIT}/skills/estudio/SKILL.md) y las reglas de {KIT}/metodo/. Publicar y borrar los decide ella: no lo hagas sin su sí.
 
-Usa siempre la orden del estudio tal como va arriba: si recuerdas otra ruta de antes, es de una versión vieja. Para el entorno de Python, si `python3 -m venv` falla porque falta python3-venv o ensurepip, usa `uv venv` y `uv pip install`, que no piden contraseña: nunca le pidas sudo ni la contraseña de administrador.
+Usa siempre la orden del estudio tal como va arriba: si recuerdas otra ruta de antes, es de una versión vieja.
+
+Cómo ejecutar órdenes aquí, para no frenarte con permisos: una orden por llamada y desde la carpeta del proyecto, sin `cd … &&`, sin `source .venv/bin/activate`, sin tuberías ni `2>&1`; el Python del proyecto, con `.venv/bin/python` (o `.venv/bin/pip`, `.venv/bin/django-admin`). En local la app corre sin Docker: `compose.yaml` se escribe, pero se prueba al publicar; si docker falta o no tienes permiso, sigue sin él y no pidas instalarlo. Si el navegador de las capturas no arranca porque faltan librerías del sistema, no uses `install-deps` ni sudo: díselo en una línea, sigue sin capturas y déjale el enlace para que lo vea ella. Para el entorno de Python, si `python3 -m venv` falla porque falta python3-venv o ensurepip, usa `uv venv` y `uv pip install`, que no piden contraseña: nunca le pidas sudo ni la contraseña de administrador.
 
 Si una orden te sale sin permiso, no le pidas que edite .claude/settings.json ni nada de la computadora: el estudio le enseña la orden con un botón «Permitir», y si lo pulsa te llega un mensaje para que lo intentes otra vez. Dile en una línea qué orden es y para qué sirve, y espera."""
 
@@ -750,7 +778,8 @@ def aviso_de_permiso(d: dict) -> str:
     if herramienta == "Bash":
         que = f"ejecutar «{str(entrada.get('command', ''))[:120]}»"
     elif entrada.get("file_path"):
-        que = f"cambiar {Path(str(entrada['file_path'])).name}"
+        verbo = "leer" if herramienta in ("Read", "Grep", "Glob") else "cambiar"
+        que = f"{verbo} {Path(str(entrada['file_path'])).name}"
     else:
         que = f"usar {herramienta}"
     if herramienta == "Bash" and concedible(str(entrada.get("command", ""))):
@@ -890,6 +919,7 @@ class Atendedor:
         entorno["ESTUDIO_CLI"] = " ".join(shlex.quote(x) for x in cli)
         entorno["ESTUDIO_PROYECTO"] = str(p.ruta)
         entorno["ESTUDIO_TURNO"] = marca
+        entorno.update(identidad_git(p.ruta))
         if e["autocompactar"]:
             entorno["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"] = "50"
         else:
@@ -1200,6 +1230,12 @@ def ajustes_claude() -> dict:
         if i not in interpretes:
             interpretes.append(i)
     propios = [f"Bash({i} {r}:*)" for r in rutas_del_estudio() for i in interpretes]
+    # Leer el kit (su método y sus skills), de cualquier versión instalada:
+    # está fuera del proyecto, y sin esto Claude trabajaba sin las reglas del
+    # estudio (27-nov, medido con el claude real). Sólo leer. La doble barra
+    # es la ruta absoluta en las reglas de Claude Code; con una sola, la regla
+    # cuenta desde el settings.json y no casa.
+    propios.append(f"Read(/{KIT.parent}/**)")
     return {"permissions": {"allow": PERMITIDOS + propios, "deny": list(PROHIBIDOS)}}
 
 
@@ -1209,6 +1245,9 @@ def ajustes_turno(p: "Proyecto | None" = None) -> dict:
     # órdenes que quien construye concedió con «Permitir», exactas.
     a = ajustes_claude()
     if p is not None:
+        # Las mismas órdenes del entorno con la ruta absoluta del proyecto:
+        # Claude Code prefiere rutas absolutas y no casaban con `.venv/…`.
+        a["permissions"]["allow"] += [f"Bash({p.ruta}/{r[5:]}" for r in PERMITIDOS if r.startswith("Bash(.venv/")]
         a["permissions"]["allow"] += [f"Bash({o})" for o in p.leer_estado().get("permitidos") or []]
     return a
 
@@ -1244,6 +1283,21 @@ def permitir(p: "Proyecto", orden: str) -> dict:
     return mandar_mensaje(p, f"Te di permiso para ejecutar «{orden}» en este proyecto. Inténtalo otra vez y sigue.")
 
 
+def identidad_git(ruta: Path) -> dict:
+    """Autor para los commits si la máquina no tiene uno: en una WSL recién
+    instalada `git commit` falla con «Author identity unknown», y ni ella ni
+    Claude pueden arreglarlo (27-nov). Va en el entorno del proceso: no se
+    escribe la configuración de nadie."""
+    try:
+        r = subprocess.run(["git", "-C", str(ruta), "config", "user.email"], capture_output=True, text=True, timeout=5)
+        if r.stdout.strip():
+            return {}
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return {"GIT_AUTHOR_NAME": "Estudio", "GIT_AUTHOR_EMAIL": "estudio@localhost",
+            "GIT_COMMITTER_NAME": "Estudio", "GIT_COMMITTER_EMAIL": "estudio@localhost"}
+
+
 def crear_proyecto(carpeta: str | Path, nombre: str) -> str:
     nombre = (nombre or "").strip()[:80]
     if not nombre:
@@ -1258,7 +1312,7 @@ def crear_proyecto(carpeta: str | Path, nombre: str) -> str:
     (ruta / ".claude").mkdir(exist_ok=True)
     (ruta / ".claude/settings.json").write_text(json.dumps(ajustes_claude(), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     # Sin el hub nadie materializa las skills: se copian aquí, como haría él.
-    for skill in ("estudio", "iterar-en-visual", "elegir-tecnologia", "publicar-en-vps"):
+    for skill in SKILLS_COPIADAS:
         origen = KIT / "skills" / skill / "SKILL.md"
         if origen.exists():
             (ruta / ".claude/skills" / skill).mkdir(parents=True, exist_ok=True)
@@ -1266,7 +1320,7 @@ def crear_proyecto(carpeta: str | Path, nombre: str) -> str:
     (ruta / ".gitignore").write_text(GITIGNORE, encoding="utf-8")
     pid = registrar(ruta, nombre)
     subprocess.run(["git", "-C", str(ruta), "add", "-A"], check=False, capture_output=True)
-    subprocess.run(["git", "-C", str(ruta), "commit", "-q", "-m", "Proyecto nuevo desde el estudio"],
+    subprocess.run(["git", "-C", str(ruta), "commit", "-q", "-m", "Proyecto nuevo desde el estudio"], env={**os.environ, **identidad_git(ruta)},
                    check=False, capture_output=True)  # sin user.email configurado, se queda sin commit y no pasa nada
     return pid
 
@@ -1563,6 +1617,7 @@ def servir(puerto: int) -> None:
         if p:
             with contextlib.suppress(Exception):
                 p.preparar()
+                p.refrescar_del_kit()
                 revisar_al_arrancar(p)
     # 🔴 Sólo 127.0.0.1: desde aquí se lanza Claude Code con permisos de
     # escritura en el proyecto. Abrirlo a la red sería dar eso a cualquiera.

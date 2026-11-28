@@ -1,5 +1,39 @@
 # Cambios del kit estudio
 
+## 0.7 — 2026-11-27
+
+Medida con el `claude` real, no sólo con el falso: un proyecto nuevo, de
+cero a la iteración 1, con la configuración de una máquina recién instalada.
+
+### Qué tienes que hacer
+
+- Reiniciar el estudio para que cargue la versión nueva: en el hub,
+  pantalla Estudio, «Preparar con Claude».
+
+### Qué cambia
+
+- **Claude puede leer el método del estudio.** Las reglas de alcance y los
+  estándares están en la carpeta del kit, fuera del proyecto, y Claude Code
+  no le dejaba leerlos: trabajaba sin ellos. Ahora puede leer el kit, pero
+  no escribir en él.
+- **Menos frenazos al construir.** Se añaden `.venv/bin/python`,
+  `.venv/bin/pip`, `.venv/bin/django-admin` y `.venv/bin/playwright`, también
+  con la ruta entera del proyecto, además de `uv init` y de las variantes
+  `npx -y` de las capturas. Claude recibe instrucciones de usar una orden
+  por llamada, sin `cd … &&`, sin `source` y sin tuberías.
+- **Sin Docker y sin librerías del navegador, sigue.** No pide instalarlos
+  ni usar `sudo`.
+- **Los commits funcionan aunque la máquina no tenga autor de git.** El
+  autor va en el entorno del turno y no se escribe en la configuración de
+  nadie.
+- **Un proyecto viejo se pone al día al arrancar el estudio:** sus skills y
+  la ruta del método en su `CLAUDE.md`.
+- **Al actualizar, el instalador reinicia el estudio.** Antes, `enable
+  --now` dejaba corriendo la versión vieja. Además, el servicio ve `node`,
+  `npx` y `uv` aunque vivan en una carpeta propia (nvm, fnm, cargo).
+- Las capturas admiten `_` en el nombre.
+- El aviso de un permiso dice «leer» cuando Claude sólo quería leer.
+
 ## 0.6 — 2026-11-27
 
 ### Qué cambia

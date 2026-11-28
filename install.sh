@@ -52,6 +52,21 @@ else
 fi
 [ "$falta" = 0 ] || exit 1
 
+# Lo que usan los turnos (el entorno, las capturas). No es obligatorio, pero si
+# vive en una carpeta propia (nvm, fnm, cargo…) el servicio no la vería: systemd
+# no trae el PATH de la terminal (27-nov). Su carpeta va delante en la unidad.
+extra=""
+for h in node npx uv; do
+  ruta_h=$(type -P "$h" 2>/dev/null || true)
+  if [ -n "$ruta_h" ]; then
+    echo "✓ $h en $ruta_h"
+    d=$(dirname "$ruta_h")
+    case ":$extra" in *":$d:"*) ;; *) extra="$extra$d:" ;; esac
+  else
+    echo "· No encuentro $h: Claude seguirá sin él donde pueda."
+  fi
+done
+
 if [ "$SERVICIO" = 0 ]; then
   echo
   echo "Sin servicio. Para arrancarlo a mano:"
@@ -63,8 +78,13 @@ DESTINO="$HOME/.config/systemd/user/estudio.service"
 mkdir -p "$(dirname "$DESTINO")"
 sed -e "s|@KIT@|$KIT|g" -e "s|@PUERTO@|$PUERTO|g" -e "s|@CLAUDE@|$mejor|g" \
   "$KIT/herramientas/estudio.service.plantilla" > "$DESTINO"
+[ -z "$extra" ] || sed -i "s|^Environment=PATH=|Environment=PATH=$extra|" "$DESTINO"
 systemctl --user daemon-reload
-systemctl --user enable --now estudio.service
+systemctl --user enable estudio.service
+# `restart` y no `enable --now`: al actualizar, el estudio ya corre con la
+# versión vieja, y `--now` no lo toca. Sin esto la versión nueva quedaba
+# instalada pero sin usarse (27-nov).
+systemctl --user restart estudio.service
 echo
 echo "✓ Estudio en http://127.0.0.1:$PUERTO/  (servicio: systemctl --user status estudio)"
 if [ "$PUERTO" != 8795 ]; then
