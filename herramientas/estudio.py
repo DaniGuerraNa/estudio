@@ -63,6 +63,15 @@ ID_VALIDO = re.compile(r"^[a-z0-9][a-z0-9-]{0,47}$")
 PAGINA_VALIDA = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 CAPTURA_VALIDA = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}\.(png|jpe?g|webp)$")
 TIPOS_IMAGEN = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "image/webp"}
+# Las imágenes que ella pega en el chat (28-nov). El nombre lo pone el
+# estudio (`<fecha>-<n>.<ext>`), nunca el que traía el archivo, y la
+# extensión sale de los bytes: así no hay nada suyo que escapar.
+ADJUNTO_VALIDO = re.compile(r"^\d{4}-\d{2}-\d{2}-\d{1,4}\.(png|jpg|webp|gif)$")
+TIPOS_ADJUNTO = {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp", "gif": "image/gif"}
+ADJUNTO_MAXIMO = 10 * 1024 * 1024
+ADJUNTOS_POR_MENSAJE = 6
+#: Lo que se sirve con una miniatura: es una imagen y nada más.
+CSP_ADJUNTO = "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox"
 ACCIONES = ("elige", "aprueba", "comenta")
 TIPOS_TARJETA = ("revisa", "decide", "elige")
 SKILLS_COPIADAS = ("estudio", "iterar-en-visual", "elegir-tecnologia", "publicar-en-vps")
@@ -411,8 +420,9 @@ class Proyecto:
         if ignorar.is_file() and "estudio/estado.json" in ignorar.read_text(encoding="utf-8"):
             # Sólo en un .gitignore que escribió el estudio (lleva su estado.json).
             lineas = ignorar.read_text(encoding="utf-8").splitlines()
-            if "estudio/app.log" not in lineas:
-                escribir_atomico(ignorar, "\n".join(lineas + ["estudio/app.log"]) + "\n")
+            faltan = [x for x in ("estudio/app.log", "estudio/adjuntos/") if x not in lineas]
+            if faltan:
+                escribir_atomico(ignorar, "\n".join(lineas + faltan) + "\n")
         ajustes = self.ruta / ".claude/settings.json"
         if ajustes.is_file():
             # Los proyectos de antes de la 0.10 negaban `git push` en su
@@ -538,6 +548,114 @@ class Proyecto:
         if base not in destino.parents or not destino.is_file():
             return None
         return destino
+
+    @property
+    def adjuntos(self): return self.dir / "adjuntos"
+
+    def ruta_adjunto(self, nombre: str) -> Path | None:
+        """Una imagen de `estudio/adjuntos/`, con la misma cautela que las capturas."""
+        nombre = unquote(nombre)
+        if not ADJUNTO_VALIDO.match(nombre):
+            return None
+        base = self.adjuntos.resolve()
+        try:
+            destino = (base / nombre).resolve()
+        except (OSError, RuntimeError, ValueError):
+            return None
+        if base not in destino.parents or not destino.is_file():
+            return None
+        return destino
+
+
+# ── las imágenes que ella adjunta ──────────────────────────────────────────
+
+def tipo_imagen(datos: bytes) -> str | None:
+    """La extensión que le toca por sus bytes mágicos, o None.
+
+    No se mira el nombre ni el Content-Type: los dos los pone quien la manda.
+    SVG no está a propósito (puede llevar script), ni nada que haya que
+    descomprimir o abrir con otro programa."""
+    if datos.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if datos.startswith(b"\xff\xd8\xff"):
+        return "jpg"
+    if datos[:6] in (b"GIF87a", b"GIF89a"):
+        return "gif"
+    if len(datos) >= 12 and datos[:4] == b"RIFF" and datos[8:12] == b"WEBP":
+        return "webp"
+    return None
+
+
+def _parece_svg(datos: bytes) -> bool:
+    cabeza = datos[:1024].lstrip(b"\xef\xbb\xbf \t\r\n").lower()
+    return cabeza.startswith(b"<") and b"<svg" in datos[:4096].lower()
+
+
+def guardar_adjunto(p: Proyecto, datos: bytes) -> str:
+    """Guarda una imagen en `estudio/adjuntos/<fecha>-<n>.<ext>` y da su nombre.
+
+    Se comprueba por dentro y se escribe entera o nada (temporal + rename)."""
+    if not datos:
+        raise ValueError("La imagen llegó vacía.")
+    if len(datos) > ADJUNTO_MAXIMO:
+        raise ValueError("Pesa más de 10 MB, que es el máximo por imagen.")
+    ext = tipo_imagen(datos)
+    if not ext:
+        if _parece_svg(datos):
+            raise ValueError("Es un SVG, y esos no se aceptan porque pueden llevar código dentro. Mándala como PNG o JPG (una captura de pantalla sirve).")
+        raise ValueError("No es una imagen PNG, JPG, WebP o GIF (lo miré por dentro, no por el nombre).")
+    p.adjuntos.mkdir(parents=True, exist_ok=True)
+    # Fuera de git también en un proyecto añadido, cuyo .gitignore no es del
+    # estudio: un `*` dentro de la carpeta vale en cualquier repositorio.
+    propio = p.adjuntos / ".gitignore"
+    if not propio.exists():
+        propio.write_text("# Las imágenes que mandas en el chat: no van a git.\n*\n", encoding="utf-8")
+    fecha = datetime.now().strftime("%Y-%m-%d")
+    with p.cerrojo():
+        usados = [int(m.group(1)) for x in p.adjuntos.iterdir()
+                  if (m := re.match(rf"^{fecha}-(\d+)\.", x.name))]
+        # El último número dado se apunta: si Claude borra la última imagen,
+        # su número no se reparte otra vez (el historial apuntaría a otra).
+        ultimo = p.adjuntos / ".ultimo"
+        with contextlib.suppress(OSError, ValueError):
+            dia, num = ultimo.read_text(encoding="utf-8").split()
+            if dia == fecha:
+                usados.append(int(num))
+        n = max(usados, default=0) + 1
+        if n > 9999:
+            raise ValueError("Hoy ya se adjuntaron demasiadas imágenes en este proyecto.")
+        nombre = f"{fecha}-{n}.{ext}"
+        temporal = p.adjuntos / f".{nombre}.{uuid.uuid4().hex[:8]}.tmp"
+        with open(temporal, "wb") as f:
+            f.write(datos)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temporal, p.adjuntos / nombre)
+        ultimo.write_text(f"{fecha} {n}\n", encoding="utf-8")
+    return nombre
+
+
+def validar_adjuntos(p: Proyecto, adjuntos) -> list[str]:
+    """Los nombres que llegan con un mensaje: de los que guardó el estudio, y no más de 6."""
+    if not adjuntos:
+        return []
+    if not isinstance(adjuntos, list) or not all(isinstance(x, str) for x in adjuntos):
+        raise ValueError("Las imágenes adjuntas no llegaron bien")
+    nombres = list(dict.fromkeys(adjuntos))
+    if len(nombres) > ADJUNTOS_POR_MENSAJE:
+        raise ValueError(f"Caben {ADJUNTOS_POR_MENSAJE} imágenes por mensaje.")
+    for x in nombres:
+        # Tal cual los dio el estudio: ni `%2E` ni nada que haya que decodificar.
+        if not ADJUNTO_VALIDO.match(x) or not p.ruta_adjunto(x):
+            raise ValueError("Una de las imágenes ya no está; vuelve a adjuntarla.")
+    return nombres
+
+
+def texto_adjuntos(nombres: list[str]) -> str:
+    rutas = ", ".join(f"estudio/adjuntos/{x}" for x in nombres)
+    return (f"Te adjunto {'esta imagen' if len(nombres) == 1 else 'estas imágenes'}: {rutas}; "
+            f"{'mírala' if len(nombres) == 1 else 'míralas'} con Read. "
+            "(Están fuera de git: si alguna tiene que formar parte de la app, cópiala a su sitio.)")
 
 
 def sembrar_inicio(p: Proyecto) -> None:
@@ -686,14 +804,15 @@ def vista_publicacion(pub) -> dict | None:
 
 # ── lo que ella manda ──────────────────────────────────────────────────────
 
-def mandar_mensaje(p: Proyecto, texto: str, tarjeta: int | None = None) -> dict:
+def mandar_mensaje(p: Proyecto, texto: str, tarjeta: int | None = None, adjuntos: list | None = None) -> dict:
     texto = (texto or "").strip()[:LARGO_MAXIMO]
-    if not texto:
+    adjuntos = validar_adjuntos(p, adjuntos)
+    if not texto and not adjuntos:
         raise ValueError("El mensaje está vacío")
     e = p.leer_estado()
     # En el inicio, las respuestas rápidas las contesta el estudio: son sobre
     # cómo se trabaja aquí, no sobre su idea, y el inicio no gasta modelo.
-    if e["momento"] == "inicio" and texto in RAPIDAS_INICIO and tarjeta is None:
+    if e["momento"] == "inicio" and texto in RAPIDAS_INICIO and tarjeta is None and not adjuntos:
         ev = p.evento("tu", "texto", texto=texto)
         p.evento("claude", "texto", origen="estudio", texto=RAPIDAS_INICIO[texto])
         return ev
@@ -702,8 +821,11 @@ def mandar_mensaje(p: Proyecto, texto: str, tarjeta: int | None = None) -> dict:
         original = next((x for x in p.eventos(tarjeta - 1) if x["n"] == tarjeta), None)
         if original:
             para_claude = f"[Contesta a tu tarjeta «{original.get('titulo', '')}» (n.º {tarjeta})] {texto}"
-            anadir_respuesta(p, {"tarjeta": tarjeta, "accion": "comenta", "texto": texto, "pagina": original.get("pagina")})
-    ev = p.evento("tu", "texto", texto=texto)
+            anadir_respuesta(p, {"tarjeta": tarjeta, "accion": "comenta", "texto": texto, "pagina": original.get("pagina"),
+                                 "adjuntos": adjuntos or None})
+    if adjuntos:
+        para_claude = (para_claude + "\n\n" if para_claude else "") + texto_adjuntos(adjuntos)
+    ev = p.evento("tu", "texto", texto=texto, adjuntos=adjuntos or None)
     encolar(p, {"id": ev["n"], "texto": para_claude})
     return ev
 
@@ -1411,6 +1533,10 @@ estudio/conversacion.jsonl
 estudio/.cerrojo
 estudio/app.log
 estudio/.*.tmp
+# Las imágenes que pegas en el chat: son conversación, como ella. Pueden
+# llevar datos tuyos (una captura de tu correo) y pesan: en git quedarían
+# para siempre en la historia. Si una va en la app, Claude la copia a su sitio.
+estudio/adjuntos/
 
 __pycache__/
 node_modules/
@@ -1473,6 +1599,10 @@ def ajustes_turno(p: "Proyecto | None" = None) -> dict:
         # Las mismas órdenes del entorno con la ruta absoluta del proyecto:
         # Claude Code prefiere rutas absolutas y no casaban con `.venv/…`.
         a["permissions"]["allow"] += [f"Bash({p.ruta}/{r[5:]}" for r in PERMITIDOS if r.startswith("Bash(.venv/")]
+        # Las imágenes que ella adjunta: leer dentro del proyecto ya se deja
+        # sin preguntar, pero se dice aquí, con la ruta absoluta, para que
+        # ningún `deny` futuro de lectura las tape sin que se note.
+        a["permissions"]["allow"].append(f"Read(/{p.ruta}/estudio/adjuntos/**)")
         # Lo concedido con «Permitir» pasa otra vez por `concedible`: la lista
         # vive en estado.json, y lo que no casa con eso no se convierte en regla.
         a["permissions"]["allow"] += [f"Bash({o})" for o in p.leer_estado().get("permitidos") or []
@@ -2118,7 +2248,8 @@ def crear_proyecto(carpeta: str | Path, nombre: str) -> str:
 # línea o las capturas que sirve el propio estudio.
 CSP_PAGINA = ("sandbox allow-scripts; default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
               "img-src data: {padres}; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors {padres}")
-CSP_UI = ("default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; "
+# `blob:` para las miniaturas de lo que va a adjuntar, antes de mandarlo.
+CSP_UI = ("default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; "
           "frame-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 ESTATICOS_PERMITIDOS = {"ui.css": "text/css", "ui.js": "text/javascript",
                         "componentes.css": "text/css", "componentes.js": "text/javascript"}
@@ -2288,10 +2419,50 @@ class Manejador(BaseHTTPRequestHandler):
             if not archivo:
                 return self._error(404, "No existe esa captura")
             return self._enviar(200, archivo.read_bytes(), TIPOS_IMAGEN[archivo.suffix[1:].lower()])
+        if resto.startswith("/adjuntos/"):
+            archivo = p.ruta_adjunto(resto[len("/adjuntos/"):])
+            datos = archivo.read_bytes() if archivo else b""
+            # Claude también escribe en la carpeta: se sirve sólo si por dentro
+            # es lo que dice su extensión.
+            if not archivo or tipo_imagen(datos) != archivo.suffix[1:]:
+                return self._error(404, "No existe esa imagen")
+            return self._enviar(200, datos, TIPOS_ADJUNTO[archivo.suffix[1:]], {"Content-Security-Policy": CSP_ADJUNTO})
         return self._error(404, "No existe")
+
+    def _post_adjunto(self, pid: str):
+        """Una imagen, en crudo en el cuerpo: sin multipart que analizar y con
+        su propio tope, más alto que el de los JSON."""
+        p = proyecto_por_id(pid)
+        if not p:
+            return self._error(404, "No existe")
+        if not self._origen_presente():
+            return self._error(403, "Esto sólo se hace desde la página del estudio")
+        try:
+            largo = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            raise ValueError("La imagen no llegó bien; vuelve a intentarlo.") from None
+        if largo > ADJUNTO_MAXIMO:
+            # Se lee y se tira, a trozos y sin guardarlo: cortar a mitad de
+            # envío le daría al navegador un «error de red» en vez del motivo.
+            # Más allá de 8 veces el tope, se corta igual.
+            self.close_connection = True
+            if largo <= 8 * ADJUNTO_MAXIMO:
+                quedan = largo
+                while quedan > 0 and (trozo := self.rfile.read(min(quedan, 1 << 20))):
+                    quedan -= len(trozo)
+            return self._error(413, "Pesa más de 10 MB, que es el máximo por imagen.")
+        datos = self.rfile.read(largo) if largo > 0 else b""
+        if len(datos) != max(largo, 0):
+            # Cortada a mitad: los bytes mágicos van al principio y pasarían.
+            raise ValueError("La imagen llegó a medias; vuelve a intentarlo.")
+        nombre = guardar_adjunto(p, datos)
+        return self._json({"ok": True, "nombre": nombre, "ruta": f"estudio/adjuntos/{nombre}"})
 
     def _post(self):
         ruta = urlsplit(self.path).path
+        m = re.match(r"^/p/([^/]+)/api/adjunto$", ruta)
+        if m:
+            return self._post_adjunto(m.group(1))
         datos = self._cuerpo()
         if ruta == "/proyectos/registrar":
             try:
@@ -2318,7 +2489,7 @@ class Manejador(BaseHTTPRequestHandler):
             return self._error(403, "Esto sólo se hace desde la página del estudio")
         if accion == "mensaje":
             tarjeta = datos.get("tarjeta")
-            ev = mandar_mensaje(p, str(datos.get("texto", "")), int(tarjeta) if tarjeta else None)
+            ev = mandar_mensaje(p, str(datos.get("texto", "")), int(tarjeta) if tarjeta else None, datos.get("adjuntos"))
             return self._json({"ok": True, "n": ev["n"]})
         if accion == "respuesta":
             responder(p, datos)
