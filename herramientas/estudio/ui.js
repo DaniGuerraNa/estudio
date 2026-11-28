@@ -225,6 +225,17 @@
   }
 
   function pintarAviso(ev) {
+    // El mismo aviso seguido no se repite: se cuenta (×5 se veía como cinco cajas, 29-nov).
+    const clave = (ev.texto || '') + '\u0000' + (ev.permiso || '');
+    const ultimo = mensajes.lastElementChild;
+    const previo = ultimo && ultimo.querySelector(':scope > .aviso-chat');
+    if (ev.clase !== 'compactar' && !ev.retomar && previo && previo.dataset.clave === clave) {
+      const n = (+previo.dataset.veces || 1) + 1; previo.dataset.veces = n;
+      let v = previo.querySelector('.veces');
+      if (!v) { v = document.createElement('span'); v.className = 'veces'; previo.appendChild(v); }
+      v.textContent = '×' + n + ' (lo pidió ' + n + ' veces)';
+      return;
+    }
     const m = nuevoMsg('claude');
     if (ev.clase === 'compactar') {
       const c = document.createElement('div'); c.className = 'revisa decide sugiere-compactar';
@@ -236,7 +247,7 @@
       avisos.push({ ev, fila: $('.fila', c), activo: () => estado && estado.compactar_pendiente === ev.n });
       return;
     }
-    const c = document.createElement('div'); c.className = 'aviso-chat';
+    const c = document.createElement('div'); c.className = 'aviso-chat'; c.dataset.clave = clave;
     const t = document.createElement('span'); t.textContent = ev.texto; c.appendChild(t);
     if (ev.permiso) {
       // La orden exacta, y un botón que la concede sólo en este proyecto.
