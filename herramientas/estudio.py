@@ -168,7 +168,18 @@ PROHIBIDOS_SIEMPRE = [
     "Bash(docker compose down -v:*)", "Bash(docker compose down --volumes:*)",
     "Bash(ufw disable:*)", "Bash(ufw reset:*)", "Bash(ufw delete:*)",
     "Bash(sudo ufw disable:*)", "Bash(sudo ufw reset:*)", "Bash(sudo ufw delete:*)",
+    # `.venv/bin/python` está permitido: con `-c` haría a mano lo que se niega
+    # arriba (ssh sin su clic, leer una llave). Un script escrito sigue
+    # pudiendo: barrera para lo evidente, como dice la 483 del hub.
+    "Bash(.venv/bin/python -c:*)", "Bash(python3 -c:*)", "Bash(python -c:*)",
 ]
+#: Lo que dice Claude Code cuando no deja «sin pedir permiso» (como root, o
+#: por una política): sólo eso apaga su ajuste. Una palabra suelta («root»)
+#: casaba con «project root» y se lo apagaba por otro fallo.
+NO_ADMITE_BYPASS = re.compile(
+    r"(dangerously-skip-permissions|bypassPermissions|bypass permissions)[^\n]{0,120}"
+    r"(root|sudo|disabled|not allowed|cannot be used|policy)|(root|sudo)[^\n]{0,60}dangerously-skip-permissions",
+    re.I)
 #: El alias de ~/.ssh/config de su servidor: un puntero, nunca la IP (C-0517).
 ALIAS_VALIDO = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 ESTADOS_PUBLICACION = ("preparando", "publicada", "fallo", "quitada")
@@ -1128,7 +1139,7 @@ class Atendedor:
             return self._sin_sesion(p, texto)
         if estado["resultado"] is None and proc.returncode != 0:
             cola_err = b"".join(errores).decode("utf-8", errors="replace").strip()[-400:]
-            if modo == "bypassPermissions" and re.search(r"bypass|dangerously|root|sudo", cola_err, re.I):
+            if modo == "bypassPermissions" and NO_ADMITE_BYPASS.search(cola_err):
                 # Claude Code no lo admite aquí (como root, o lo prohíbe una
                 # política de la empresa): se apaga y se dice, no se reintenta.
                 poner_sin_permisos(False)
@@ -1448,7 +1459,10 @@ def ajustes_turno(p: "Proyecto | None" = None) -> dict:
     # 🔴 Ni sus propios permisos: el estado del proyecto y lo del estudio de
     # la persona (sus ajustes, los permisos de su servidor) los escribe el
     # estudio, nunca la herramienta Edit de Claude.
-    a["permissions"]["deny"] += ["Edit(./estudio/estado.json)", f"Edit(/{home().resolve()}/**)"]
+    # Ni su estado, ni el ESTUDIO_HOME (el permiso de su servidor vive ahí), ni
+    # el kit: con «Sin pedir permiso» reescribiría el cerrojo de servidor.sh.
+    a["permissions"]["deny"] += ["Edit(./estudio/estado.json)", f"Edit(/{home().resolve()}/**)",
+                                 f"Edit(/{KIT.resolve()}/**)"]
     if p is not None:
         # Las mismas órdenes del entorno con la ruta absoluta del proyecto:
         # Claude Code prefiere rutas absolutas y no casaban con `.venv/…`.

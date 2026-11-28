@@ -323,6 +323,13 @@ class TestEnvFijar(ConRaiz):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("API_KEY=suya", env.read_text())
         self.assertNotIn("suya", r.stdout + r.stderr)
+        # El valor de ejemplo que dejó desde-ejemplo sí se cambia: no es de ella.
+        (d / "app" / ".env.ejemplo").write_text("SITIO=ejemplo.com\n")
+        env.write_text(env.read_text() + "SITIO=ejemplo.com\n")
+        r = self.orden("env.sh", "demo", "fijar", "SITIO", "demo.203-0-113-10.sslip.io")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("SITIO=demo.203-0-113-10.sslip.io", env.read_text())
+        self.assertNotIn("SITIO=ejemplo.com", env.read_text())
         for malo in ("", "dos\nlineas"):
             self.assertNotEqual(self.orden("env.sh", "demo", "fijar", "NUEVA", malo).returncode, 0, repr(malo))
         self.assertNotIn("NUEVA", env.read_text())
@@ -512,6 +519,24 @@ class TestDePuntaAPunta(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("a mano", r.stderr)
 
+    def test_una_terminal_fabricada_dentro_de_un_turno_no_salta_el_cerrojo(self):
+        """`script -qc` da una pty: dentro de un turno (ESTUDIO_TURNO) no es
+        una persona tecleando, y ni entra ni borra datos."""
+        if not shutil.which("script"):
+            self.skipTest("hace falta script (util-linux)")
+        e = {**self.env_entorno(), "ESTUDIO_TURNO": "t-prueba"}
+        orden = f"bash {ENVOLTORIO} estudio-mi-vps mirar"
+        r = subprocess.run(["script", "-qec", orden, "/dev/null"], capture_output=True, text=True, timeout=60,
+                           env=e, cwd=self.proyecto, stdin=subprocess.DEVNULL)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotIn("sistema:", r.stdout)
+        self.permiso("quitar")
+        orden = f"bash {ENVOLTORIO} estudio-mi-vps quitar pedidos --borrar-datos"
+        r = subprocess.run(["script", "-qec", orden, "/dev/null"], capture_output=True, text=True, timeout=60,
+                           env=e, cwd=self.proyecto, stdin=subprocess.DEVNULL)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("a mano", r.stdout + r.stderr)
+
     def test_de_la_llave_al_push_al_env_y_a_quitar(self):
         self.permiso("publicar")
         # Entrar con la llave, sin contraseña, como lo comprueba el estudio.
@@ -547,6 +572,10 @@ class TestDePuntaAPunta(unittest.TestCase):
         # Poner un valor sin terminal sólo con --stdin, que es lo que usa la
         # tarjeta «valor» del estudio: Claude no puede «pegarlo» por ella.
         self.assertNotEqual(self.s("env", "pedidos", "poner", "API_KEY", entrada="x\n").returncode, 0)
+        # Desde un turno de Claude (ESTUDIO_TURNO), --stdin no: pisaría uno suyo.
+        self.entorno["ESTUDIO_TURNO"] = "t-prueba"
+        self.assertNotEqual(self.s("env", "pedidos", "poner", "API_KEY", "--stdin", entrada="de-claude\n").returncode, 0)
+        del self.entorno["ESTUDIO_TURNO"]
         r = self.s("env", "pedidos", "poner", "API_KEY", "--stdin", entrada="valor-de-ella\n")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("API_KEY=valor-de-ella", env.read_text())
@@ -596,7 +625,7 @@ class TestDePuntaAPunta(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual((self.srv / "nota.txt").read_text(), "hola servidor\n")
 
-    def test_sin_dominio_la_direccion_de_prueba_sale_de_su_ip_sin_que_claude_la_vea(self):
+    def test_sin_dominio_la_direccion_de_prueba_la_arma_el_kit_con_la_ip_de_su_config(self):
         self.permiso("publicar")
         r = self.s("sitio", "pedidos", "--prueba")
         self.assertIn("https://pedidos.127-0-0-1.sslip.io", r.stdout)

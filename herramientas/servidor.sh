@@ -45,7 +45,9 @@ remoto() {
 }
 # 🔴 El cerrojo: sin una persona en la terminal, sólo con el permiso que abrió
 # su clic, para este alias y esta orden. Borrar los datos, nunca desde el chat.
-if [[ ! -t 0 ]]; then
+# Dentro de un turno (ESTUDIO_TURNO) no vale una terminal: una pty se fabrica
+# (`script -qc …`) y no es una persona tecleando.
+if [[ ! -t 0 || -n "${ESTUDIO_TURNO:-}" ]]; then
   "${ESTUDIO_PYTHON:-python3}" "$KIT/herramientas/estudio.py" permiso-servidor "$alias_" "$orden" || exit 1
   for a in "$@"; do
     [[ "$a" != --borrar-datos ]] || { echo "✗ borrar los datos de su app no se hace desde el chat: lo hace ella a mano en una terminal" >&2; exit 1; }
@@ -88,9 +90,11 @@ case "$orden" in
       # lo ve. Lo pega en la tarjeta «valor» del chat y el estudio lo manda
       # aquí por stdin (`--stdin`); a mano, se teclea sin eco. Sin ninguna de
       # las dos cosas no se lee nada: Claude no puede «pegarlo» por ella.
-      if [[ "${4:-}" == --stdin ]]; then
+      # `--stdin` es del estudio (la tarjeta «valor»), que llama sin
+      # ESTUDIO_TURNO: Claude, desde su turno, pisaría un secreto de ella.
+      if [[ "${4:-}" == --stdin && -z "${ESTUDIO_TURNO:-}" ]]; then
         IFS= read -r valor || true
-      elif [[ -t 0 ]]; then
+      elif [[ -t 0 && -z "${ESTUDIO_TURNO:-}" ]]; then
         IFS= read -r -s -p "Pega el valor de ${3:-} y pulsa Enter (no se verá): " valor; echo
       else
         echo "✗ un valor suyo no se pone desde aquí: pídeselo con la tarjeta «valor» del estudio (estudio.py valor --clave ${3:-CLAVE})" >&2; exit 1

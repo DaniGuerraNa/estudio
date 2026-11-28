@@ -720,7 +720,7 @@
       const f = document.createElement('form'); f.className = 'pub-form';
       f.appendChild(campo('Nombre', 'nombre', 'Mi servidor'));
       f.appendChild(campo('Dirección', 'direccion', '203.0.113.10'));
-      f.appendChild(parrafo('Se queda en tu computadora: en el proyecto sólo se apunta el nombre del servidor.', 'chico sub'));
+      f.appendChild(parrafo('Se queda en tu computadora: en el proyecto sólo se apunta el nombre del servidor (y, sin dominio, la dirección de prueba de tu app, que lleva su IP).', 'chico sub'));
       const enviar = document.createElement('button'); enviar.className = 'cta'; enviar.textContent = 'Crear su llave →'; f.appendChild(enviar);
       f.onsubmit = async (e) => {
         e.preventDefault(); enviar.disabled = true;

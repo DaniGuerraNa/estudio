@@ -5,7 +5,8 @@
 #   bash env.sh <app> generar <CLAVE> [n]  un valor al azar de n bytes (32), que no sale de aquí
 #   bash env.sh <app> poner <CLAVE>        el valor por la entrada estándar (una línea)
 #   bash env.sh <app> fijar <CLAVE> <valor> un valor que NO es secreto (su dirección web):
-#                                          sólo en una clave vacía o que no está; nunca pisa
+#                                          sólo en una clave vacía, que no está o con su valor
+#                                          de .env.ejemplo; nunca pisa uno de ella
 #   bash env.sh <app> hay <CLAVE>          «sí» si tiene valor, «no» si no: nunca el valor
 #   bash env.sh <app> claves               qué claves tiene, con o sin valor: sin valores
 #
@@ -69,7 +70,10 @@ case "$orden" in
     validar_clave
     valor="${4:-}"
     [[ -n "$valor" && "$valor" != *$'\n'* && ${#valor} -le 500 ]] || { mal "fijar: un valor de una línea"; exit 2; }
-    if [[ -f "$f" ]] && grep -q "^$clave=." "$f"; then
+    # El valor de ejemplo que dejó `desde-ejemplo` sí se cambia: no es de ella.
+    ejemplo=""
+    [[ -f "$d/app/.env.ejemplo" ]] && ejemplo=$(grep -m1 "^$clave=" "$d/app/.env.ejemplo" || true)
+    if [[ -f "$f" ]] && grep -q "^$clave=." "$f" && ! { [[ -n "$ejemplo" ]] && grep -qxF -- "$ejemplo" "$f"; }; then
       mal "$clave ya tiene valor: no se pisa (si hay que cambiarlo, que lo ponga ella con la tarjeta)"; exit 1
     fi
     poner_valor "$valor"

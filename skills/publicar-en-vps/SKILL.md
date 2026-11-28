@@ -90,7 +90,7 @@ Al empezar: `estudio publicacion --estado preparando`.
 | `publicar <app>` | Sube lo guardado en git; el servidor lo construye y lo levanta. |
 | `env <app> desde-ejemplo` | Las claves de `.env.ejemplo` que falten, con su valor de ejemplo. |
 | `env <app> generar <CLAVE>` | Un valor al azar (contraseñas, `SECRET_KEY`): se queda allí, no sale. |
-| `env <app> fijar <CLAVE> <valor>` | Lo que **no** es secreto y ya sabes (su dirección web, `ALLOWED_HOSTS`, la URL de la app): sólo si la clave está vacía; nunca pisa. No le pidas a ella que lo pegue. |
+| `env <app> fijar <CLAVE> <valor>` | Lo que **no** es secreto y ya sabes (su dirección web, `ALLOWED_HOSTS`, la URL de la app): si la clave está vacía o con su valor de `.env.ejemplo`; nunca pisa uno suyo. No le pidas a ella que lo pegue. |
 | `env <app> hay <CLAVE>` / `claves` | Si tiene valor: «sí» o «no», nunca el valor. |
 | `reconstruir <app>` | La levanta otra vez (tras escribir el `.env`). |
 | `sitio <app> <dominio>` | Su dominio con HTTPS en el Caddy del servidor. |
