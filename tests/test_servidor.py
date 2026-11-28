@@ -1062,6 +1062,8 @@ class TestComprobarContraElFalso(unittest.TestCase):
 
 
 
+@unittest.skipUnless(python_con_asyncssh() and shutil.which("ssh") and shutil.which("ssh-keygen"),
+                     "hace falta un Python con asyncssh (ESTUDIO_PY_SSH), ssh y ssh-keygen")
 class TestConLaContrasenaDelProveedor(unittest.TestCase):
     """«Dame los datos de tu proveedor y lo hago yo» (28-nov): con la
     contraseña de root, el estudio entra UNA vez, deja la llave y comprueba
