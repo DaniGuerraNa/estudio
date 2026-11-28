@@ -13,7 +13,7 @@
 # después sin confundirlo con lo que ya tenía la persona (medido el 28-nov en
 # un Debian 12 de 1 GB que se congeló a mitad de apt).
 #
-# Sirve en Ubuntu (24.04 o más nuevo) y en Debian 12. No usa cloud-init: todo
+# Sirve en Ubuntu (22.04 o más nuevo) y en Debian 12. No usa cloud-init: todo
 # va por SSH, con permiso orden por orden.
 #
 # 🔴 Convivir con lo que ya haya: lo que está no se reinstala ni se toca.
@@ -33,6 +33,9 @@ esac
 export DEBIAN_FRONTEND=noninteractive
 
 DPKG=${ESTUDIO_DPKG_DIR:-/var/lib/dpkg}
+CADDY_ETC=${ESTUDIO_CADDY_ETC:-/etc/caddy}
+LLAVES_APT=${ESTUDIO_LLAVES_APT:-/usr/share/keyrings}
+LISTAS_APT=${ESTUDIO_LISTAS_APT:-/etc/apt/sources.list.d}
 DEL_KIT="$RAIZ/.del-kit"
 APT=(apt-get -q -o DPkg::Lock::Timeout="${ESTUDIO_ESPERA_APT:-600}"
      -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
@@ -155,15 +158,33 @@ case "$pieza" in
       done
       apuntar_del_kit caddy
       "${APT[@]}" update
+      # Ubuntu 22.04 y Debian 12 no lo traen (llegó a Ubuntu en la 24.04;
+      # medido en un VPS real de 22.04 el 28-nov: «Unable to locate package
+      # caddy»). Entonces, el repositorio oficial de Caddy, con su llave y
+      # `signed-by`: nada de `curl | sh`. La llave antes que la lista y las
+      # dos por un archivo al lado y renombrado: un corte a mitad no deja una
+      # lista sin llave, que haría fallar todo `apt-get update` después.
+      if [[ -z "$(apt-cache policy caddy 2>/dev/null | awk '$1 == "Candidate:" && $2 != "(none)" {print $2}')" ]]; then
+        nota "este sistema no trae Caddy en sus repositorios: añado el oficial de Caddy"
+        "${APT[@]}" install -y ca-certificates curl gnupg
+        llave="$LLAVES_APT/caddy-stable-archive-keyring.gpg"
+        curl -fsSL "https://dl.cloudsmith.io/public/caddy/stable/gpg.key" | gpg --dearmor --yes -o "$llave.estudio"
+        chmod 644 "$llave.estudio"
+        mv "$llave.estudio" "$llave"
+        echo "deb [signed-by=$llave] https://dl.cloudsmith.io/public/caddy/stable/deb/debian any-version main" \
+          > "$LISTAS_APT/caddy-stable.list.estudio"
+        mv "$LISTAS_APT/caddy-stable.list.estudio" "$LISTAS_APT/caddy-stable.list"
+        "${APT[@]}" update
+      fi
       "${APT[@]}" install -y caddy
     fi
-    mkdir -p /etc/caddy/estudio
-    if ! grep -qs "import /etc/caddy/estudio/\*.caddy" /etc/caddy/Caddyfile; then
-      cp -p /etc/caddy/Caddyfile "/etc/caddy/Caddyfile.antes-del-estudio" 2>/dev/null || true
-      printf '\n# Las apps del estudio, una por archivo (sitio.sh).\nimport /etc/caddy/estudio/*.caddy\n' >> /etc/caddy/Caddyfile
+    mkdir -p "$CADDY_ETC/estudio"
+    if ! grep -qs "import /etc/caddy/estudio/\*.caddy" "$CADDY_ETC/Caddyfile"; then
+      cp -p "$CADDY_ETC/Caddyfile" "$CADDY_ETC/Caddyfile.antes-del-estudio" 2>/dev/null || true
+      printf '\n# Las apps del estudio, una por archivo (sitio.sh).\nimport /etc/caddy/estudio/*.caddy\n' >> "$CADDY_ETC/Caddyfile"
       nota "el Caddyfile lee ahora /etc/caddy/estudio (copia del de antes al lado)"
     fi
-    caddy validate --config /etc/caddy/Caddyfile >/dev/null 2>&1 || { mal "el Caddyfile no valida"; exit 1; }
+    caddy validate --config "$CADDY_ETC/Caddyfile" >/dev/null 2>&1 || { mal "el Caddyfile no valida"; exit 1; }
     systemctl enable caddy >/dev/null 2>&1 || true
     systemctl reload-or-restart caddy
     bien "Caddy listo: cada app tendrá su dominio con HTTPS" ;;

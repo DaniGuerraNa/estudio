@@ -14,7 +14,8 @@
   publicarla» o pulsa «🚀 Publicar» en el bloque de la derecha. En la
   conversación te sale la tarjeta de tu servidor:
   - ¿Ya tienes uno? Si no, Claude te explica qué contratar: un VPS con
-    Ubuntu 24.04 o más nuevo, de 1 a 2 GB, cerca de quien la va a usar.
+    Ubuntu 24.04 (también sirven 22.04 y Debian 12), de 1 a 2 GB, cerca de
+    quien la va a usar.
   - «Agregar mi servidor»: un nombre y su dirección. El estudio le hace una
     llave, y tú eliges cómo dársela:
     - **«Lo hago yo»**: te la enseña con un botón «Copiar», para pegarla en
@@ -41,6 +42,8 @@
   se reinicia el servidor), volver a pulsar «Publicar» la termina: el kit
   acaba lo que quedó a medias y espera si el servidor está instalando sus
   propias actualizaciones. Un Docker que ya tenías sigue sin tocarse.
+- **Ubuntu 22.04 y Debian 12 también tienen HTTPS**: no traen Caddy en sus
+  repositorios, y el kit añade el oficial de Caddy, firmado, para instalarlo.
 - **Memoria de reserva (swap)** en un servidor de 2 GB o menos que no tiene,
   para que construir la app no se quede sin memoria.
 - **Si quitas la app y rehaces el proyecto**, publicar con el mismo nombre ya
