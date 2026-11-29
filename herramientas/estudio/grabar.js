@@ -1,4 +1,4 @@
-/* Copia literal de `src/hub/static/grabar.js` del hub 0.19.5 (C-0525, decisión 488).
+/* Copia literal de `src/hub/static/grabar.js` del hub 0.20.0 (C-0525, decisión 488).
  * El estudio corre en otro origen y no puede cargar el del hub. 🔴 No se
  * edita aquí: un cambio se hace en el hub y se vuelve a copiar entero. */
 /* Grabar la voz en el navegador: un solo grabador para todo el hub (C-0311).
