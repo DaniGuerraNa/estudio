@@ -8,6 +8,9 @@
 #   - elige el `claude` más reciente que encuentre (puede haber varios: uno de
 #     npm global y otro del sistema, y el viejo resuelve `opus` a una versión
 #     anterior);
+#   - si el hub está instalado, le pasa al estudio su python para la voz
+#     (dictar y pasar audios a texto con el Whisper del hub, sin sacarlos de
+#     la máquina; decisión 488 del hub);
 #   - escribe ~/.config/systemd/user/estudio.service y lo arranca.
 #
 # No toca ningún proyecto. Los proyectos se crean o se añaden desde la web
@@ -67,6 +70,20 @@ for h in node npx uv; do
   fi
 done
 
+# La voz la pone el hub (decisión 488): su python y su HUB_HOME, sacados de
+# su servicio. Sin hub, el estudio funciona igual, sin micrófono.
+HUB_PY=""; HUB_DIR=""
+UNIDAD_HUB="$HOME/.config/systemd/user/hub-web.service"
+if [ -f "$UNIDAD_HUB" ]; then
+  venv=$(sed -n 's/^Environment=VIRTUAL_ENV=//p' "$UNIDAD_HUB" | tail -1)
+  HUB_DIR=$(sed -n 's/^Environment=HUB_HOME=//p' "$UNIDAD_HUB" | tail -1)
+  if [ -n "$venv" ] && [ -x "$venv/bin/python" ] && "$venv/bin/python" -c 'import hub.transcribir' 2>/dev/null; then
+    HUB_PY="$venv/bin/python"
+    echo "✓ Voz: con el Whisper del hub ($HUB_PY)"
+  fi
+fi
+[ -n "$HUB_PY" ] || echo "· Sin el hub: el estudio funciona igual, pero sin dictar ni pasar audios a texto."
+
 if [ "$SERVICIO" = 0 ]; then
   echo
   echo "Sin servicio. Para arrancarlo a mano:"
@@ -79,6 +96,10 @@ mkdir -p "$(dirname "$DESTINO")"
 sed -e "s|@KIT@|$KIT|g" -e "s|@PUERTO@|$PUERTO|g" -e "s|@CLAUDE@|$mejor|g" \
   "$KIT/herramientas/estudio.service.plantilla" > "$DESTINO"
 [ -z "$extra" ] || sed -i "s|^Environment=PATH=|Environment=PATH=$extra|" "$DESTINO"
+if [ -n "$HUB_PY" ]; then
+  sed -i "/^Environment=PYTHONUNBUFFERED=1/a Environment=ESTUDIO_HUB_PYTHON=$HUB_PY" "$DESTINO"
+  [ -z "$HUB_DIR" ] || sed -i "/^Environment=ESTUDIO_HUB_PYTHON=/a Environment=ESTUDIO_HUB_HOME=$HUB_DIR" "$DESTINO"
+fi
 systemctl --user daemon-reload
 systemctl --user enable estudio.service
 # `restart` y no `enable --now`: al actualizar, el estudio ya corre con la

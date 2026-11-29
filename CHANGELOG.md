@@ -1,5 +1,19 @@
 # Cambios del kit estudio
 
+## 0.13 — 2026-11-29
+
+- **Hablarle con la voz.** Junto a la caja del chat, un micrófono para
+  dictar (lo dicho aparece en la caja para que lo revises) y el **modo voz**:
+  hablas sin tocar nada, cuando te callas se lo manda a Claude, te lee su
+  respuesta con la voz de tu computadora y vuelve a escucharte. Las tarjetas
+  no las lee: te avisa de que hay algo para revisar.
+- **Audios en el chat.** Con 📎, pegándolos o soltándolos: notas de voz,
+  mp3, m4a, ogg o wav, de hasta 25 MB. Claude no oye: le llega lo que dicen,
+  pasado a texto en tu máquina; tú puedes volver a oírlo y ver «Lo que
+  entendí».
+- Las dos cosas usan el dictado del hub (necesitas el hub con su modelo del
+  dictado descargado). Sin el hub, el estudio funciona igual, sin micrófono.
+
 ## 0.12 — 2026-11-29
 
 - **En tema oscuro ya se lee todo.** Algunas cajas de las páginas (las de

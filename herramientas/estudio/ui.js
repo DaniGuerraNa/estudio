@@ -103,7 +103,7 @@
       $('.burbuja', m).textContent = ev.texto;
       if (!ev.texto) $('.burbuja', m).remove();
       $('.cuando', m).textContent = 'Tú · ' + hora(ev.t) + (ev.donde ? ' · en «' + ev.donde + '»' : '');
-      if (Array.isArray(ev.adjuntos) && ev.adjuntos.length) pintarFotos(m, ev.adjuntos);
+      if (Array.isArray(ev.adjuntos) && ev.adjuntos.length) pintarFotos(m, ev.adjuntos, ev.transcritos);
       resolverServidor(ev.texto);
     } else if (ev.quien === 'sistema') {
       nuevoMsg('sistema').textContent = ev.texto;
@@ -273,6 +273,7 @@
       esperando: pintarEsperando, corte: pintarCorte, aviso: pintarAviso,
       servidor: pintarServidor, valor: pintarValor, publicada: pintarPublicada, copias: pintarCopias,
       confirmar: pintarConfirmar }[ev.tipo] || (() => {}))(ev);
+    if (primeraCargaHecha) vozOyeEvento(ev);
     if (ev.quien !== 'tu' && ev.tipo !== 'trabajando' && !document.body.classList.contains('en-conversacion') && !$('#charla').classList.contains('abierta') && primeraCargaHecha) {
       sinLeer++; $('#sin-leer').textContent = sinLeer; $('#sin-leer').hidden = false;
     }
@@ -295,10 +296,13 @@
   }
   $('#dejar-contestar').onclick = () => { contestando = null; $('#contestando').hidden = true; };
 
-  // ── imágenes para Claude: pegar, soltar o 📎. Se suben al mandar, y el
-  // servidor las vuelve a mirar por dentro: esto sólo avisa antes. ──
+  // ── imágenes y audios para Claude: pegar, soltar o 📎. Se suben al mandar, y el
+  // servidor los vuelve a mirar por dentro: esto sólo avisa antes. Un audio
+  // lo pasa a texto el hub al subirlo (C-0525): Claude no oye. ──
   const TIPOS_IMG = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
-  const MAX_IMG = 10 * 1024 * 1024, MAX_POR_MENSAJE = 6;
+  const MAX_IMG = 10 * 1024 * 1024, MAX_AUDIO = 25 * 1024 * 1024, MAX_POR_MENSAJE = 6;
+  const esAudio = (f) => /^audio\//.test(f.type || '') || /\.(opus|ogg|oga|m4a|mp3|wav|webm|aac)$/i.test(f.name || '');
+  const ES_AUDIO_NOMBRE = /\.(ogg|webm|wav|mp3|m4a)$/;
   const pendientes = [];   // { archivo, url, nombre }: `nombre`, cuando ya subió
   let enviando = false;
   const mb = (b) => (b / 1048576).toFixed(1).replace('.', ',') + ' MB';
@@ -309,11 +313,15 @@
     const caja = $('#adjuntos'); caja.innerHTML = ''; caja.hidden = !pendientes.length;
     pendientes.forEach((x, i) => {
       const d = document.createElement('div'); d.className = 'adj';
-      const img = document.createElement('img'); img.src = x.url; img.alt = x.archivo.name || 'Imagen';
+      let img;
+      if (x.audio) {
+        d.classList.add('audio');
+        img = document.createElement('span'); img.textContent = '🎵 ' + (x.archivo.name || 'audio'); img.title = x.archivo.name || 'audio';
+      } else { img = document.createElement('img'); img.src = x.url; img.alt = x.archivo.name || 'Imagen'; }
       const q = document.createElement('button'); q.type = 'button'; q.className = 'quitar'; q.textContent = '✕';
       q.setAttribute('aria-label', 'Quitar ' + (x.archivo.name || 'la imagen'));
       q.disabled = enviando;
-      q.onclick = () => { if (enviando) return; URL.revokeObjectURL(x.url); pendientes.splice(i, 1); avisoAdjunto([]); pintarPendientes(); };
+      q.onclick = () => { if (enviando) return; if (x.url) URL.revokeObjectURL(x.url); pendientes.splice(i, 1); avisoAdjunto([]); pintarPendientes(); };
       d.append(img, q); caja.appendChild(d);
     });
   }
@@ -321,11 +329,15 @@
     const malas = [];
     for (const f of archivos) {
       const nombre = '«' + (f.name || 'la imagen pegada') + '»';
-      if (f.type === 'image/svg+xml' || /\.svg$/i.test(f.name || '')) malas.push(nombre + ' es un SVG, y esos no se aceptan porque pueden llevar código dentro. Mándala como PNG o JPG (una captura de pantalla sirve).');
+      if (esAudio(f)) {
+        if (f.size > MAX_AUDIO) malas.push(nombre + ' pesa ' + mb(f.size) + ' y el máximo es 25 MB por audio.');
+        else if (pendientes.length >= MAX_POR_MENSAJE) malas.push('Caben ' + MAX_POR_MENSAJE + ' adjuntos por mensaje; ' + nombre + ' se quedó fuera.');
+        else pendientes.push({ archivo: f, url: null, audio: true });
+      } else if (f.type === 'image/svg+xml' || /\.svg$/i.test(f.name || '')) malas.push(nombre + ' es un SVG, y esos no se aceptan porque pueden llevar código dentro. Mándala como PNG o JPG (una captura de pantalla sirve).');
       // Sin tipo (pasa al soltar desde algunos programas) decide el servidor, por dentro.
-      else if (f.type && !TIPOS_IMG.includes(f.type)) malas.push(nombre + ' no es una imagen que Claude pueda ver: sirven PNG, JPG, WebP o GIF.');
+      else if (f.type && !TIPOS_IMG.includes(f.type)) malas.push(nombre + ' no es una imagen que Claude pueda ver ni un audio: sirven PNG, JPG, WebP o GIF, y notas de voz, mp3, m4a, ogg o wav.');
       else if (f.size > MAX_IMG) malas.push(nombre + ' pesa ' + mb(f.size) + ' y el máximo es 10 MB por imagen.');
-      else if (pendientes.length >= MAX_POR_MENSAJE) malas.push('Caben ' + MAX_POR_MENSAJE + ' imágenes por mensaje; ' + nombre + ' se quedó fuera.');
+      else if (pendientes.length >= MAX_POR_MENSAJE) malas.push('Caben ' + MAX_POR_MENSAJE + ' adjuntos por mensaje; ' + nombre + ' se quedó fuera.');
       else pendientes.push({ archivo: f, url: URL.createObjectURL(f) });
     }
     avisoAdjunto(malas);
@@ -358,10 +370,27 @@
   async function subirImagen(f) {
     const r = await fetch(BASE + '/api/adjunto', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: f });
     const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error('«' + (f.name || 'la imagen') + '»: ' + (j.error || 'HTTP ' + r.status));
-    return j.nombre;
+    if (!r.ok) throw new Error('«' + (f.name || 'el archivo') + '»: ' + (j.error || 'HTTP ' + r.status));
+    return j;
   }
-  function pintarFotos(m, nombres) {
+  function pintarFotos(m, nombres, transcritos) {
+    const audios = nombres.filter((n) => ES_AUDIO_NOMBRE.test(n));
+    if (audios.length) {
+      const caja = document.createElement('div'); caja.className = 'audios';
+      for (const n of audios) {
+        const a = document.createElement('audio'); a.controls = true; a.preload = 'none'; a.src = BASE + '/adjuntos/' + encodeURIComponent(n);
+        caja.appendChild(a);
+        const t = transcritos && transcritos[n];
+        const d = document.createElement('details'); const s = document.createElement('summary');
+        s.textContent = t ? 'Lo que entendí' : 'No se pudo pasar a texto';
+        d.appendChild(s);
+        if (t) { const p = document.createElement('p'); p.textContent = t; d.appendChild(p); }
+        caja.appendChild(d);
+      }
+      m.insertBefore(caja, $('.cuando', m));
+    }
+    nombres = nombres.filter((n) => !ES_AUDIO_NOMBRE.test(n));
+    if (!nombres.length) return;
     const fila = document.createElement('div'); fila.className = 'fotos';
     for (const n of nombres) {
       const a = document.createElement('a'); a.href = BASE + '/adjuntos/' + encodeURIComponent(n); a.target = '_blank'; a.rel = 'noopener';
@@ -372,30 +401,39 @@
     m.insertBefore(fila, $('.cuando', m));
   }
 
-  async function mandar(texto) {
+  async function mandar(texto, extra) {
+    extra = extra || {};
     // Enter no mira si el botón está apagado: subir imágenes tarda, y un
     // segundo Enter mandaba el mensaje (y gastaba un turno) dos veces.
     if (enviando) return;
     texto = (texto || '').trim(); if (!texto && !pendientes.length) return;
     const boton = $('#mandar'); boton.disabled = true;
     // Lo que se manda es lo que había al pulsar; lo que pegue mientras, se queda.
-    const lote = pendientes.slice();
+    // El modo voz manda sólo lo dicho: lo que haya en la caja (escondida) se queda.
+    const lote = extra.voz ? [] : pendientes.slice();
     enviando = true; pintarPendientes();
     try {
       for (const [i, x] of lote.entries()) {
         // Una ya subida no se vuelve a subir al reintentar.
-        if (!x.nombre) { if (lote.length > 1) avisoEstado('Subiendo imagen ' + (i + 1) + ' de ' + lote.length + '…'); x.nombre = await subirImagen(x.archivo); }
+        if (!x.nombre) {
+          if (x.audio) avisoEstado('Pasando a texto el audio' + (lote.length > 1 ? ' (' + (i + 1) + ' de ' + lote.length + ')' : '') + '… puede tardar un poco.');
+          else if (lote.length > 1) avisoEstado('Subiendo adjunto ' + (i + 1) + ' de ' + lote.length + '…');
+          const j = await subirImagen(x.archivo);
+          x.nombre = j.nombre;
+          if (j.audio && j.error) fugaz('El audio va, pero no se pudo pasar a texto (' + j.error + '): Claude te preguntará qué dice.');
+        }
       }
-      const datos = contestando ? { texto, tarjeta: contestando.n } : { texto };
+      const datos = contestando && !extra.voz ? { texto, tarjeta: contestando.n } : { texto };
+      if (extra.voz) { datos.voz = true; datos.dictado = true; } else if (dictadoEnCaja) datos.dictado = true;
       if (lote.length) datos.adjuntos = lote.map((x) => x.nombre);
       await api('/api/mensaje', datos);
-      contestando = null; $('#contestando').hidden = true;
-      $('#caja').value = '';
-      for (const x of lote) { URL.revokeObjectURL(x.url); pendientes.splice(pendientes.indexOf(x), 1); }
+      if (!extra.voz) { contestando = null; $('#contestando').hidden = true; $('#caja').value = ''; dictadoEnCaja = false; }
+      for (const x of lote) { if (x.url) URL.revokeObjectURL(x.url); pendientes.splice(pendientes.indexOf(x), 1); }
       avisoAdjunto([]);
       await sondear();
       alFinal();
-    } catch (e) { fugaz('No se pudo mandar: ' + e.message); avisoAdjunto(['No se pudo mandar: ' + e.message]); }
+      return true;
+    } catch (e) { fugaz('No se pudo mandar: ' + e.message); avisoAdjunto(['No se pudo mandar: ' + e.message]); return false; }
     finally { enviando = false; boton.disabled = false; avisoEstado(''); pintarPendientes(); }
   }
   // El «Subiendo 2 de 3…» usa la misma línea que los avisos; al acabar se
@@ -406,7 +444,228 @@
     else if (a.classList.contains('subiendo')) avisoAdjunto([]);
   }
   $('#mandar').onclick = () => mandar($('#caja').value);
+  // Lo que se escribe a mano después de dictar sigue siendo dictado: la marca
+  // sólo se quita al vaciar la caja.
+  $('#caja').addEventListener('input', () => { if (!$('#caja').value.trim()) dictadoEnCaja = false; });
   $('#caja').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); mandar($('#caja').value); } });
+
+  // ── la voz (C-0525): dictar a la caja y el modo voz, como en el chat del
+  // secretario del hub. Graba `HubGrabar` (grabar.js, copiado del hub) y pasa
+  // a texto el Whisper del hub, por el servidor del estudio: nada sale de la
+  // máquina. Lo que lee en alto, sólo con una voz de este aparato. ──
+  let dictadoEnCaja = false;
+  let voz = { puede: false, hub: false, motivo: null };
+  async function estadoVoz(fresco) {
+    try {
+      const r = await fetch('/api/voz/estado' + (fresco ? '?fresco=1' : ''), { cache: 'no-store' });
+      voz = await r.json();
+    } catch (e) { /* sin estudio no hay nada que dictar */ }
+    const hay = !!voz.hub && !!window.HubGrabar && HubGrabar.puede();
+    $('#dictar').hidden = !hay; $('#modo-voz').hidden = !hay;
+    return voz;
+  }
+  async function vozLista() {
+    if (!voz.puede) await estadoVoz(true);
+    if (!voz.puede) { fugaz(voz.motivo || 'La voz no está disponible aquí.'); return false; }
+    return true;
+  }
+  const alturaCaja = () => $('#caja').dispatchEvent(new Event('input'));
+
+  let tomaDictado = null, abriendoDictado = false;
+  $('#dictar').onclick = async () => {
+    const b = $('#dictar');
+    if (tomaDictado) {
+      const toma = tomaDictado; tomaDictado = null; HubGrabar.marcar(b, null);
+      const audio = await toma.parar();
+      if (audio) dictarAudio(audio); else fugaz('No se grabó nada.');
+      return;
+    }
+    if (abriendoDictado || b.classList.contains('pensando')) return;
+    abriendoDictado = true;
+    try {
+      if (!(await vozLista())) return;
+      HubGrabar.calentar();
+      tomaDictado = await HubGrabar.grabar({ restricciones: HubGrabar.RESTRICCIONES.llano });
+      HubGrabar.marcar(b, tomaDictado);
+    } catch (e) { fugaz('No se pudo usar el micrófono: ' + e.message); }
+    finally { abriendoDictado = false; }
+  };
+  async function dictarAudio(audio) {
+    const b = $('#dictar'); b.classList.add('pensando'); avisoEstado('Pasando a texto lo que dijiste…');
+    try {
+      const j = await HubGrabar.subir(audio, { url: '/api/voz' });
+      if (j && j.ok && j.texto) {
+        const caja = $('#caja');
+        caja.value = (caja.value.trim() ? caja.value.replace(/\s*$/, ' ') : '') + j.texto;
+        dictadoEnCaja = true; alturaCaja(); caja.focus();
+      } else if (j && j.nada) fugaz('No se oyó nada: prueba otra vez, un poco más cerca del micrófono.');
+      else fugaz('No se pudo pasar a texto: ' + ((j && j.error) || 'error desconocido'));
+    } finally { b.classList.remove('pensando'); avisoEstado(''); }
+  }
+
+  // El modo voz: escucha → se calla → lo pasa a texto → lo manda → lee lo que
+  // Claude contesta → vuelve a escuchar. Las tarjetas no se leen: se avisa.
+  // `vuelta` cambia con cada escucha, pausa o salida: lo que vuelve de un
+  // `await` de una vuelta vieja se tira (y suelta su micrófono) en vez de
+  // pisar a la nueva. Es la guarda del secretario contra dos escuchas (C-0427).
+  const V = { activo: false, pausa: false, toma: null, cortar: null, cola: [], hablando: false, vuelta: 0,
+              esperando: false, vioTrabajar: false, respondio: false, desde: 0, sinVozDicho: false };
+  function faseVoz(f, texto) { $('#panel-voz').dataset.fase = f; $('#voz-estado').textContent = texto; }
+  const recorta = (t) => (t.length > 70 ? t.slice(0, 68) + '…' : t);
+
+  async function entrarVoz() {
+    if (!(await vozLista())) return;
+    if (tomaDictado) { const t = tomaDictado; tomaDictado = null; HubGrabar.marcar($('#dictar'), null); t.descartar(); }
+    Object.assign(V, { activo: true, pausa: false, cola: [], esperando: false, desde: ultimoN, sinVozDicho: false });
+    if ('speechSynthesis' in window) speechSynthesis.getVoices();
+    $('#escribir').hidden = true; $('#panel-voz').hidden = false; $('#voz-pausa').textContent = 'Pausar';
+    escuchar();
+  }
+  function callarTodo() {
+    V.vuelta++;
+    V.cola = []; V.hablando = false;
+    if ('speechSynthesis' in window) speechSynthesis.cancel();
+    if (V.cortar) V.cortar('fuera');
+    else if (V.toma) { V.toma.descartar(); V.toma = null; }
+  }
+  function salirVoz() {
+    V.activo = false; callarTodo();
+    $('#panel-voz').hidden = true; $('#escribir').hidden = false; faseVoz('', '');
+  }
+  function pausarVoz() {
+    V.pausa = !V.pausa;
+    $('#voz-pausa').textContent = V.pausa ? 'Seguir' : 'Pausar';
+    if (V.pausa) { callarTodo(); faseVoz('pausa', 'En pausa. Pulsa «Seguir» cuando quieras.'); }
+    else if (!V.esperando) escuchar();
+    else faseVoz('pensando', 'Claude está trabajando…');
+  }
+  $('#modo-voz').onclick = entrarVoz;
+  $('#voz-salir').onclick = salirVoz;
+  $('#voz-pausa').onclick = pausarVoz;
+  $('#orbe-voz').onclick = () => {
+    if (!V.activo) return;
+    if (V.pausa) return pausarVoz();
+    if (V.hablando || V.cola.length) { callarTodo(); V.esperando = false; return escuchar(); }   // interrumpir
+    if (V.cortar) V.cortar('hablo');                                                          // mandar ya
+  };
+
+  async function escuchar() {
+    if (!V.activo || V.pausa) return;
+    const mia = ++V.vuelta;
+    const vigente = () => mia === V.vuelta && V.activo && !V.pausa;
+    if (V.cortar) V.cortar('fuera');
+    if (V.toma) { V.toma.descartar(); V.toma = null; }
+    faseVoz('escuchando', 'Te escucho…');
+    HubGrabar.calentar();
+    let toma;
+    try { toma = await HubGrabar.grabar({ restricciones: HubGrabar.RESTRICCIONES.conversacion }); }
+    catch (e) {
+      if (!vigente()) return;
+      V.pausa = true; $('#voz-pausa').textContent = 'Seguir'; faseVoz('pausa', 'No se pudo usar el micrófono: ' + e.message); return;
+    }
+    if (!vigente()) { toma.descartar(); return; }
+    V.toma = toma;
+    const motivo = await esperarSilencio(toma);
+    if (V.toma === toma) V.toma = null;
+    if (motivo !== 'hablo' || !vigente()) { toma.descartar(); if (motivo === 'nada' && vigente()) escuchar(); return; }
+    const audio = await toma.parar();
+    if (!vigente()) return;
+    if (!audio) return escuchar();
+    faseVoz('transcribiendo', 'Pasando a texto…');
+    const j = await HubGrabar.subir(audio, { url: '/api/voz' });
+    if (!vigente()) return;   // pausó o salió mientras tanto: no se manda nada
+    if (!j || !j.ok) {
+      if (j && j.nada) return escuchar();
+      V.pausa = true; $('#voz-pausa').textContent = 'Seguir';
+      return faseVoz('pausa', 'No se pudo pasar a texto: ' + ((j && j.error) || 'error desconocido'));
+    }
+    Object.assign(V, { esperando: true, vioTrabajar: false, respondio: false, desde: ultimoN });
+    faseVoz('pensando', '«' + recorta(j.texto) + '» · Claude está pensando…');
+    // Si se está mandando otra cosa (un audio que se pasa a texto), se espera
+    // a que acabe: `mandar` no manda dos a la vez y lo dicho se perdería.
+    for (let i = 0; enviando && i < 600; i++) await new Promise((r) => setTimeout(r, 500));
+    if (!(await mandar(j.texto, { voz: true }))) { V.esperando = false; V.pausa = true; $('#voz-pausa').textContent = 'Seguir'; faseVoz('pausa', 'No se pudo mandar. Pulsa «Seguir» para intentarlo otra vez.'); }
+  }
+
+  // Cuándo se calló: el volumen por encima del ruido de fondo (medido el
+  // primer medio segundo) y luego 1,4 s por debajo. Sin hablar en un minuto,
+  // se vuelve a empezar para no guardar un audio de silencio.
+  function esperarSilencio(toma) {
+    return new Promise((listo) => {
+      let ctx;
+      try { ctx = new (window.AudioContext || window.webkitAudioContext)(); }
+      catch (e) { const cortar = (m) => { if (V.cortar === cortar) V.cortar = null; listo(m); }; V.cortar = cortar; faseVoz('escuchando', 'Te escucho… toca el círculo cuando acabes.'); return; }
+      const an = ctx.createAnalyser(); an.fftSize = 1024;
+      ctx.createMediaStreamSource(toma.flujo).connect(an);
+      const buf = new Float32Array(an.fftSize);
+      const t0 = Date.now(); let fondo = 0, hablo = false, ultimaVoz = 0;
+      const reloj = setInterval(() => {
+        an.getFloatTimeDomainData(buf);
+        let suma = 0; for (const x of buf) suma += x * x;
+        const rms = Math.sqrt(suma / buf.length), ahora = Date.now();
+        if (ahora - t0 < 500) { fondo = Math.max(fondo, rms); return; }
+        if (rms > Math.max(0.015, fondo * 2.5)) {
+          if (!hablo) { hablo = true; faseVoz('escuchando', 'Te escucho… cuando te calles, se lo mando.'); }
+          ultimaVoz = ahora;
+        }
+        if (hablo && ahora - ultimaVoz > 1400) cortar('hablo');
+        else if (!hablo && ahora - t0 > 60000) cortar('nada');
+        else if (ahora - t0 > 180000) cortar('hablo');
+      }, 100);
+      const cortar = (m) => { clearInterval(reloj); ctx.close().catch(() => {}); if (V.cortar === cortar) V.cortar = null; listo(m); };
+      V.cortar = cortar;
+    });
+  }
+
+  // Lo que se lee: sin markdown, sin enlaces ni código, y en frases (una
+  // frase muy larga el navegador la corta a medias).
+  function paraOir(t) {
+    return String(t || '')
+      .replace(/```[\s\S]*?```/g, ' Te dejo el código escrito en el chat. ')
+      .replace(/`([^`]+)`/g, '$1')
+      .replace(/https?:\/\/\S+/g, 'un enlace')
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+      .replace(/[*_#>|~]+/g, ' ')
+      .replace(/\p{Extended_Pictographic}/gu, '')
+      .replace(/\s+/g, ' ').trim();
+  }
+  function vozDeAqui() {
+    const vs = speechSynthesis.getVoices().filter((v) => v.localService && /^es/i.test(v.lang));
+    return vs.find((v) => v.default) || vs[0] || null;
+  }
+  function decir(texto) {
+    const t = paraOir(texto);
+    if (!t || !('speechSynthesis' in window)) return;
+    if (!vozDeAqui()) {
+      if (!V.sinVozDicho) { V.sinVozDicho = true; fugaz('Este aparato no tiene una voz en español: te lo dejo escrito en el chat.'); }
+      return;
+    }
+    V.cola.push(...(t.match(/[^.!?…]+[.!?…]*\s*/g) || [t]).map((x) => x.trim()).filter(Boolean));
+    hablarSiguiente();
+  }
+  function hablarSiguiente() {
+    if (V.hablando || !V.cola.length || !V.activo || V.pausa) return;
+    const v = vozDeAqui();
+    const u = new SpeechSynthesisUtterance(V.cola.shift());
+    if (v) { u.voice = v; u.lang = v.lang; }
+    V.hablando = true; faseVoz('hablando', 'Claude te contesta… toca el círculo para interrumpir.');
+    u.onend = u.onerror = () => { V.hablando = false; if (V.cola.length) hablarSiguiente(); else revisarFinVoz(); };
+    speechSynthesis.speak(u);
+  }
+  const TARJETAS = ['revisa', 'decide', 'elige', 'servidor', 'valor', 'confirmar', 'copias', 'publicada'];
+  function vozOyeEvento(ev) {
+    if (!V.activo || ev.n <= V.desde || ev.quien === 'tu') return;
+    if (ev.quien === 'claude' && ev.tipo === 'texto') { V.respondio = true; decir(ev.texto); }
+    else if (TARJETAS.includes(ev.tipo)) { V.respondio = true; decir('Te dejé algo para revisar en el chat.'); }
+    else if (ev.tipo === 'aviso' && ev.permiso) decir('Claude te pide un permiso: míralo en el chat.');
+  }
+  function revisarFinVoz() {
+    if (!V.activo || V.pausa || V.hablando || V.cola.length || !V.esperando || !estado) return;
+    if (estado.trabajando) { V.vioTrabajar = true; if (!V.hablando) faseVoz('pensando', estado.rotulo ? estado.rotulo + '…' : 'Claude está trabajando…'); return; }
+    if ((V.vioTrabajar || V.respondio) && !estado.en_cola) { V.esperando = false; escuchar(); }
+  }
+  estadoVoz(false);
+  setInterval(() => { if (!V.activo) estadoVoz(false); }, 60000);
 
   // ── «Revisar →»: a la página, y que lata lo que cambió ──
   function llevar(pagina, foco) {
@@ -1114,6 +1373,7 @@
       for (const ev of evs) { if (ev.n > ultimoN) { pintar(ev); ultimoN = ev.n; } }
       estado = await api('/api/estado');
       aplicarEstado();
+      revisarFinVoz();
       if (evs.length && (abajo || !primeraCargaHecha)) alFinal();
       primeraCargaHecha = true;
     } catch (err) {
