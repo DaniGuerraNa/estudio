@@ -1,6 +1,6 @@
 # Cambios del kit estudio
 
-## 0.10.1 — 2026-11-29
+## 0.11 — 2026-11-29
 
 - **Consultar internet, con un botón.** Cuando Claude quiere leer una página
   o una API pública (un mapa, una tarifa), el estudio te lo pide con
