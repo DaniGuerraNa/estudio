@@ -476,6 +476,15 @@ class TestSeguridad(ConServidor):
         self.assertIn("window.ESTUDIO_PAGINA", cuerpo)   # y componentes.js
         self.assertLess(cuerpo.index("<style>"), cuerpo.index("</head>"))
 
+    def test_toda_caja_de_fondo_blanco_fijo_lleva_su_propio_color_de_texto(self):
+        # En tema oscuro el texto heredado es claro: un fondo #fff sin su color
+        # dejaba blanco sobre blanco en cuanto Claude usaba .campo fuera del teléfono.
+        import re
+        css = (estudio.ESTATICOS / "componentes.css").read_text(encoding="utf-8")
+        for selector, cuerpo in re.findall(r"([^{}]+)\{([^}]*)\}", css):
+            if re.search(r"background:\s*(#fff\b|#ffffff\b|white\b)", cuerpo):
+                self.assertRegex(cuerpo, r"(^|;)\s*color:", selector.strip())
+
     def test_salud_y_proyectos_no_dan_rutas_ni_conversacion(self):
         self.mandar("mi idea secreta")
         self.esperar_fin_de_turno()
