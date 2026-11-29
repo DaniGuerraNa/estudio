@@ -51,7 +51,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 import servidores
 
-VERSION = "0.11"
+VERSION = "0.12"
 ESTE = Path(__file__).resolve()
 KIT = ESTE.parent.parent
 ESTATICOS = ESTE.parent / "estudio"

@@ -1,5 +1,12 @@
 # Cambios del kit estudio
 
+## 0.12 — 2026-11-29
+
+- **En tema oscuro ya se lee todo.** Algunas cajas de las páginas (las de
+  datos y plantillas, por ejemplo) salían blancas con el texto casi blanco.
+  Ahora llevan su propio color de texto, y Claude escribe sus estilos con los
+  colores del estudio, que cambian con el tema.
+
 ## 0.11 — 2026-11-29
 
 - **Consultar internet, con un botón.** Cuando Claude quiere leer una página
