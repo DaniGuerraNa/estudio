@@ -5,6 +5,7 @@ un `claude` falso: lo que se prueba es lo que verá quien lo use, no un doble.
 import fcntl
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -42,6 +43,15 @@ def esperar(condicion, segundos=15.0, cada=0.1):
             return valor
         time.sleep(cada)
     raise AssertionError("no pasó a tiempo")
+
+
+class VersionTest(unittest.TestCase):
+    def test_la_version_que_dice_el_estudio_es_la_de_su_kit_yml(self):
+        # La 0.14 salió con VERSION = "0.13": se instaló bien, pero el hub
+        # seguía viendo la 0.13 y pidiendo actualizar a quien ya lo había hecho.
+        kit = (Path(__file__).resolve().parent.parent / "kit.yml").read_text()
+        declarada = re.search(r'^version:\s*"?([0-9.]+)"?', kit, re.M).group(1)
+        self.assertEqual(estudio.VERSION, declarada)
 
 
 class Servidor:
