@@ -1,5 +1,11 @@
 # Cambios del kit estudio
 
+## 0.15 — 2026-12-01
+
+- **Arreglo: el estudio dice la versión que corre.** La 0.14 se instalaba
+  bien pero seguía presentándose como 0.13, y el hub volvía a ofrecer la
+  actualización a quien ya la tenía. Trae lo mismo que la 0.14.
+
 ## 0.14 — 2026-12-01
 
 - **El chat acepta cualquier archivo.** Además de imágenes y audios: un .md,

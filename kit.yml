@@ -10,7 +10,7 @@
 
 id: estudio
 nombre: Estudio — construir una aplicación con Claude, en visual
-version: "0.14"
+version: "0.15"
 descripcion: >
   Para que alguien que no es desarrolladora construya una aplicación con
   Claude Code en iteraciones muy visuales: reglas de alcance (una aplicación,
