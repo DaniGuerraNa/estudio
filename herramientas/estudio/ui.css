@@ -306,8 +306,20 @@ body.te-toca .estado-claude { color: var(--toca); }
 .adjuntos .quitar:hover { opacity: 1; }
 .aviso-adjunto { margin: 0 16px 8px; padding: 8px 11px; border-radius: var(--r-chico); background: var(--malo-suave); color: var(--malo); font-size: 13px; overflow-wrap: anywhere; }
 .aviso-adjunto.subiendo { background: var(--hundido); color: var(--texto-2); }
+.confirmar-adjunto { display: grid; gap: 8px; margin: 0 16px 8px; }
+.confirmar-adjunto .grande { padding: 9px 11px; border-radius: var(--r-chico); background: var(--hundido); color: var(--texto); font-size: 13px; overflow-wrap: anywhere; }
+.confirmar-adjunto .grande p { margin: 0 0 8px; }
+.confirmar-adjunto .grande .fila { display: flex; gap: 8px; flex-wrap: wrap; }
+.confirmar-adjunto .boton { font-size: 13px; padding: 6px 11px; }
+.centro-charla .confirmar-adjunto { margin-left: 28px; margin-right: 28px; }
 .charla-dentro.soltando .escribir { background: var(--acento-suave); }
 .charla-dentro.soltando .escribir textarea { border-color: var(--acento); }
+.msg .archivos { display: grid; gap: 4px; justify-items: end; margin-top: 6px; }
+.msg .archivos a { max-width: min(320px, 100%); padding: 6px 10px; border-radius: var(--r-chico); border: 1px solid var(--borde); background: var(--hundido); color: var(--texto); font-size: 12.5px; text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.msg .archivos a:hover { border-color: var(--texto-2); }
+.msg .archivos details { max-width: min(320px, 100%); font-size: 12.5px; color: var(--texto-2); }
+.msg .archivos summary { cursor: pointer; text-align: right; padding-right: 2px; }
+.msg .archivos details p { margin: 4px 0 0; padding: 6px 9px; border-radius: var(--r-chico); background: var(--hundido); color: var(--texto); }
 .msg .fotos { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; margin-top: 6px; }
 .msg .fotos a { display: block; border-radius: var(--r-chico); overflow: hidden; border: 1px solid var(--borde); background: var(--hundido); }
 .msg .fotos img { display: block; width: 120px; height: 120px; object-fit: cover; }

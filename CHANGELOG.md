@@ -1,5 +1,18 @@
 # Cambios del kit estudio
 
+## 0.14 — 2026-12-01
+
+- **El chat acepta cualquier archivo.** Además de imágenes y audios: un .md,
+  un .json, un .zip, un PDF, una hoja de cálculo, un vídeo… Claude los abre
+  (un .zip lo descomprime aparte, fuera de tu app) y sabe cómo se llamaban.
+  En el chat salen con su nombre y se pueden volver a bajar; nunca se abren
+  dentro del estudio.
+- **Vídeos.** Claude no los ve, pero lo que se oye se pasa a texto como un
+  audio (en vídeos de hasta 25 MB) y puedes leerlo en «Lo que se oye».
+- **Archivos grandes.** Desde 100 MB te pregunta antes de adjuntarlo, porque
+  subirlo tarda y ocupa disco; el máximo es 2 GB por archivo, y si el disco se
+  quedaría casi lleno te lo dice sin guardar nada.
+
 ## 0.13 — 2026-11-29
 
 - **Hablarle con la voz.** Junto a la caja del chat, un micrófono para

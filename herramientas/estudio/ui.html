@@ -142,9 +142,10 @@
     <div class="en-cola" id="en-cola" hidden></div>
     <div class="rapidas" id="rapidas"></div>
     <div class="contestando" id="contestando" hidden><span></span><button class="boton" id="dejar-contestar">✕</button></div>
-    <!-- Las imágenes y audios que va a mandar: pegados, soltados o elegidos con 📎. -->
+    <!-- Lo que va a mandar (imágenes, audios, cualquier archivo): pegado, soltado o elegido con 📎. -->
     <div class="adjuntos" id="adjuntos" hidden></div>
     <div class="aviso-adjunto" id="aviso-adjunto" role="alert" hidden></div>
+    <div class="confirmar-adjunto" id="confirmar-adjunto" hidden></div>
     <!-- El modo voz (C-0525): ocupa el sitio de la caja mientras dura, como en el secretario. -->
     <div class="panel-voz" id="panel-voz" data-fase="" hidden>
       <button type="button" class="orbe" id="orbe-voz" aria-label="Hablar o interrumpir" title="Tócalo para hablar ya o para interrumpir"></button>
@@ -153,8 +154,8 @@
       <button type="button" class="redondo" id="voz-salir" aria-label="Salir del modo voz" title="Salir del modo voz">✕</button>
     </div>
     <div class="escribir" id="escribir">
-      <input type="file" id="elegir-imagen" accept="image/png,image/jpeg,image/webp,image/gif,audio/*,.opus,.ogg,.oga,.m4a,.mp3,.wav,.webm" multiple hidden>
-      <button class="boton clip" id="adjuntar" type="button" aria-label="Adjuntar imágenes o audios" title="Adjuntar imágenes o audios (también puedes pegarlos o soltarlos aquí)">📎</button>
+      <input type="file" id="elegir-imagen" multiple hidden>
+      <button class="boton clip" id="adjuntar" type="button" aria-label="Adjuntar archivos" title="Adjuntar imágenes, audios o cualquier archivo (también puedes pegarlos o soltarlos aquí)">📎</button>
       <textarea id="caja" rows="1" placeholder="Escríbele a Claude…"></textarea>
       <button type="button" class="redondo mic" id="dictar" aria-label="Dictar" title="Dictar: habla y el texto aparece aquí para que lo revises" aria-pressed="false" hidden><span class="mic-reposo"><svg width="17" height="17" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><rect x="6.5" y="2" width="5" height="9" rx="2.5"/><path d="M3.8 8.6a5.2 5.2 0 0010.4 0M9 13.8V16"/></svg></span><span class="mic-graba"><svg width="17" height="17" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><rect x="4.5" y="4.5" width="9" height="9" rx="1.8"/></svg></span><span class="mic-seg" data-mic-seg aria-hidden="true"></span></button>
       <button type="button" class="redondo" id="modo-voz" aria-label="Modo voz" title="Modo voz: hablar con Claude sin tocar nada" hidden><svg width="17" height="17" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M3 7.5v3M6 5v8M9 3v12M12 5v8M15 7.5v3"/></svg></button>
