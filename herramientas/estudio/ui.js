@@ -103,7 +103,7 @@
       $('.burbuja', m).textContent = ev.texto;
       if (!ev.texto) $('.burbuja', m).remove();
       $('.cuando', m).textContent = 'Tú · ' + hora(ev.t) + (ev.donde ? ' · en «' + ev.donde + '»' : '');
-      if (Array.isArray(ev.adjuntos) && ev.adjuntos.length) pintarFotos(m, ev.adjuntos, ev.transcritos);
+      if (Array.isArray(ev.adjuntos) && ev.adjuntos.length) pintarFotos(m, ev.adjuntos, ev.transcritos, ev.originales);
       resolverServidor(ev.texto);
     } else if (ev.quien === 'sistema') {
       nuevoMsg('sistema').textContent = ev.texto;
@@ -296,13 +296,21 @@
   }
   $('#dejar-contestar').onclick = () => { contestando = null; $('#contestando').hidden = true; };
 
-  // ── imágenes y audios para Claude: pegar, soltar o 📎. Se suben al mandar, y el
-  // servidor los vuelve a mirar por dentro: esto sólo avisa antes. Un audio
-  // lo pasa a texto el hub al subirlo (C-0525): Claude no oye. ──
+  // ── lo que adjunta para Claude: pegar, soltar o 📎. Se sube al mandar, y el
+  // servidor lo vuelve a mirar por dentro: esto sólo avisa antes. Un audio o
+  // un vídeo lo pasa a texto el hub al subirlo (C-0525): Claude no oye ni ve
+  // vídeos. Cualquier otro archivo (un .md, un .zip, un PDF) va tal cual y
+  // Claude lo abre (C-0528). ──
   const TIPOS_IMG = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
-  const MAX_IMG = 10 * 1024 * 1024, MAX_AUDIO = 25 * 1024 * 1024, MAX_POR_MENSAJE = 6;
-  const esAudio = (f) => /^audio\//.test(f.type || '') || /\.(opus|ogg|oga|m4a|mp3|wav|webm|aac)$/i.test(f.name || '');
+  const MAX_POR_MENSAJE = 6;
+  // Desde 100 MB se pregunta antes (tarda); más de 2 GB no se sube de una vez.
+  const AVISO_ARCHIVO = 100 * 1024 * 1024, TOPE_ARCHIVO = 2 * 1024 * 1024 * 1024;
+  const esAudio = (f) => /^audio\//.test(f.type || '') || /\.(opus|ogg|oga|m4a|mp3|wav|aac)$/i.test(f.name || '');
+  const esImagen = (f) => TIPOS_IMG.includes(f.type) || (!f.type && /\.(png|jpe?g|webp|gif)$/i.test(f.name || ''));
+  const esVideo = (f) => /^video\//.test(f.type || '') || /\.(mp4|mov|m4v)$/i.test(f.name || '');
   const ES_AUDIO_NOMBRE = /\.(ogg|webm|wav|mp3|m4a)$/;
+  const ES_IMAGEN_NOMBRE = /\.(png|jpg|webp|gif)$/;
+  const ES_VIDEO_NOMBRE = /\.(mp4|mov|m4v)$/;
   const pendientes = [];   // { archivo, url, nombre }: `nombre`, cuando ya subió
   let enviando = false;
   const mb = (b) => (b / 1048576).toFixed(1).replace('.', ',') + ' MB';
@@ -314,9 +322,10 @@
     pendientes.forEach((x, i) => {
       const d = document.createElement('div'); d.className = 'adj';
       let img;
-      if (x.audio) {
+      if (x.audio || x.archivo_suelto) {
         d.classList.add('audio');
-        img = document.createElement('span'); img.textContent = '🎵 ' + (x.archivo.name || 'audio'); img.title = x.archivo.name || 'audio';
+        const icono = x.audio ? '🎵 ' : (x.video ? '🎬 ' : '📄 ');
+        img = document.createElement('span'); img.textContent = icono + (x.archivo.name || 'archivo'); img.title = x.archivo.name || 'archivo';
       } else { img = document.createElement('img'); img.src = x.url; img.alt = x.archivo.name || 'Imagen'; }
       const q = document.createElement('button'); q.type = 'button'; q.className = 'quitar'; q.textContent = '✕';
       q.setAttribute('aria-label', 'Quitar ' + (x.archivo.name || 'la imagen'));
@@ -329,19 +338,43 @@
     const malas = [];
     for (const f of archivos) {
       const nombre = '«' + (f.name || 'la imagen pegada') + '»';
-      if (esAudio(f)) {
-        if (f.size > MAX_AUDIO) malas.push(nombre + ' pesa ' + mb(f.size) + ' y el máximo es 25 MB por audio.');
-        else if (pendientes.length >= MAX_POR_MENSAJE) malas.push('Caben ' + MAX_POR_MENSAJE + ' adjuntos por mensaje; ' + nombre + ' se quedó fuera.');
-        else pendientes.push({ archivo: f, url: null, audio: true });
-      } else if (f.type === 'image/svg+xml' || /\.svg$/i.test(f.name || '')) malas.push(nombre + ' es un SVG, y esos no se aceptan porque pueden llevar código dentro. Mándala como PNG o JPG (una captura de pantalla sirve).');
-      // Sin tipo (pasa al soltar desde algunos programas) decide el servidor, por dentro.
-      else if (f.type && !TIPOS_IMG.includes(f.type)) malas.push(nombre + ' no es una imagen que Claude pueda ver ni un audio: sirven PNG, JPG, WebP o GIF, y notas de voz, mp3, m4a, ogg o wav.');
-      else if (f.size > MAX_IMG) malas.push(nombre + ' pesa ' + mb(f.size) + ' y el máximo es 10 MB por imagen.');
-      else if (pendientes.length >= MAX_POR_MENSAJE) malas.push('Caben ' + MAX_POR_MENSAJE + ' adjuntos por mensaje; ' + nombre + ' se quedó fuera.');
-      else pendientes.push({ archivo: f, url: URL.createObjectURL(f) });
+      if (pendientes.length >= MAX_POR_MENSAJE) malas.push('Caben ' + MAX_POR_MENSAJE + ' adjuntos por mensaje; ' + nombre + ' se quedó fuera.');
+      else if (f.size > TOPE_ARCHIVO) malas.push(nombre + ' pesa ' + mb(f.size) + ': más de 2 GB no se sube de una vez. Pártelo o comprímelo.');
+      else if (f.size > AVISO_ARCHIVO) pedirConfirmacion(f);
+      else pendientes.push(pendiente(f));
     }
     avisoAdjunto(malas);
     pintarPendientes();
+  }
+  // Un .md, un .zip, un PDF, un vídeo, un SVG: va tal cual y Claude lo abre.
+  // Nunca se pinta aquí: sólo se descarga (C-0528).
+  function pendiente(f) {
+    if (esAudio(f)) return { archivo: f, url: null, audio: true };
+    if (esImagen(f)) return { archivo: f, url: URL.createObjectURL(f) };
+    return { archivo: f, url: null, archivo_suelto: true, video: esVideo(f) };
+  }
+  /* Un archivo de más de 100 MB se adjunta, pero preguntando antes y diciendo
+   * lo que cuesta (lo pidió el dueño, C-0528). Sin ventana emergente: una
+   * tarjeta encima de la caja, con «Adjuntar igual» y «No». */
+  function pedirConfirmacion(f) {
+    const caja = $('#confirmar-adjunto');
+    const d = document.createElement('div'); d.className = 'grande';
+    const p = document.createElement('p');
+    p.textContent = '«' + (f.name || 'el archivo') + '» pesa ' + mb(f.size) + '. Subirlo puede tardar varios minutos ' +
+      '(no cierres la página mientras sube), ocupa ese espacio en el disco y a Claude le costará más trabajar con él' +
+      (esVideo(f) || esAudio(f) ? '; de algo tan grande no se pasa a texto lo que se oye (sólo hasta 25 MB)' : '') + '. ¿Lo adjunto igual?';
+    const fila = document.createElement('div'); fila.className = 'fila';
+    const si = document.createElement('button'); si.type = 'button'; si.className = 'boton'; si.textContent = 'Adjuntar igual';
+    const no = document.createElement('button'); no.type = 'button'; no.className = 'boton'; no.textContent = 'No';
+    const cerrar = () => { d.remove(); caja.hidden = !caja.children.length; };
+    si.onclick = () => {
+      cerrar();
+      if (pendientes.length >= MAX_POR_MENSAJE) { avisoAdjunto(['Caben ' + MAX_POR_MENSAJE + ' adjuntos por mensaje; «' + (f.name || 'el archivo') + '» se quedó fuera.']); return; }
+      pendientes.push(Object.assign(pendiente(f), { grande: true }));
+      pintarPendientes();
+    };
+    no.onclick = cerrar;
+    fila.append(si, no); d.append(p, fila); caja.appendChild(d); caja.hidden = false;
   }
   $('#adjuntar').onclick = () => $('#elegir-imagen').click();
   $('#elegir-imagen').onchange = (e) => { anadirImagenes([...e.target.files]); e.target.value = ''; };
@@ -368,12 +401,37 @@
   window.addEventListener('drop', (e) => { if (conArchivos(e)) e.preventDefault(); });
 
   async function subirImagen(f) {
-    const r = await fetch(BASE + '/api/adjunto', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: f });
+    // El nombre que traía va aparte: el cuerpo es el archivo en crudo.
+    const r = await fetch(BASE + '/api/adjunto?nombre=' + encodeURIComponent(f.name || ''),
+                          { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: f });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error('«' + (f.name || 'el archivo') + '»: ' + (j.error || 'HTTP ' + r.status));
     return j;
   }
-  function pintarFotos(m, nombres, transcritos) {
+  function pintarFotos(m, nombres, transcritos, originales) {
+    // Lo que no es imagen ni audio: un enlace para bajarlo con el nombre que
+    // traía, y de un vídeo, lo que se entendió (C-0528).
+    const sueltos = nombres.filter((n) => !ES_AUDIO_NOMBRE.test(n) && !ES_IMAGEN_NOMBRE.test(n));
+    if (sueltos.length) {
+      const caja = document.createElement('div'); caja.className = 'archivos';
+      for (const n of sueltos) {
+        const video = ES_VIDEO_NOMBRE.test(n);
+        const a = document.createElement('a'); a.href = BASE + '/adjuntos/' + encodeURIComponent(n);
+        a.textContent = (video ? '🎬 ' : '📄 ') + ((originales && originales[n]) || n);
+        a.setAttribute('download', (originales && originales[n]) || n);
+        caja.appendChild(a);
+        if (video) {
+          const t = transcritos && transcritos[n];
+          const d = document.createElement('details'); const s = document.createElement('summary');
+          s.textContent = t ? 'Lo que se oye' : 'No se pudo pasar a texto';
+          d.appendChild(s);
+          if (t) { const p = document.createElement('p'); p.textContent = t; d.appendChild(p); }
+          caja.appendChild(d);
+        }
+      }
+      m.insertBefore(caja, $('.cuando', m));
+    }
+    nombres = nombres.filter((n) => !sueltos.includes(n));
     const audios = nombres.filter((n) => ES_AUDIO_NOMBRE.test(n));
     if (audios.length) {
       const caja = document.createElement('div'); caja.className = 'audios';
@@ -416,11 +474,14 @@
       for (const [i, x] of lote.entries()) {
         // Una ya subida no se vuelve a subir al reintentar.
         if (!x.nombre) {
-          if (x.audio) avisoEstado('Pasando a texto el audio' + (lote.length > 1 ? ' (' + (i + 1) + ' de ' + lote.length + ')' : '') + '… puede tardar un poco.');
+          if (x.grande) avisoEstado('Subiendo «' + (x.archivo.name || 'el archivo') + '» (' + mb(x.archivo.size) + ')… puede tardar varios minutos; no cierres la página.');
+          else if (x.audio) avisoEstado('Pasando a texto el audio' + (lote.length > 1 ? ' (' + (i + 1) + ' de ' + lote.length + ')' : '') + '… puede tardar un poco.');
+          else if (x.video) avisoEstado('Subiendo el vídeo y pasando a texto lo que se oye… puede tardar un poco.');
           else if (lote.length > 1) avisoEstado('Subiendo adjunto ' + (i + 1) + ' de ' + lote.length + '…');
           const j = await subirImagen(x.archivo);
           x.nombre = j.nombre;
           if (j.audio && j.error) fugaz('El audio va, pero no se pudo pasar a texto (' + j.error + '): Claude te preguntará qué dice.');
+          if (j.video && j.error) fugaz('El vídeo va, pero no se pudo pasar a texto lo que se oye (' + j.error + ').');
         }
       }
       const datos = contestando && !extra.voz ? { texto, tarjeta: contestando.n } : { texto };

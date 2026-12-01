@@ -6,7 +6,8 @@ Python que lo tenga:
     python tests/navegador.py [carpeta-de-capturas]
 
 Recorre, a 1440, 1280 y 390 px: el inicio (las dos preguntas sin modelo),
-mandar un mensaje, pegar y soltar imágenes (un SVG se rechaza) y ver sus
+mandar un mensaje, pegar y soltar imágenes (un SVG entra como archivo, y
+uno de más de 100 MB pregunta antes) y ver sus
 miniaturas en el historial, una tarjeta «Revisar →» que lleva a la página y hace latir
 lo cambiado, contestar dentro de la página, la mudanza del chat y publicar
 dentro del chat (la tarjeta del servidor, su llave con «Copiar», comprobar,
@@ -444,6 +445,16 @@ PEGAR = """async ([tipo, nombre, evento]) => {
 }"""
 
 
+# Un archivo de 105 MB de verdad, soltado: sólo para ver la pregunta; no se sube.
+GRANDE = """([nombre, evento]) => {
+  const f = new File([new Uint8Array(105 * 1024 * 1024)], nombre, { type: 'application/zip' });
+  const dt = new DataTransfer(); dt.items.add(f);
+  const zona = document.querySelector('#charla-dentro');
+  zona.dispatchEvent(new DragEvent('dragover', { dataTransfer: dt, bubbles: true, cancelable: true }));
+  zona.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }));
+}"""
+
+
 def imagenes(fallos, ancho, pg, tmp, ruta, capturas):
     """Pegar una imagen, soltar otra, que un SVG se rechace en llano, mandar y
     ver las miniaturas en el historial; Claude recibe la ruta de cada una."""
@@ -451,17 +462,30 @@ def imagenes(fallos, ancho, pg, tmp, ruta, capturas):
     pg.wait_for_selector("#adjuntos .adj img")
     pg.evaluate(PEGAR, ["image/jpeg", "foto.jpg", "drop"])
     pg.wait_for_selector("#adjuntos .adj:nth-child(2)")
+    # Desde la 0.14 un SVG entra como archivo: en la fila, con su nombre y sin pintarse (C-0528).
     pg.evaluate(PEGAR, ["image/svg+xml", "logo.svg", "paste"])
-    aviso = pg.locator("#aviso-adjunto")
-    comprobar(fallos, ancho, aviso.is_visible() and "SVG" in aviso.inner_text(), "un SVG se rechaza y se dice por qué")
-    comprobar(fallos, ancho, pg.locator("#adjuntos .adj").count() == 2, "el SVG no entra en la fila")
+    comprobar(fallos, ancho, pg.locator("#adjuntos .adj").count() == 3, "el SVG entra en la fila")
+    comprobar(fallos, ancho, pg.locator("#adjuntos .adj").nth(2).locator("img").count() == 0
+              and "logo.svg" in pg.locator("#adjuntos .adj").nth(2).inner_text(), "el SVG va como archivo, sin pintarse")
     desborde(fallos, ancho, pg, "las imágenes por mandar")
     time.sleep(0.3); pg.screenshot(path=str(capturas / f"{ancho}-2b-imagenes-por-mandar.png"))
-    # La ✕ quita una; se vuelve a pegar para mandar dos.
+    # La ✕ quita uno.
     pg.locator("#adjuntos .adj .quitar").last.click()
-    comprobar(fallos, ancho, pg.locator("#adjuntos .adj").count() == 1, "la ✕ la quita")
-    pg.evaluate(PEGAR, ["image/jpeg", "foto.jpg", "drop"])
-    pg.wait_for_selector("#adjuntos .adj:nth-child(2)")
+    comprobar(fallos, ancho, pg.locator("#adjuntos .adj").count() == 2, "la ✕ lo quita")
+    # Más de 100 MB: pregunta antes, y «No» no lo adjunta.
+    pg.evaluate(GRANDE, ["copia.zip", "drop"])
+    tarjeta = pg.locator("#confirmar-adjunto .grande")
+    comprobar(fallos, ancho, tarjeta.count() == 1 and "tardar" in tarjeta.inner_text(), "uno de más de 100 MB pregunta y avisa de que tarda")
+    comprobar(fallos, ancho, pg.locator("#adjuntos .adj").count() == 2, "sin confirmar, no entra")
+    desborde(fallos, ancho, pg, "la pregunta de un archivo grande")
+    time.sleep(0.3); pg.screenshot(path=str(capturas / f"{ancho}-2b-archivo-grande.png"))
+    tarjeta.locator("button", has_text="No").click()
+    comprobar(fallos, ancho, pg.locator("#confirmar-adjunto").is_hidden() and pg.locator("#adjuntos .adj").count() == 2,
+              "«No» lo deja fuera")
+    pg.evaluate(GRANDE, ["copia.zip", "drop"])
+    pg.locator("#confirmar-adjunto button", has_text="Adjuntar igual").click()
+    comprobar(fallos, ancho, pg.locator("#adjuntos .adj").count() == 3, "«Adjuntar igual» lo pone en la fila")
+    pg.locator("#adjuntos .adj .quitar").last.click()
     antes = len((tmp / "falso.jsonl").read_text().splitlines()) if (tmp / "falso.jsonl").exists() else 0
     pg.fill("#caja", "Así quiero el color")
     pg.click("#mandar")
@@ -481,12 +505,14 @@ def imagenes(fallos, ancho, pg, tmp, ruta, capturas):
         if llamadas:
             break
         time.sleep(0.1)
-    pg.wait_for_selector(".msg.claude .burbuja:has-text('Te adjunto')", timeout=15000)
+    # El Claude falso repite la última línea de lo que recibe.
+    pg.wait_for_selector(".msg.claude .burbuja:has-text('fuera de git')", timeout=15000)
     pg.wait_for_selector("body.te-toca", timeout=15000)
     entrada = llamadas[-1]["stdin"] if llamadas else ""
     comprobar(fallos, ancho, "Te adjunto estas imágenes: estudio/adjuntos/" in entrada and "míralas con Read" in entrada,
               "Claude recibe la ruta de cada imagen")
-    guardadas = sorted(x.suffix for x in (ruta / "estudio/adjuntos").iterdir() if not x.name.startswith("."))
+    guardadas = sorted(x.suffix for x in (ruta / "estudio/adjuntos").iterdir()
+                       if not x.name.startswith(".") and x.suffix != ".json")
     comprobar(fallos, ancho, guardadas == [".jpg", ".png"], f"guardadas con su tipo de verdad ({guardadas})")
     desborde(fallos, ancho, pg, "las miniaturas del historial")
     time.sleep(0.3); pg.screenshot(path=str(capturas / f"{ancho}-2c-imagenes-mandadas.png"))
