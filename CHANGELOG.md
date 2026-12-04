@@ -1,5 +1,27 @@
 # Cambios del kit estudio
 
+## 0.16 — 2026-12-04
+
+### Qué tienes que hacer
+
+- Reiniciar el estudio para que cargue la versión nueva (en el hub, pantalla
+  Estudio, «Preparar con Claude», o `systemctl --user restart estudio`).
+
+### Qué cambia en lo que ya usabas
+
+- **Una instrucción larga ya no se corta a los 30 minutos.** Antes, cada
+  turno de Claude se paraba a la media hora aunque estuviera avanzando, y lo
+  que quedaba en la cola esperaba. Ahora puedes darle algo largo y dejarlo
+  trabajando: mientras Claude siga haciendo cosas (escribir, ejecutar
+  órdenes, consultar), no se corta.
+- **Sólo se corta si parece atascado**: cuando lleva 20 minutos sin dar
+  ninguna señal, o si un turno pasa de 8 horas seguidas, como seguro. El
+  aviso dice cuál de las dos cosas pasó («Claude llevaba 20 min sin dar
+  señales…» o «El turno pasó del máximo de 8 h…»), y «Retomar» lo continúa
+  como siempre.
+- Quien quiera otros valores: `ESTUDIO_SILENCIO_MIN` (minutos sin señales,
+  20) y `ESTUDIO_PLAZO_MIN` (tope del turno en minutos, ahora 480).
+
 ## 0.15 — 2026-12-01
 
 - **Arreglo: el estudio dice la versión que corre.** La 0.14 se instalaba
