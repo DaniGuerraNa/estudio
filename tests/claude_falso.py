@@ -5,6 +5,8 @@ result). Apunta en FALSO_LOG con qué argumentos y entorno lo llamaron.
 
 Palabras que cambian lo que hace, si van en el mensaje:
   LENTO    se queda esperando un minuto a mitad de turno (para matarlo)
+  GOTEO    trabaja 8 s dando señales cada medio segundo (un tool_use y su
+           tool_result, como una tarea larga que avanza)
   PERMISO  el resultado trae un permission_denials
   PIDE     igual, con una orden que se puede conceder (make build)
   INTERNET WebFetch negado tres veces y un curl con ; en la URL
@@ -63,6 +65,14 @@ if "PASOS" in entrada:
         time.sleep(3)
 if "LENTO" in entrada:
     time.sleep(60)
+if "GOTEO" in entrada:
+    for i in range(16):
+        time.sleep(0.5)
+        if i % 2:
+            emitir({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": f"g{i}", "content": "ok"}]}})
+        else:
+            emitir({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": f"g{i + 1}", "name": "Bash",
+                    "input": {"command": "make x", "description": f"paso {i // 2 + 1}"}}], "usage": uso}})
 if "TARJETA" in entrada:
     subprocess.run(shlex.split(os.environ["ESTUDIO_CLI"]) + ["tarjeta", "--tipo", "decide", "--titulo", "Cómo paga",
                                                            "--texto", "Te recomiendo efectivo", "--opcion", "Efectivo", "--opcion", "Tarjeta"], check=True)

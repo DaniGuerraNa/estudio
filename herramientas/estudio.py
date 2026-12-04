@@ -54,7 +54,7 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 import servidores
 
-VERSION = "0.15"
+VERSION = "0.16"
 ESTE = Path(__file__).resolve()
 KIT = ESTE.parent.parent
 ESTATICOS = ESTE.parent / "estudio"
@@ -222,7 +222,14 @@ ESTADOS_PUBLICACION = ("preparando", "publicada", "fallo", "quitada")
 #: Cuánto dura el permiso de su servidor tras su clic, si Claude no termina antes.
 PERMISO_SERVIDOR_HORAS = 2
 SERVIDOR_SH = KIT / "herramientas" / "servidor.sh"
-PLAZO_POR_OMISION_MIN = 30
+#: Un turno se corta por silencio, no por reloj: si `claude -p` lleva este
+#: tiempo sin escribir ni una línea de su stream-json, está atascado. Su
+#: herramienta Bash corta cada orden a los 10 min, así que 20 min sin nada
+#: no es una orden larga (una tarea larga que avanza sí se deja trabajar).
+SILENCIO_POR_OMISION_MIN = 20
+#: El tope absoluto de un turno, sólo de seguridad: una instrucción larga que
+#: avanza puede durar horas, y a los 30 min de antes se cortaba a medias.
+PLAZO_POR_OMISION_MIN = 8 * 60
 PLAZO_PUBLICAR_MIN = 60
 #: Lo que se le deja a `claude -p` para salir solo tras su `result`.
 SEGUNDOS_TRAS_RESULTADO = 5
@@ -1655,12 +1662,22 @@ class Atendedor:
         clave = str(p.ruta)
         self._cortes.pop(clave, None)
         self._procesos[clave] = proc
-        # Instalar Docker y construir en un servidor de 1 GB pasa de 30 min:
-        # con el permiso de su servidor abierto, el turno tiene una hora.
+        # Instalar Docker y construir en un servidor de 1 GB pasa de media
+        # hora: con el permiso de su servidor abierto, el tope nunca baja de
+        # una hora aunque `ESTUDIO_PLAZO_MIN` lo baje para todo lo demás.
         minutos = max(plazo_minutos(), PLAZO_PUBLICAR_MIN) if permiso_vigente(p) else plazo_minutos()
+        silencio = silencio_minutos()
         plazo = threading.Timer(minutos * 60, lambda: self.cortar(p, "plazo"))
         plazo.daemon = True
         plazo.start()
+        # Cada línea de stdout (también las de un subagente y los resultados
+        # de sus herramientas) es una señal de vida: la anota el bucle de
+        # abajo y el vigilante sólo corta si pasa `silencio` sin ninguna.
+        senal = {"ultima": time.monotonic()}
+        fin_vigilancia = threading.Event()
+        vigilante = threading.Thread(target=self._vigilar_silencio, args=(p, proc, senal, silencio * 60, fin_vigilancia),
+                                     daemon=True, name=f"silencio-{p.id}")
+        vigilante.start()
         p.cambiar(lambda e: e["turno"] and e["turno"].update(pid=proc.pid))
         errores: list[bytes] = []
         hilo_err = threading.Thread(target=lambda: errores.extend(proc.stderr), daemon=True)
@@ -1676,6 +1693,7 @@ class Atendedor:
         estado = {"rotulo": "Pensando", "tokens": None, "resultado": None, "textos": []}
         cierre = None
         for linea in proc.stdout:
+            senal["ultima"] = time.monotonic()
             try:
                 d = json.loads(linea)
             except json.JSONDecodeError:
@@ -1698,10 +1716,11 @@ class Atendedor:
         if cierre:
             cierre.cancel()
         plazo.cancel()
+        fin_vigilancia.set()
         hilo_err.join(timeout=2)
         self._procesos.pop(clave, None)
 
-        # Cortado por el estudio (apagado, «Parar», plazo): salga con 143,
+        # Cortado por el estudio (apagado, «Parar», silencio, plazo): salga con 143,
         # 130 o por la señal, el turno queda interrumpido con su mensaje. Nada
         # de «se detuvo» ni de sacar lo siguiente de la cola.
         motivo = self._cortes.pop(clave, None) or ("apagado" if self.parando else None)
@@ -1709,7 +1728,9 @@ class Atendedor:
             interrumpir(p, {
                 "apagado": "Se interrumpió: la PC se apagó o el estudio se reinició.",
                 "parar": "Lo paraste: el turno quedó a medias. «Retomar» lo continúa.",
-                "plazo": f"El turno pasó del plazo de {minutos:g} min y lo paré. «Retomar» lo continúa.",
+                "silencio": f"Claude llevaba {duracion(silencio)} sin dar señales y lo paré: parecía atascado. "
+                            "«Retomar» lo continúa.",
+                "plazo": f"El turno pasó del máximo de {duracion(minutos)} y lo paré. «Retomar» lo continúa.",
             }[motivo])
             return "cortado"
         if estado.get("sesion_perdida") and e.get("session_id"):
@@ -1734,6 +1755,16 @@ class Atendedor:
             pend = resolucion(p.eventos(), p.respuestas())[0]
             p.evento("sistema", "esperando",
                      texto="revisa lo que te dejé, o escríbeme aquí abajo." if pend else "contéstale a Claude aquí abajo.")
+
+    def _vigilar_silencio(self, p: Proyecto, proc: subprocess.Popen, senal: dict, segundos: float,
+                          fin: threading.Event) -> None:
+        """Corta el turno si `claude` pasa `segundos` sin escribir nada."""
+        while not fin.is_set() and proc.poll() is None:
+            falta = senal["ultima"] + segundos - time.monotonic()
+            if falta <= 0:
+                self.cortar(p, "silencio")
+                return
+            fin.wait(falta)
 
     @staticmethod
     def _cerrar_tras_resultado(proc: subprocess.Popen) -> None:
@@ -1888,11 +1919,29 @@ def compactar(p: Proyecto) -> None:
     encolar(p, {"id": None, "especial": "compactar", "texto": texto})
 
 
-def plazo_minutos() -> float:
+def _minutos_del_entorno(variable: str, omision: float) -> float:
     try:
-        return max(0.01, float(os.environ.get("ESTUDIO_PLAZO_MIN", PLAZO_POR_OMISION_MIN)))
+        return max(0.01, float(os.environ.get(variable, omision)))
     except ValueError:
-        return PLAZO_POR_OMISION_MIN
+        return omision
+
+
+def plazo_minutos() -> float:
+    """El tope absoluto de un turno, por reloj."""
+    return _minutos_del_entorno("ESTUDIO_PLAZO_MIN", PLAZO_POR_OMISION_MIN)
+
+
+def silencio_minutos() -> float:
+    """Cuánto puede callar `claude` antes de darlo por atascado."""
+    return _minutos_del_entorno("ESTUDIO_SILENCIO_MIN", SILENCIO_POR_OMISION_MIN)
+
+
+def duracion(minutos: float) -> str:
+    """«20 min», «8 h», «1 h 30 min»: como lo diría una persona."""
+    if minutos < 60:
+        return f"{minutos:g} min"
+    horas, resto = divmod(round(minutos), 60)
+    return f"{horas} h" + (f" {resto} min" if resto else "")
 
 
 def _matar_grupo(proc: subprocess.Popen) -> None:

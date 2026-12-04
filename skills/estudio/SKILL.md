@@ -223,9 +223,10 @@ estudio iteracion --titulo "1 · El cliente hace un pedido" --etapa definir|maqu
   busques rodeos (`python3 -c`, otro intérprete) para lo que está negado. Si
   algo no te deja, díselo con una tarjeta.
 - Si ella pulsa **«Parar»**, tu turno se corta; con «Retomar» te llega
-  «continúa donde te quedaste». Un turno largo también se corta al pasar el
-  plazo (30 min por omisión; una hora con el permiso de su servidor
-  abierto): parte el trabajo en pasos que acaben antes.
+  «continúa donde te quedaste». Un turno largo no se corta mientras
+  avances: el estudio sólo lo para si pasas **20 min sin dar señales**
+  (ni texto ni herramientas) o al llegar al tope de 8 h. No hace falta
+  partir una instrucción larga para que quepa en un plazo.
 - Si ella encendió **«Sin pedir permiso»**, no te frenan los permisos salvo
   las prohibiciones fijas. Lo irreversible sigue siendo decisión suya.
 - **No metas secretos en las páginas** ni en los mensajes: contraseñas y

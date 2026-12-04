@@ -60,8 +60,10 @@ estudio funciona sin el hub.**
 Variables: `ESTUDIO_PUERTO` (8795), `ESTUDIO_HOME` (registro de proyectos,
 `~/.local/share/estudio/`), `ESTUDIO_CLAUDE` (qué `claude` lanzar; si no, el
 del `PATH`), `ESTUDIO_USO` (dónde leer el uso semanal; por omisión
-`~/.claude/ultimo-uso.json`), `ESTUDIO_PLAZO_MIN` (plazo de un turno antes de
-cortarlo; 30, y al menos 60 con el permiso de su servidor abierto),
+`~/.claude/ultimo-uso.json`), `ESTUDIO_SILENCIO_MIN` (cuánto puede pasar
+Claude sin dar señales antes de cortar el turno; 20), `ESTUDIO_PLAZO_MIN`
+(tope absoluto de un turno; 480, es decir 8 h, y al menos 60 con el permiso
+de su servidor abierto),
 `ESTUDIO_SSH` (dónde están su `config` y sus llaves; por omisión `~/.ssh`:
 sólo para las pruebas, porque `ssh` no lee el de `$HOME`).
 
@@ -88,9 +90,14 @@ solo: necesita `ESTUDIO_PUERTO=<ese puerto>` en su entorno (en su servicio).
   apuntado igual. «Retomar» manda «continúa donde te quedaste» con
   `--resume` si el turno llegó a su `init`; si no, reenvía el mensaje
   cortado.
-- **«Parar»** en la cabecera del chat corta el turno, y un plazo (30 min)
-  corta los que se alargan: los dos lo dejan interrumpido, con su mensaje,
-  para «Retomar». Si `claude` no arranca, el mensaje queda igual para
+- **«Parar»** en la cabecera del chat corta el turno. Solo, el estudio corta
+  un turno cuando Claude lleva **20 min sin dar señales** (ninguna línea de
+  su `stream-json`: ni texto, ni herramienta, ni resultado, ni subagente; su
+  herramienta Bash corta cada orden a los 10 min, así que eso es estar
+  atascado) o cuando pasa del **tope de 8 h**. Una instrucción larga que
+  avanza no se corta: antes de la 0.16 había un plazo fijo de 30 min que la
+  dejaba a medias. Todos lo dejan interrumpido, con su mensaje y un aviso
+  que dice cuál de los cortes fue, para «Retomar». Si `claude` no arranca, el mensaje queda igual para
   «Retomar» y el aviso dice por qué. Un turno
   huérfano se reconoce por una marca en su entorno (`/proc/<pid>/environ`) y
   se para; un pid reutilizado por otro programa no se toca.
@@ -187,7 +194,7 @@ Dentro del diseño aprobado; cada una se puede deshacer.
    como las dos preguntas del inicio.
 6. **«Retomar» se ofrece hasta que ella hace algo**: pulsarlo o mandar un
    mensaje nuevo. La cola que quedó de antes del corte se atiende igual al
-   arrancar, pero no lo quita. Tras «Parar» o el plazo, la cola **no** se
+   arrancar, pero no lo quita. Tras «Parar» o un corte, la cola **no** se
    atiende sola: espera a lo próximo que mande.
 7. **Una tarjeta se da por contestada** si ella contesta en el chat o, si
    llevaba a una página, si después aprueba, elige o escribe en el «¿Así es?»

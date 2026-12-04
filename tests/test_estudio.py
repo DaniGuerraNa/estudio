@@ -300,7 +300,7 @@ class TestTurnos(ConServidor):
 
     def test_tras_el_resultado_el_turno_acaba_aunque_claude_siga_vivo(self):
         # 27-nov: con la app en segundo plano, `claude -p` se avisaba a sí mismo
-        # al morir la app y abría otro turno, en bucle, hasta el plazo de 30 min.
+        # al morir la app y abría otro turno, en bucle, hasta el plazo (entonces de 30 min).
         antes = time.monotonic()
         self.mandar("haz BUCLE")
         self.esperar_fin_de_turno()
@@ -309,7 +309,7 @@ class TestTurnos(ConServidor):
         self.assertFalse(any("ya la volví a encender" in x for x in textos), textos)
         self.assertFalse(self.estado()["interrumpido"])
         avisos = [e["texto"] for e in self.eventos() if e["tipo"] == "aviso"]
-        self.assertFalse(any("se detuvo" in a or "plazo" in a for a in avisos), avisos)
+        self.assertFalse(any("se detuvo" in a or "máximo" in a or "sin dar señales" in a for a in avisos), avisos)
 
     def test_is_error_da_un_aviso(self):
         self.mandar("haz ERROR")
@@ -423,13 +423,48 @@ class TestApagadoOrdenado(ConServidor):
 
 
 class TestCortes(ConServidor):
-    EXTRA = {"ESTUDIO_PLAZO_MIN": "0.03"}  # ~2 s
+    # El corte es por silencio, no por reloj (0.16): antes, a los 30 min, se
+    # cortaba igual una instrucción larga que iba avanzando.
+    EXTRA = {"ESTUDIO_SILENCIO_MIN": "0.03"}  # ~2 s
 
-    def test_el_plazo_corta_un_turno_largo_y_lo_deja_para_retomar(self):
+    def avisos_de_corte(self):
+        return [x.get("texto") or "" for x in self.eventos() if "lo paré" in (x.get("texto") or "")]
+
+    def test_un_turno_callado_se_corta_por_silencio_y_queda_para_retomar(self):
         self.mandar("algo LENTO")
         esperar(lambda: self.estado()["interrumpido"], segundos=20)
         self.assertFalse(self.estado()["trabajando"])
-        self.assertTrue(any("plazo" in (x.get("texto") or "") for x in self.eventos()))
+        self.assertIn("LENTO", self.proyecto.leer_estado()["interrumpido"]["texto"])
+        cortes = self.avisos_de_corte()
+        self.assertTrue(any("sin dar señales" in t and "Retomar" in t for t in cortes), cortes)
+        self.assertFalse(any("máximo" in t for t in cortes), cortes)
+
+    def test_un_turno_que_sigue_dando_senales_no_se_corta_aunque_pase_del_silencio(self):
+        # 8 s de trabajo con una línea cada medio segundo, contra ~2 s de silencio.
+        antes = time.monotonic()
+        self.mandar("tarea larga GOTEO")
+        self.esperar_fin_de_turno()
+        self.assertGreater(time.monotonic() - antes, 6)
+        self.assertFalse(self.estado()["interrumpido"])
+        self.assertEqual(self.avisos_de_corte(), [])
+        textos = [e.get("texto", "") for e in self.eventos() if e["tipo"] == "texto" and e["quien"] == "claude"]
+        self.assertTrue(any("Listo: tarea larga GOTEO" in t for t in textos), textos)
+
+    def test_el_tope_absoluto_corta_aunque_claude_siga_dando_senales(self):
+        self.srv.matar()
+        self.srv.extra = {"ESTUDIO_PLAZO_MIN": "0.04", "ESTUDIO_SILENCIO_MIN": "5"}  # ~2,4 s de tope
+        self.srv.arrancar()
+        self.mandar("tarea larga GOTEO")
+        esperar(lambda: self.estado()["interrumpido"], segundos=20)
+        self.assertFalse(self.estado()["trabajando"])
+        cortes = self.avisos_de_corte()
+        self.assertTrue(any("pasó del máximo" in t and "Retomar" in t for t in cortes), cortes)
+        self.assertFalse(any("sin dar señales" in t for t in cortes), cortes)
+
+    def test_los_cortes_se_dicen_en_minutos_y_horas_como_una_persona(self):
+        self.assertEqual(estudio.duracion(estudio.SILENCIO_POR_OMISION_MIN), "20 min")
+        self.assertEqual(estudio.duracion(estudio.PLAZO_POR_OMISION_MIN), "8 h")
+        self.assertEqual(estudio.duracion(90), "1 h 30 min")
 
     def test_parar_corta_el_turno_y_lo_deja_interrumpido(self):
         self.srv.matar()
