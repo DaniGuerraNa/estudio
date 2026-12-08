@@ -32,6 +32,13 @@ Tres piezas:
   memoria y el compose revisado, el `.env` escrito sin leerlo, el sitio en
   Caddy y quitarla—. En el servidor sólo hace falta root por SSH, Ubuntu
   22.04+ o Debian 12, git y python3.
+- **Subir los cambios a su repositorio, con su botón** (`herramientas/repo.py`,
+  0.17): «⬆️ Subir cambios al repo», en el bloque «Tu repositorio». Le enseña
+  qué se sube y a dónde, guarda lo que falte con un mensaje propuesto, pide
+  su sí y nunca sube a la fuerza; conecta el repositorio la primera vez y,
+  si tiene `gh`, entra en su GitHub con un código de un solo uso. Claude
+  sigue sin poder hacer `git push`: le señala el botón. Se recorre en un
+  navegador con `python tests/navegador_repo.py`.
 
 ## Cómo se usa
 

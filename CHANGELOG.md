@@ -1,5 +1,48 @@
 # Cambios del kit estudio
 
+## 0.17 — sin publicar
+
+### Qué tienes que hacer
+
+- Reiniciar el estudio para que cargue la versión nueva (en el hub, pantalla
+  Estudio, «Preparar con Claude», o `systemctl --user restart estudio`).
+- Para entrar en GitHub con un código desde el estudio hace falta `gh` (la
+  herramienta de GitHub) en la computadora. Sin ella, el botón funciona igual
+  si tu computadora ya sabe entrar en tu repositorio, y si no, te lo explica.
+
+### Nuevo
+
+- **«⬆️ Subir cambios al repo»**, tu botón para subir los cambios a tu
+  repositorio (GitHub u otro), en el bloque «Tu repositorio» de la columna
+  derecha (en el teléfono, encima del chat). Antes de subir te enseña a qué
+  repositorio y rama, cuántos cambios y cuáles, y espera tu «Sí, subir».
+- **Si hay cambios sin guardar**, te los enseña y los guarda con un mensaje
+  que te propone (lo puedes cambiar), o se lo pides a Claude con «Que Claude
+  lo guarde».
+- **La primera vez** te guía para crear tu repositorio en GitHub y te pide su
+  dirección; con eso queda conectado. Una dirección con una contraseña o un
+  token dentro no se acepta.
+- **Conectar tu GitHub con un código**: si tu computadora no puede entrar y
+  tiene `gh`, te da un código de un solo uso para pegarlo en GitHub. La
+  sesión la guarda `gh`; el estudio no guarda ninguna contraseña.
+- **Los fallos, en llano y con qué hacer**: el repositorio tiene cambios que
+  aquí no están (no se sube a la fuerza nunca), la rama está protegida, la
+  computadora no puede entrar en tu cuenta, tu cuenta no puede escribir ahí,
+  no encuentra el repositorio, no hay internet, un archivo demasiado grande.
+  Cada uno con «Que Claude me guíe», que se lo pide en el chat.
+- **No sube lo que parece una contraseña** (`.env`, llaves): en el
+  repositorio quedaría para siempre.
+
+### Qué cambia en lo que ya usabas
+
+- **Claude ya no te dice que no puede subir tus cambios.** Sigue sin poder
+  hacerlo él (es decisión tuya), pero ahora te dice dónde está tu botón. Si
+  lo intenta, el aviso del chat también te lo señala.
+- Para ayudarte cuando el botón no puede, Claude puede ahora traer y juntar
+  los cambios del repositorio (`git fetch`, `git pull --no-rebase`, `git
+  merge`) y crear una rama nueva (`git switch -c`). Todo en tu computadora:
+  subir sigue siendo tu clic.
+
 ## 0.16 — 2026-12-04
 
 ### Qué tienes que hacer

@@ -52,9 +52,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PurePosixPath
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
+import repo
 import servidores
 
-VERSION = "0.16"
+VERSION = "0.17"
 ESTE = Path(__file__).resolve()
 KIT = ESTE.parent.parent
 ESTATICOS = ESTE.parent / "estudio"
@@ -140,6 +141,12 @@ RESUMEN_PARA_COMPACTAR = "Resume en 10 líneas lo decidido hasta ahora y lo que 
 # se le pide; las reglas de alcance lo dicen así, sin prometer más.
 PERMITIDOS = [
     "Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git add:*)", "Bash(git commit:*)",
+    # Lo que le toca cuando el botón «Subir cambios al repo» no puede (0.17):
+    # traer y juntar lo que el repositorio tiene y aquí no, y dejar sus cambios
+    # en una rama nueva si la de siempre está protegida. Todo local o de sólo
+    # leer: subir sigue siendo su clic, y `git push` sigue negado.
+    "Bash(git fetch:*)", "Bash(git pull --no-rebase:*)", "Bash(git pull --ff-only:*)", "Bash(git merge:*)",
+    "Bash(git switch -c:*)",
     "Bash(ls:*)", "Bash(mkdir:*)",
     "Bash(python3 -m pytest:*)", "Bash(python3 manage.py:*)",
     "Bash(uv run pytest:*)", "Bash(uv sync:*)", "Bash(uv add:*)", "Bash(uv run python manage.py:*)",
@@ -1054,6 +1061,7 @@ def vista_estado(p: Proyecto) -> dict:
         "permiso_servidor": permiso_vigente(p),
         "sin_permisos": sin_permisos(),
         "copias": _vista_copias_segura(p),
+        "repo": repo.resumen(p.ruta),
     }
 
 
@@ -1393,6 +1401,8 @@ Cómo ejecutar órdenes aquí, para no frenarte con permisos: una orden por llam
 
 Publicar en su servidor se hace aquí, en este chat, con la skill `publicar-en-vps`. Si pide publicarla, pon la tarjeta del servidor con `{cli} servidor` (ahí agrega su servidor, pega su llave y lo comprueba) y espera a que pulse «Publicar en …»: su clic te abre el permiso de ese servidor, y te llega un mensaje del estudio con su alias. Sin ese mensaje no tienes permiso de entrar en ningún servidor: no lo pidas de otra forma. Con él, todo va por `bash {SERVIDOR_SH} <alias> <orden>`, una orden por llamada (ssh, scp, rsync y git push a pelo están negados siempre: el push lo hace `publicar`). Un dato que sólo tiene ella (la llave de un servicio de pagos, por ejemplo) se lo pides con `{cli} valor --clave CLAVE --texto "para qué es y dónde lo encuentra"`: lo pega en el chat y va directo a su servidor; tú no lo ves. Al empezar y al terminar, `{cli} publicacion --estado preparando|publicada|fallo|quitada [--url …]`. En local no hay .env que puedas leer ni escribir: la app arranca con valores de desarrollo por omisión y lo de verdad vive sólo en su servidor. Antes de preguntarle nada sobre publicar, `{cli} decisiones`: lo que ya contestó (dominio, copias, código) no se le vuelve a preguntar. Pregúntale con tarjeta (`tarjeta --tipo elige --clave dominio|copias|codigo`, con una opción «(Recomendada)») sólo lo que cuesta dinero o pide una cuenta suya; lo demás lo decides tú. Las copias de seguridad: `respaldo <app> programar` en su servidor, y `{cli} copias` pone la tarjeta donde elige dónde guardarlas fuera y conecta su Google Drive ella misma. Restaurar una copia o pasar al estudio la app que ya tenía piden su sí antes: `{cli} confirmar --que restaurar|adoptar --texto "…"`.
 
+Subir los cambios a su repositorio (git push) lo hace ella con su botón «⬆️ Subir cambios al repo», en el bloque «Tu repositorio» (columna de la derecha, debajo de «Publicar»; en el teléfono, encima del chat). Si te pide subirlos, no le digas que no puedes ni que no tienes permiso: guarda lo hecho en un commit con un mensaje que ella entienda y dile que pulse ese botón; el botón le enseña qué se sube y le pide su sí. Si el botón le explica un fallo y te pide ayuda: si el repositorio tiene cambios que aquí no están, tráelos y júntalos (`git pull --no-rebase`, y resuelve los choques); si la rama está protegida, deja sus cambios en una rama nueva (`git switch -c …`) para que la suba con el botón y explícale cómo pedir que se unan; si es la primera vez, el bloque le pide la dirección de su repositorio (que tú no conectas). Nunca subas a la fuerza ni le propongas hacerlo.
+
 Si una orden te sale sin permiso, no le pidas que edite .claude/settings.json ni nada de la computadora: el estudio le enseña la orden con un botón «Permitir», y si lo pulsa te llega un mensaje para que lo intentes otra vez. Dile en una línea qué orden es y para qué sirve, y espera. Pero el botón sólo sale para una orden simple (sin `;`, `&`, `|` ni redirecciones, aunque vayan dentro de comillas) y nunca para curl, wget, git, rm, sudo, ssh ni parecidas: con ésas no le prometas ningún botón, busca otra forma tú. Para consultar internet (una API pública, una página, un mapa) usa WebFetch o WebSearch, nunca curl ni wget: la primera vez el estudio le pide a ella permiso con un botón «Permitir», que vale para todo el proyecto. No repitas la misma petición negada una y otra vez: si se negó, espera a su permiso o cambia de camino."""
 
 
@@ -1497,6 +1507,10 @@ def aviso_de_permiso(d: dict) -> str:
         que = f"{verbo} {Path(str(entrada['file_path'])).name}"
     else:
         que = f"usar {herramienta}"
+    if herramienta == "Bash" and re.search(r"\bgit\b[^;&|\n]*?\bpush\b", str(entrada.get("command", ""))):
+        # Subir al repositorio lo decide ella, y tiene su botón (0.17).
+        return ("Claude quería subir tus cambios al repositorio (git push). Eso lo decides tú: cuando quieras, "
+                "pulsa «⬆️ Subir cambios al repo» en el bloque «Tu repositorio».")
     if herramienta in _HERRAMIENTAS_INTERNET:
         return ("Claude quiere consultar páginas de internet (sólo leerlas, no manda nada tuyo). "
                 "Si te parece bien, pulsa «Permitir»: vale para este proyecto y Claude sigue.")
@@ -2682,6 +2696,49 @@ def accion_copias(p: Proyecto, datos: dict) -> dict:
 
 # ── «sin pedir permiso»: un ajuste de la persona, para todos sus proyectos ──
 
+# ── subir los cambios a su repositorio (0.17): su botón, no la mano de Claude ──
+#
+# 🔴 Cada turno sigue negando `git push`. Esto lo llama sólo la web del
+# estudio, con su `Origin` (`_post`): sin él podría ser Claude fingiendo el
+# clic. Lo hace `repo.py`; aquí sólo se le da forma para la interfaz.
+
+def accion_repo(p: Proyecto, datos: dict) -> dict:
+    accion = datos.get("accion")
+    if accion == "mirar":
+        v = repo.mirar(p.ruta)
+        repo.olvidar_resumen(p.ruta)
+        it = (p.leer_estado().get("iteracion") or {}).get("titulo")
+        v["propuesta"] = repo.mensaje_propuesto(v.get("archivos") or [], it) if v.get("sin_guardar") else ""
+        v["trabajando"] = bool(p.leer_estado().get("turno"))
+        return v
+    if accion == "guardar":
+        # Mientras Claude trabaja, guardar a medias mezclaría lo suyo con lo de él.
+        if p.leer_estado().get("turno"):
+            raise ValueError("Claude está trabajando ahora: espera a que termine para guardar, así no se "
+                             "mezcla con lo que está haciendo.")
+        r = repo.guardar(p.ruta, str(datos.get("mensaje") or ""), identidad_git(p.ruta))
+        repo.olvidar_resumen(p.ruta)
+        return r
+    if accion == "conectar":
+        r = repo.conectar(p.ruta, str(datos.get("url") or ""))
+        repo.olvidar_resumen(p.ruta)
+        p.evento("sistema", "aviso", texto=f"🔗 Conectaste este proyecto a {r['donde']}.")
+        return r
+    if accion == "subir":
+        r = repo.subir(p.ruta)
+        repo.olvidar_resumen(p.ruta)
+        if r.get("ok") and r.get("subidos"):
+            n = r["subidos"]
+            p.evento("sistema", "aviso", texto=f"⬆️ Subiste {n} {'cambio' if n == 1 else 'cambios'} a {r['donde']} "
+                                               f"(rama {r['rama']}).")
+        return r
+    if accion == "github":
+        return repo.GITHUB.empezar()
+    if accion == "github_estado":
+        return repo.GITHUB.vista()
+    raise ValueError("No sé hacer eso con el repositorio")
+
+
 def ajustes_persona() -> dict:
     datos = leer_json(home() / "ajustes.json", {})
     return datos if isinstance(datos, dict) else {}
@@ -3093,7 +3150,7 @@ class Manejador(BaseHTTPRequestHandler):
         # 🔴 Lo que abre o usa el permiso de su servidor, o quita el de pedir
         # permiso, sólo desde la página del estudio: con `Origin` y el suyo.
         # Sin `Origin` podría ser una orden de Claude fingiendo el clic.
-        if (accion in ("publicar", "servidor", "valor", "copias") or "sin_permisos" in datos) and not self._origen_presente():
+        if (accion in ("publicar", "servidor", "valor", "copias", "repo") or "sin_permisos" in datos) and not self._origen_presente():
             return self._error(403, "Esto sólo se hace desde la página del estudio")
         if accion == "mensaje":
             tarjeta = datos.get("tarjeta")
@@ -3129,6 +3186,8 @@ class Manejador(BaseHTTPRequestHandler):
             return self._json(accion_servidor(p, datos))
         if accion == "copias":
             return self._json(accion_copias(p, datos))
+        if accion == "repo":
+            return self._json(accion_repo(p, datos))
         if accion == "valor":
             ev = poner_valor(p, int(datos.get("tarjeta") or 0), str(datos.get("valor") or ""))
             return self._json({"ok": True, "n": ev["n"]})

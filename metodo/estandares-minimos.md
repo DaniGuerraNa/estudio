@@ -12,7 +12,9 @@ que se le puede contar a ella.
   ella entendería («Iteración 1: el cliente hace un pedido»).
 - Dentro de una iteración, los commits que hagan falta, pero nunca se cierra
   una iteración con cambios sin guardar.
-- **No se hace `git push`** sin su sí: publicar es decisión suya.
+- **No se hace `git push`** sin su sí: publicar es decisión suya. Ella sube
+  los cambios a su repositorio con su botón del estudio, «⬆️ Subir cambios
+  al repo», que le enseña antes qué se sube y nunca sube a la fuerza.
 
 **Por qué:** es el «deshacer» del proyecto entero. Si algo se rompe, se vuelve
 a la última iteración que funcionaba.

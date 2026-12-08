@@ -207,8 +207,10 @@ iba, con el mismo permiso mientras dure.
   siempre directo a su servidor; nada de hacer que el servidor baje de
   GitHub. Si eligió GitHub (`decisiones`) y el proyecto aún no tiene
   remoto, dile en llano que hace falta su repositorio privado (es una cuenta
-  suya: si no lo tiene, cómo crearlo) y, con su dirección,
-  `git remote add origin <dirección>`; el siguiente `publicar` lo llena.
+  suya: si no lo tiene, cómo crearlo) y que pegue su dirección en el bloque
+  «Tu repositorio» del estudio («⬆️ Subir cambios al repo»): lo conecta él.
+  El siguiente `publicar` lo llena, y entre publicaciones ella puede subir
+  sus cambios con ese mismo botón.
 
 ### Publicar los cambios
 

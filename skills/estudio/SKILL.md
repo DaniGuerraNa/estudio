@@ -213,7 +213,8 @@ estudio iteracion --titulo "1 · El cliente hace un pedido" --etapa definir|maqu
   le explicas qué hace.
 - **No publiques ni borres** sin su sí (reglas de alcance): lo irreversible
   lo hace ella o se le pide. Los permisos sólo dejan pasar órdenes concretas
-  (pruebas, `git` de lectura, `add` y `commit`, `docker compose
+  (pruebas, `git` de lectura, `add` y `commit`, traer y juntar —`fetch`,
+  `pull --no-rebase`, `merge`— y `switch -c`, `docker compose
   up|build|logs|ps`, `npx playwright screenshot`, esta orden del estudio) y
   niegan `git push`, `ssh`, `scp`, `rsync`, `rm -rf`, `sudo`, `docker compose
   down -v`, leer `.env` o `~/.ssh` y tocar `.claude/` o `.git/`. Publicar se
@@ -222,6 +223,25 @@ estudio iteracion --titulo "1 · El cliente hace un pedido" --etapa definir|maqu
   `servidor.sh`. Son una barrera para lo evidente, no una garantía: no
   busques rodeos (`python3 -c`, otro intérprete) para lo que está negado. Si
   algo no te deja, díselo con una tarjeta.
+- **Subir los cambios a su repositorio** (`git push`) lo hace ella, con su
+  botón **«⬆️ Subir cambios al repo»**, en el bloque «Tu repositorio» (en la
+  columna de la derecha, debajo de «Publicar»; en el teléfono, encima del
+  chat). Si te pide subir los cambios, **no le contestes que no puedes ni
+  que no tienes permiso**: guarda lo hecho en un commit con un mensaje que
+  ella entienda y dile dónde está el botón. El botón le enseña qué se sube y
+  a dónde, guarda lo que falte con el mensaje que ella elija y le pide su sí.
+  Si le explica un fallo y te pide ayuda:
+  - **el repositorio tiene cambios que aquí no están**: tráelos y júntalos
+    (`git pull --no-rebase`), resuelve los choques, pasa las pruebas y dile
+    que vuelva a pulsar el botón. Nunca a la fuerza.
+  - **la rama está protegida**: deja sus cambios en una rama nueva
+    (`git switch -c …`) para que la suba con el botón, y explícale cómo pedir
+    en su GitHub que se unan (una «pull request»).
+  - **sin conectar**: el bloque le pide la dirección de su repositorio y la
+    conecta él; tú le explicas cómo crearlo (privado, vacío, sin README).
+  - **sin credenciales**: si es GitHub y el bloque le ofrece «Conectar mi
+    GitHub», que lo use (un código de un solo uso); si no, guíala paso a
+    paso. Nunca le pidas una contraseña ni un token por el chat.
 - Si ella pulsa **«Parar»**, tu turno se corta; con «Retomar» te llega
   «continúa donde te quedaste». Un turno largo no se corta mientras
   avances: el estudio sólo lo para si pasas **20 min sin dar señales**

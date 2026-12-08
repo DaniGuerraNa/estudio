@@ -64,11 +64,13 @@ se puede deshacer.
 Los permisos del proyecto (`.claude/settings.json`, y los mismos en cada turno
 del estudio) son **una barrera para lo evidente y una guía, no una garantía**:
 sólo dejan pasar órdenes que hacen una cosa conocida (pruebas, `git` de
-lectura, `add` y `commit`, `docker compose up|build|logs|ps`…) y niegan
+lectura, `add` y `commit`, traer y juntar lo del repositorio, `docker compose
+up|build|logs|ps`…) y niegan
 `rm -rf`, `sudo`, `git reset --hard`, `docker compose down -v` y tocar
 `.claude/` o `.git/`. En cada turno del estudio niegan además `git push`,
 `ssh`, `scp` y `rsync`, leer `.env` y `~/.ssh`, los túneles y desarmar un
 cortafuegos: a su servidor se entra sólo por las órdenes del kit, y sólo
-después de su clic en «Publicar» (skill `publicar-en-vps`). Pero una orden permitida puede acabar haciendo
+después de su clic en «Publicar» (skill `publicar-en-vps`), y a su repositorio sólo con
+su clic en «Subir cambios al repo». Pero una orden permitida puede acabar haciendo
 otra cosa, así que la regla que vale es ésta: lo irreversible no se hace sin
 su sí, aunque se pudiera.

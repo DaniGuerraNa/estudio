@@ -10,7 +10,7 @@
 
 id: estudio
 nombre: Estudio — construir una aplicación con Claude, en visual
-version: "0.16"
+version: "0.17"
 descripcion: >
   Para que alguien que no es desarrolladora construya una aplicación con
   Claude Code en iteraciones muy visuales: reglas de alcance (una aplicación,
@@ -45,6 +45,11 @@ expone:
   - id: despliegue#agregar-servidor
     tipo: script
     ruta: herramientas/servidores.py
+  # Subir los cambios a su repositorio: el botón suyo del estudio (0.17).
+  # Claude sigue sin `git push`; esto sólo lo llama la web, con su Origin.
+  - id: despliegue#subir-al-repo
+    tipo: script
+    ruta: herramientas/repo.py
   - id: aplicacion#reglas-de-alcance
     tipo: documento
     ruta: metodo/reglas-de-alcance.md
@@ -119,6 +124,10 @@ mantenimiento:
        o de `~/.claude/ultimo-uso.json`; si no hay ninguno, no se enseña cifra.
     5. Que las skills y el `--append-system-prompt` digan lo mismo de la orden
        `tarjeta`.
+    6. **`gh auth login --web` sin terminal** (repo.py, «Conectar mi
+       GitHub»): medido con gh 2.45 el 8-dic, escribe en stderr «one-time
+       code: XXXX-XXXX» y el enlace de github.com/login/device. Si cambia,
+       el botón dice que GitHub no dio el código; comprobarlo a mano.
 
     Para darlo por bueno: `python3 -m unittest discover -s tests`, y
     `python tests/navegador.py` con Playwright, a 1440, 1280 y 390 px.

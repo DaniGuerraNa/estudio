@@ -422,3 +422,28 @@ form.tarjeta button { justify-self: start; }
   .cabeza .derecha .pildora, .cabeza .derecha .boton { white-space: nowrap; font-size: 12.5px; }
   .cabeza .derecha .boton { padding: 6px 10px; }
 }
+
+/* Tu repositorio (0.17): subir los cambios es su botón. */
+.repo .repo-estado { margin: 0 0 10px; overflow-wrap: anywhere; }
+.repo .fila button, .repo .fila a { font-size: 13.5px; }
+.repo-panel { margin-top: 12px; display: grid; gap: 10px; font-size: 13.5px; }
+.repo-panel .t { font-weight: 650; }
+.repo-panel p.mal { color: var(--malo); }
+.repo-panel ul, .repo-panel ol { margin: 0; padding-left: 20px; display: grid; gap: 3px; }
+.repo-panel li { overflow-wrap: anywhere; }
+.repo-panel .dato { display: grid; gap: 2px; }
+.repo-panel .dato span { color: var(--texto-2); font-size: 12.5px; }
+.repo-panel .dato b { overflow-wrap: anywhere; font-weight: 600; }
+.repo-panel .caja { display: grid; gap: 8px; border: 1px solid var(--borde); border-radius: var(--r-chico); padding: 10px 12px; background: var(--lienzo); }
+.repo-panel .caja.ambar { border-color: var(--ambar); background: var(--ambar-suave); }
+.repo-panel .caja.mal { border-color: var(--malo); background: var(--malo-suave); }
+.repo-panel .caja.mal .t { color: var(--malo); }
+.repo-panel .caja.bien { border-color: var(--ok); background: var(--ok-suave); }
+.repo-panel .caja.bien .t { color: var(--ok); }
+.repo-panel .caja > button, .repo-panel > button { justify-self: start; }
+.repo-panel label { display: grid; gap: 4px; font-size: 13px; color: var(--texto-2); }
+.repo-panel .fila a { color: var(--acento); text-decoration: none; font-weight: 600; }
+.repo-panel details summary { cursor: pointer; color: var(--texto-2); font-size: 12.5px; }
+.repo-panel pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; margin: 6px 0 0; max-height: 12em; overflow: auto; background: var(--hundido); padding: 8px; border-radius: 6px; }
+.repo-panel .codigo-gh { font: 700 22px ui-monospace, Menlo, Consolas, monospace; letter-spacing: .08em; user-select: all; }
+.repo-panel .enlace { color: var(--acento); font-weight: 600; text-decoration: none; justify-self: start; }

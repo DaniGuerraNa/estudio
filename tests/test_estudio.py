@@ -231,8 +231,12 @@ class TestTurnos(ConServidor):
     def test_permission_denials_da_un_aviso_en_llano(self):
         self.mandar("haz PERMISO")
         self.esperar_fin_de_turno()
-        avisos = [e["texto"] for e in self.eventos() if e["tipo"] == "aviso"]
-        self.assertTrue(any("git push origin main" in a and "no se permite desde aquí" in a for a in avisos), avisos)
+        avisos = [e for e in self.eventos() if e["tipo"] == "aviso"]
+        # Un `git push` negado (0.17): no es «no se permite», es suyo, y tiene su botón.
+        [aviso] = [a for a in avisos if "git push" in a["texto"]]
+        self.assertIn("lo decides tú", aviso["texto"])
+        self.assertIn("«⬆️ Subir cambios al repo»", aviso["texto"])
+        self.assertIsNone(aviso.get("permiso"))
 
     def test_una_orden_negada_se_concede_con_permitir_y_viaja_en_el_turno_siguiente(self):
         # 27-nov: Claude se frenaba y pedía editar .claude/settings.json.

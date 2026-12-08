@@ -90,6 +90,14 @@
             <div class="fila"><button class="boton peligro" id="pub-quitar-si">Sí, quitarla</button><button class="boton" id="pub-quitar-no">No</button></div>
           </div>
         </div>
+        <!-- Subir los cambios a su repositorio (0.17): su botón. Claude no hace
+             git push; el botón le enseña qué se sube y espera su sí. -->
+        <div class="tarjeta repo" id="bloque-repo" hidden>
+          <h4>Tu repositorio</h4>
+          <p class="sub chico repo-estado" id="repo-estado"></p>
+          <div class="fila"><button class="cta" id="repo-subir">⬆️ Subir cambios al repo</button></div>
+          <div class="repo-panel" id="repo-panel" aria-live="polite" hidden></div>
+        </div>
         <div class="tarjeta sesion solo-pc" id="bloque-sesion">
           <h4>Sesión de Claude</h4>
           <div class="modelo"><span>Modelo</span><b id="modelo-nombre">Opus · el más reciente</b></div>

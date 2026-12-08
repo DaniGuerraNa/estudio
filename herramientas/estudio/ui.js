@@ -942,6 +942,7 @@
     }
     $('#bloque-amano').hidden = !am.children.length;
     pintarPublicar(e);
+    pintarRepo(e);
     pintarPermiso(e);
     tarjetasCopias.forEach(pintarCopiasCuerpo);
     $('#placa-permisos').hidden = !e.sin_permisos;
@@ -1074,6 +1075,182 @@
   }
   $('#pub-quitar-si').onclick = () => { $('#pub-confirmar').hidden = true; publicarEn(estado.servidor && estado.servidor.alias, 'quitar'); };
   $('#pub-quitar-no').onclick = () => { $('#pub-confirmar').hidden = true; };
+
+  // ── tu repositorio (0.17): subir los cambios es su clic, no el de Claude ──
+  // Antes de subir, el panel enseña qué se sube y a dónde, y espera su sí.
+  // Sin confirm(): las preguntas van dentro del bloque, con sus botones.
+  let vistaRepo = null;
+  let sondeoGh = null;
+  const plural = (n, uno, varios) => n + ' ' + (n === 1 ? uno : varios);
+  function el(tag, clase, texto) {
+    const x = document.createElement(tag); if (clase) x.className = clase;
+    if (texto !== undefined) x.textContent = texto; return x;
+  }
+  function pintarRepo(e) {
+    const r = e.repo || {};
+    const b = $('#bloque-repo');
+    // Un proyecto recién empezado y sin repositorio no lo necesita todavía.
+    b.hidden = !r.git || (!(e.indice || []).length && !r.donde);
+    if (b.hidden) return;
+    const partes = [];
+    if (r.donde) {
+      partes.push('Conectado a ' + r.donde + (r.rama ? ' (rama ' + r.rama + ').' : '.'));
+      if (r.por_subir) partes.push(plural(r.por_subir, 'cambio guardado', 'cambios guardados') + ' sin subir.');
+    } else partes.push('Aún no está conectado a ningún repositorio (GitHub, por ejemplo).');
+    if (r.sin_guardar) partes.push(plural(r.sin_guardar, 'archivo', 'archivos') + ' con cambios sin guardar.');
+    $('#repo-estado').textContent = partes.join(' ');
+  }
+  function panelRepo() { const pn = $('#repo-panel'); pn.innerHTML = ''; pn.hidden = false; return pn; }
+  function cerrarRepo() { $('#repo-panel').hidden = true; $('#repo-panel').innerHTML = ''; clearInterval(sondeoGh); sondeoGh = null; }
+  function botonCerrar(texto) { return boton(texto || 'Cancelar', 'boton', async () => cerrarRepo()); }
+  // Pedirle ayuda a Claude es un mensaje suyo en el chat, como si lo escribiera ella.
+  async function pedirAClaude(texto) {
+    try { await api('/api/mensaje', { texto }); fugaz('Se lo pedí a Claude en el chat'); ir('conversacion'); await sondear(); alFinal(); }
+    catch (err) { fugaz(err.message); }
+  }
+  async function mirarRepo() {
+    const pn = panelRepo(); pn.appendChild(el('p', 'sub', 'Mirando qué hay para subir…'));
+    $('#repo-subir').disabled = true;
+    try { vistaRepo = await api('/api/repo', { accion: 'mirar' }); pintarPanelRepo(vistaRepo); }
+    catch (err) { pn.innerHTML = ''; pn.appendChild(el('p', 'mal', err.message)); pn.appendChild(botonCerrar('Cerrar')); }
+    finally { $('#repo-subir').disabled = false; sondear(); }
+  }
+  $('#repo-subir').onclick = mirarRepo;
+  function dato(titulo, valor) { const d = el('div', 'dato'); d.appendChild(el('span', '', titulo)); d.appendChild(el('b', '', valor)); return d; }
+  function lista(items, total, ordenada) {
+    const l = el(ordenada ? 'ol' : 'ul');
+    for (const x of items) l.appendChild(el('li', '', x));
+    if (total > items.length) l.appendChild(el('li', 'sub', 'y ' + (total - items.length) + ' más'));
+    return l;
+  }
+  function pintarPanelRepo(v) {
+    const pn = panelRepo();
+    if (!v.git) { pn.appendChild(el('p', '', 'Esta carpeta no es un repositorio de git.')); pn.appendChild(botonCerrar('Cerrar')); return; }
+    if (!v.remoto) return pintarConectar(pn);
+    if (!v.rama) {
+      pn.appendChild(el('p', '', 'Ahora mismo no estás en ninguna rama, y así no se puede subir.'));
+      const f = el('div', 'fila');
+      f.appendChild(boton('Que Claude lo arregle', 'boton', () => pedirAClaude('El botón «Subir cambios al repo» dice que no estoy en ninguna rama. ¿Me vuelves a la rama de trabajo sin perder nada?')));
+      f.appendChild(botonCerrar('Cerrar')); pn.appendChild(f); return;
+    }
+    pn.appendChild(dato('A dónde', v.remoto.donde + ' · rama ' + v.remoto.rama + (v.rama_nueva ? ' (nueva allí)' : '')));
+    if (v.fallo) { pintarFallo(pn, v.fallo, v); return; }
+    if (v.secretos && v.secretos.length) {
+      pintarFallo(pn, { tipo: 'secreto', titulo: 'Hay algo que parece una contraseña',
+        texto: 'Entre lo que se subiría está ' + v.secretos[0] + ', que parece una contraseña o una llave. Subido, queda en la historia del repositorio para siempre, aunque luego se borre.',
+        pasos: ['Pídele a Claude que lo saque de lo guardado y lo deje en .gitignore.'] }, v);
+      return;
+    }
+    if (v.por_subir) {
+      const d = el('div', 'dato'); d.appendChild(el('span', '', (v.por_subir === 1 ? 'Se sube ' : 'Se suben ') + plural(v.por_subir, 'cambio guardado', 'cambios guardados')));
+      d.appendChild(lista(v.commits || [], v.por_subir)); pn.appendChild(d);
+    }
+    if (v.sin_guardar) pintarGuardar(pn, v);
+    if (!v.por_subir) {
+      if (!v.sin_guardar) { pn.appendChild(el('p', '', '✓ Todo está subido: no hay nada nuevo.')); pn.appendChild(botonCerrar('Cerrar')); }
+      else { const f = el('div', 'fila'); f.appendChild(botonCerrar()); pn.appendChild(f); }
+      return;
+    }
+    const c = el('div', 'caja');
+    c.appendChild(el('p', 't', '¿Subo ' + plural(v.por_subir, 'cambio', 'cambios') + ' a ' + v.remoto.donde + '?'));
+    if (v.sin_guardar) c.appendChild(el('p', 'sub chico', 'Lo que no guardes se queda en tu computadora y no se sube.'));
+    const f = el('div', 'fila');
+    f.appendChild(boton('Sí, subir', 'cta', subirRepo));
+    f.appendChild(botonCerrar());
+    c.appendChild(f); pn.appendChild(c);
+  }
+  function pintarGuardar(pn, v) {
+    const c = el('div', 'caja ambar');
+    c.appendChild(el('p', 't', 'Hay ' + plural(v.sin_guardar, 'archivo', 'archivos') + ' con cambios sin guardar'));
+    c.appendChild(el('p', 'sub chico', 'Para subirlos, primero se guardan (git lo llama «commit»), con una frase que diga qué cambió.'));
+    c.appendChild(lista(v.archivos || [], v.sin_guardar));
+    if (v.trabajando) c.appendChild(el('p', 'sub chico', 'Claude está trabajando: espera a que termine para guardar.'));
+    const l = el('label', '', 'Qué cambió'); const inp = el('input'); inp.id = 'repo-mensaje'; inp.maxLength = 300; inp.value = v.propuesta || '';
+    l.appendChild(inp); c.appendChild(l);
+    const f = el('div', 'fila');
+    f.appendChild(boton('Guardar con este mensaje', 'boton', async () => {
+      try { const r = await api('/api/repo', { accion: 'guardar', mensaje: inp.value }); fugaz('Guardado: ' + plural(r.guardados || 0, 'archivo', 'archivos')); await mirarRepo(); }
+      catch (err) { fugaz(err.message); }
+    }));
+    f.appendChild(boton('Que Claude lo guarde', 'boton', () => pedirAClaude('Guarda en un commit los cambios que no están guardados, con un mensaje que yo entienda. Después los subo yo con el botón «Subir cambios al repo».')));
+    c.appendChild(f); pn.appendChild(c);
+  }
+  function pintarConectar(pn) {
+    const c = el('div', 'caja');
+    c.appendChild(el('p', 't', 'Este proyecto aún no está conectado a ningún repositorio'));
+    c.appendChild(el('p', 'sub chico', 'Un repositorio (en GitHub, por ejemplo) guarda una copia de tu código fuera de esta computadora, con su historia. Se conecta una sola vez:'));
+    c.appendChild(lista(['En GitHub, crea uno nuevo: ponle nombre, márcalo «Private» y no añadas nada más (ni README).',
+      'Copia la dirección de su página y pégala aquí.'], 2, true));
+    const a = el('a', 'enlace', '↗ Crear el repositorio en GitHub'); a.href = 'https://github.com/new'; a.target = '_blank'; a.rel = 'noopener noreferrer';
+    c.appendChild(a);
+    const l = el('label', '', 'Dirección del repositorio'); const inp = el('input'); inp.id = 'repo-url';
+    inp.placeholder = 'https://github.com/tu-usuario/tu-app'; inp.autocomplete = 'off'; inp.spellcheck = false;
+    l.appendChild(inp); c.appendChild(l);
+    const f = el('div', 'fila');
+    f.appendChild(boton('Conectar', 'cta', async () => {
+      try { const r = await api('/api/repo', { accion: 'conectar', url: inp.value }); fugaz('Conectado a ' + r.donde); await mirarRepo(); }
+      catch (err) { fugaz(err.message); }
+    }));
+    f.appendChild(boton('Que Claude me guíe', 'boton', () => pedirAClaude('Quiero conectar este proyecto a un repositorio de GitHub para subir mis cambios con el botón «Subir cambios al repo». ¿Me guías paso a paso? La dirección la pego yo en el bloque «Tu repositorio».')));
+    f.appendChild(botonCerrar());
+    c.appendChild(f); pn.appendChild(c);
+  }
+  async function subirRepo() {
+    const pn = panelRepo(); pn.appendChild(el('p', 'sub', 'Subiendo… Si se abre una ventana para entrar en tu cuenta, entra ahí.'));
+    $('#repo-subir').disabled = true;
+    try {
+      const r = await api('/api/repo', { accion: 'subir' });
+      const p2 = panelRepo();
+      if (r.ok) {
+        const c = el('div', 'caja bien');
+        c.appendChild(el('p', 't', r.subidos ? '✓ Subido: ' + plural(r.subidos, 'cambio', 'cambios') + ' a ' + r.donde + ' (rama ' + r.rama + ').' : '✓ Ya estaba todo subido.'));
+        c.appendChild(botonCerrar('Cerrar')); p2.appendChild(c);
+      } else pintarFallo(p2, r.fallo || {}, vistaRepo || {});
+    } catch (err) { const p2 = panelRepo(); p2.appendChild(el('p', 'mal', err.message)); p2.appendChild(botonCerrar('Cerrar')); }
+    finally { $('#repo-subir').disabled = false; sondear(); }
+  }
+  function pintarFallo(pn, f, v) {
+    const c = el('div', 'caja mal');
+    c.appendChild(el('p', 't', f.titulo || 'No se pudo subir'));
+    if (f.texto) c.appendChild(el('p', '', f.texto));
+    if (f.pasos && f.pasos.length) c.appendChild(lista(f.pasos, f.pasos.length, f.pasos.length > 1));
+    if (f.detalle) {
+      const d = el('details'); d.appendChild(el('summary', '', 'Lo que dijo git'));
+      d.appendChild(el('pre', '', f.detalle)); c.appendChild(d);
+    }
+    const fila = el('div', 'fila');
+    if (f.conectar_github) fila.appendChild(boton('Conectar mi GitHub', 'cta', () => conectarGitHub(c)));
+    const donde = v && v.remoto ? ' (' + v.remoto.donde + ')' : '';
+    fila.appendChild(boton('Que Claude me guíe', f.conectar_github ? 'boton' : 'cta', () => pedirAClaude(
+      'Quise subir mis cambios al repo' + donde + ' con el botón y no se pudo: «' + (f.titulo || 'no se pudo subir') + '». '
+      + (f.detalle ? 'Esto dijo git:\n' + f.detalle + '\n' : '')
+      + '¿Me guías paso a paso? Cuando esté listo, lo subo yo con el botón «Subir cambios al repo».')));
+    fila.appendChild(boton('Intentar otra vez', 'boton', mirarRepo));
+    fila.appendChild(botonCerrar('Cerrar'));
+    c.appendChild(fila); pn.appendChild(c);
+  }
+  // Entrar en su GitHub con un código de un solo uso: la sesión la guarda gh.
+  async function conectarGitHub(c) {
+    let g;
+    try { g = await api('/api/repo', { accion: 'github' }); } catch (err) { fugaz(err.message); return; }
+    const caja = el('div', 'caja');
+    caja.appendChild(el('p', 't', 'Conectar tu GitHub'));
+    caja.appendChild(lista(['Copia este código.', 'Abre GitHub, pégalo y pulsa «Authorize».', 'Vuelve aquí: en cuanto lo autorices, sigues donde ibas.'], 3, true));
+    const cod = el('p', 'codigo-gh', g.codigo); caja.appendChild(cod);
+    const f = el('div', 'fila');
+    const bc = el('button', 'boton', 'Copiar el código'); bc.onclick = () => copiar(g.codigo, bc); f.appendChild(bc);
+    const a = el('a', 'enlace', '↗ Abrir GitHub'); a.href = /^https:\/\/github\.com\//.test(g.url) ? g.url : 'https://github.com/login/device';
+    a.target = '_blank'; a.rel = 'noopener noreferrer'; f.appendChild(a);
+    caja.appendChild(f);
+    const espera = el('p', 'sub chico', 'Esperando a que lo autorices en GitHub…'); caja.appendChild(espera);
+    c.replaceWith(caja);
+    clearInterval(sondeoGh);
+    sondeoGh = setInterval(async () => {
+      let s; try { s = await api('/api/repo', { accion: 'github_estado' }); } catch (err) { return; }
+      if (s.conectado) { clearInterval(sondeoGh); sondeoGh = null; fugaz('GitHub conectado'); await mirarRepo(); }
+      else if (!s.esperando) { clearInterval(sondeoGh); sondeoGh = null; espera.textContent = 'El código caducó o no se autorizó. Vuelve a pulsar «Subir cambios al repo» para probar otra vez.'; }
+    }, 2500);
+  }
 
   // El permiso abierto se ve, y se cierra con un botón.
   function pintarPermiso(e) {

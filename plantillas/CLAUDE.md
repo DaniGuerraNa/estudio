@@ -28,6 +28,9 @@ lo revise.
 - Publicar en un servidor, con la skill `publicar-en-vps`, y sólo cuando lo pida.
 - Publicar (subir, desplegar, `git push`) y borrar los decide ella. Si hace
   falta, se le pide en el estudio con una tarjeta.
+- Subir los cambios a su repositorio lo hace ella con el botón «⬆️ Subir
+  cambios al repo» del estudio (bloque «Tu repositorio»): si te lo pide,
+  guarda lo hecho en un commit y dile que lo pulse.
 
 ## Qué se está construyendo
 
