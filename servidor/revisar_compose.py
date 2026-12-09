@@ -19,7 +19,9 @@ Lo que no deja pasar, cada cosa con su motivo en llano:
   por un volumen con `driver_opts.device`, un `secrets`/`configs` con
   `file:`, `volumes_from` o `sysctls`;
 - un puerto publicado fuera de 127.0.0.1 o distinto del suyo;
-- una red de fuera que no sea la del proxy que se le configuró.
+- una red de fuera que no sea la del proxy que se le configuró;
+- un volumen `external` que no es de esta app (los datos de otra, C-0550) y
+  un `build.additional_contexts` con una carpeta de fuera.
 
 La excepción, una sola y decidida por ELLA (C-0549 del hub): la puerta
 pública de un servicio que termina su propio TLS y no puede ir detrás del
@@ -143,10 +145,18 @@ def _revisar_publico(nombre: str, s: dict, n: int) -> list[str]:
     return errores
 
 
+def _contexto_local(valor: str) -> bool:
+    """Si un contexto extra del build es una carpeta de este servidor. Una
+    imagen (`docker-image://`), otro servicio (`service:`) o una dirección
+    (`https://`, `git://`) no lo son: no leen nada de aquí."""
+    return not (re.match(r"^[a-z][a-z0-9+.-]*://", valor) or valor.startswith("service:"))
+
+
 def revisar(config: dict, carpeta: str, puerto: int, red: str | None = None,
-            publico: tuple[str, int] | None = None) -> list[str]:
+            publico: tuple[str, int] | None = None, app: str | None = None) -> list[str]:
     """Lo que está mal, una frase por cosa; vacío si se puede levantar.
-    `publico` es la puerta que ella decidió (`leer_publicos`), o None."""
+    `publico` es la puerta que ella decidió (`leer_publicos`), o None. `app`
+    dice qué volúmenes `external` son suyos; sin ella, ninguno."""
     errores: list[str] = []
     servicios = config.get("services")
     if not isinstance(servicios, dict) or not servicios:
@@ -179,6 +189,15 @@ def revisar(config: dict, carpeta: str, puerto: int, red: str | None = None,
         contexto = construir.get("context") if isinstance(construir, dict) else construir
         if contexto and not dentro(str(contexto), carpeta):
             errores.append(f"{nombre}: construye desde fuera de su carpeta ({contexto})")
+        # Los contextos de más del build también se leen de este servidor
+        # (C-0550 del hub): `additional_contexts: {llaves: /root/.ssh}` le
+        # daba al build lo que quisiera.
+        extra = construir.get("additional_contexts") if isinstance(construir, dict) else None
+        pares = extra.items() if isinstance(extra, dict) else \
+            (str(x).partition("=")[::2] for x in extra) if isinstance(extra, list) else ()
+        for clave, valor in pares:
+            if _contexto_local(str(valor)) and not dentro(str(valor), carpeta):
+                errores.append(f"{nombre}: su build lee «{clave}» de {valor}, fuera de la carpeta de la app")
         for v in s.get("volumes") or []:
             if not isinstance(v, dict):
                 continue
@@ -210,7 +229,16 @@ def revisar(config: dict, carpeta: str, puerto: int, red: str | None = None,
             errores.append(f"red «{n.get('name') or nombre}»: es de fuera de la app")
     # Las puertas de atrás: montan algo del servidor sin pasar por los
     # `volumes` del servicio (lo vio el revisor de C-0517).
+    # Un volumen `external` es uno que ya existe en el servidor: si no es de
+    # ESTA app (compose los llama `estudio-<app>_<nombre>`), son los datos de
+    # otra (C-0550 del hub).
+    propios = f"estudio-{app}_" if app else None
     for nombre, v in (config.get("volumes") or {}).items():
+        if isinstance(v, dict) and v.get("external"):
+            real = str(v.get("name") or nombre)
+            if not propios or not real.startswith(propios):
+                errores.append(f"volumen «{real}»: es de fuera de esta app (otra app o el servidor); "
+                               "sus datos van en un volumen suyo o en ./datos")
         opciones = (v or {}).get("driver_opts") if isinstance(v, dict) else None
         if isinstance(opciones, dict) and opciones.get("device") and not dentro(str(opciones["device"]), carpeta):
             errores.append(f"volumen «{nombre}»: monta {opciones['device']}, fuera de la carpeta de la app")
@@ -262,7 +290,7 @@ def main(argv=None) -> int:
     except (ValueError, OSError):
         print("✗ no se pudo leer el compose resuelto", file=sys.stderr)
         return 1
-    errores = revisar(config, a.carpeta, a.puerto, a.red, publico)
+    errores = revisar(config, a.carpeta, a.puerto, a.red, publico, a.app)
     if errores:
         for e in errores:
             print(f"✗ {e}", file=sys.stderr)

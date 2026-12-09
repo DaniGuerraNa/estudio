@@ -198,6 +198,49 @@ class TestRevisarCompose(unittest.TestCase):
         self.assertEqual(lim["services"]["web"]["networks"]["web"], {"aliases": ["estudio-demo"]})
 
 
+
+class TestComposeQueSeLlevaLoDeOtro(unittest.TestCase):
+    """C-0550 del hub: dos puertas que `revisar` no miraba. Un volumen
+    `external` monta los datos de OTRA app (o de lo que sea del servidor), y
+    `build.additional_contexts` le da al build una carpeta de fuera."""
+
+    CARPETA = "/srv/estudio/demo/app"
+
+    def config(self, volumenes=None, **build):
+        web = {"build": {"context": self.CARPETA, **build},
+               "ports": [{"host_ip": "127.0.0.1", "target": 8000, "published": "8100"}],
+               "volumes": [{"type": "volume", "source": "datos", "target": "/datos"}]}
+        return {"services": {"web": web}, "volumes": volumenes or {"datos": {"name": "estudio-demo_datos"}}}
+
+    def errores(self, config):
+        return revisar_compose.revisar(config, self.CARPETA, 8100, app="demo")
+
+    def test_un_volumen_external_de_otra_app_o_del_servidor_no_pasa(self):
+        for nombre in ("estudio-otra_pgdata", "estudio-demo-vieja_datos", "pgdata", "estudio-demo"):
+            with self.subTest(nombre):
+                malo = self.config({"datos": {"external": True, "name": nombre}})
+                self.assertTrue(any(nombre in e for e in self.errores(malo)), self.errores(malo))
+        # Sin `name`, el nombre es la clave, tal cual: tampoco.
+        self.assertTrue(self.errores(self.config({"pgdata": {"external": True}})))
+        # Sin saber de qué app es, ninguno: falla cerrado.
+        suyo = self.config({"datos": {"external": True, "name": "estudio-demo_datos"}})
+        self.assertTrue(revisar_compose.revisar(suyo, self.CARPETA, 8100))
+
+    def test_un_volumen_external_suyo_y_los_normales_pasan(self):
+        self.assertEqual(self.errores(self.config()), [])
+        self.assertEqual(self.errores(self.config({"datos": {"external": True, "name": "estudio-demo_datos"}})), [])
+
+    def test_un_contexto_de_build_de_fuera_no_pasa(self):
+        for nombre, contextos in {"una carpeta del servidor": {"llaves": "/root/.ssh"},
+                                  "su carpeta de arriba": {"repo": "/srv/estudio/demo"},
+                                  "con ../": {"x": f"{self.CARPETA}/../../otra/app"}}.items():
+            with self.subTest(nombre):
+                self.assertTrue(self.errores(self.config(additional_contexts=contextos)), nombre)
+        dentro = {"assets": f"{self.CARPETA}/assets", "base": "docker-image://python:3.12-slim",
+                  "otro": "service:base", "remoto": "https://github.com/ella/tema.git"}
+        self.assertEqual(self.errores(self.config(additional_contexts=dentro)), [])
+
+
 class TestCortafuegos(ConRaiz):
     """`instalar cortafuegos` con `id`, `ufw`, `ss` y `sshd` falsos: lo que
     haría en un servidor de verdad se apunta en un registro y no se hace."""

@@ -65,8 +65,9 @@ sobre ese alias **sin volver a preguntarle**. Su clic es su sí. `ssh`, `scp`,
        `ports: ["127.0.0.1:${PUERTO:-8000}:8000"]` (Docker se salta el
        cortafuegos: un `8000:8000` la abriría a internet);
      - los datos en un volumen con nombre o en `./datos`; **todo lo que se
-       monta, dentro de la carpeta del proyecto** (nada de `../` ni rutas del
-       servidor: no se levanta);
+       monta, dentro de la carpeta del proyecto** (nada de `../`, rutas del
+       servidor, volúmenes `external` de otra app ni `additional_contexts`
+       de fuera: no se levanta);
      - el `.env` con `env_file: .env` (y ni `.env` ni `.env.ejemplo` pueden
        ser enlaces a otro archivo: no se levanta);
      - nada de `privileged`, `cap_add`, `devices`, `network_mode: host`, ni

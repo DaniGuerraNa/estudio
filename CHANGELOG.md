@@ -41,6 +41,10 @@
 - **Un `.env` o un `.env.ejemplo` que sea un enlace a otro archivo se
   rechaza**: el servidor escribía a través de él. Tienen que ser archivos de
   verdad (el `.env` ni siquiera va en el repositorio).
+- **Tampoco se levanta un compose que use los datos de otra app** (un volumen
+  `external` que no es de esta app) **ni uno cuyo build lea carpetas de fuera
+  del proyecto** (`build.additional_contexts`). Los datos de tu app van en
+  sus volúmenes o en `./datos`, como hasta ahora.
 - **Si tienes el hub y activaste los informes de fallos, el estudio también
   manda los suyos**: Claude que no arranca, un fallo en un turno y un corte
   por silencio. Nunca lo que escribes ni lo que contesta Claude.
