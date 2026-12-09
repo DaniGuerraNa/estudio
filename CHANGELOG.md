@@ -25,8 +25,14 @@
   fijada (nunca `latest`), sin root, sin poder cambiar sus archivos, sin
   permisos de sistema y con sus certificados en sólo lectura. El servidor le
   pone además poca memoria (128 MB) y un cuarto de CPU.
-- **Se cierra cuando quieras**: pídeselo a Claude en el chat, o quita la app
-  del servidor. «Mirar» tu servidor enseña las puertas abiertas.
+- **Sus certificados se hacen en tu servidor**, nunca en el repositorio:
+  Claude los crea allí con una orden, y lo único que sale es el de su
+  autoridad (público), el que va en la configuración del cliente. Las llaves
+  no salen del servidor, y si el repositorio trae certificados no se publica.
+- **Se cierra cuando quieras**: pulsa «Publicar» o «Quitar del servidor» y
+  pídele a Claude que la cierre (quitar la app también la cierra). Antes de
+  decir que está cerrada, el servidor comprueba que ese puerto ya no
+  escucha. «Mirar» tu servidor enseña las puertas abiertas.
 - Si tu proveedor tiene un cortafuegos en su panel, Claude te dirá que abras
   allí ese puerto: desde el servidor no se llega.
 
@@ -48,9 +54,16 @@
 - **Ni uno que lea del servidor por otras puertas**: un volumen con el nombre
   de otro (`name:`), un `env_file` o un `label_file` de fuera del proyecto,
   `build.ssh` (las llaves del servidor en la construcción) o un Dockerfile
-  de fuera. Y una tarjeta «¿Me das tu sí?» sólo vale si la puso el estudio:
+  de fuera. Y una tarjeta «Te pido un sí» sólo vale si la puso el estudio:
   si tenías una sin contestar de antes de actualizar, Claude te la vuelve a
   poner.
+- **Ni uno que se dé el servidor por otras claves**: el socket de Docker
+  (`use_api_socket`), un programa del servidor (`provider`), la red del
+  servidor o privilegios en la construcción (`build.network`,
+  `build.privileged`, `build.entitlements`), aparatos (`device_cgroup_rules`,
+  `gpus`), un cgroup o un runtime propios, quitarse el límite de memoria
+  (`oom_kill_disable`, `oom_score_adj` negativo), ganchos privilegiados o un
+  `include`.
 - **Si tienes el hub y activaste los informes de fallos, el estudio también
   manda los suyos**: Claude que no arranca, un fallo en un turno y un corte
   por silencio. Nunca lo que escribes ni lo que contesta Claude.

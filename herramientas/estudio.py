@@ -1129,21 +1129,24 @@ def apuntar_fallo(paso: str, causa: str | None = None, excepcion: str | None = N
     (regla dura 22 del hub). Si el hub no lo admite o tarda, no pasa nada: en
     un hilo aparte, con plazo, y sin lanzar nunca.
     """
-    args = ["apuntar", "--clase", "estudio", "--de", VERSION, "--paso", paso]
-    if causa:
-        args += ["--causa", causa]
-    if excepcion:
-        args += ["--excepcion", excepcion]
-    orden = orden_hub(*args, modulo="hub.informes")
-    if not orden:
-        return
+    # Entero dentro: lo llaman los caminos de error, y un fallo al apuntar
+    # (preguntar por el hub, lanzar el hilo) no puede tapar el que se apunta.
+    with contextlib.suppress(Exception):
+        args = ["apuntar", "--clase", "estudio", "--de", VERSION, "--paso", paso]
+        if causa:
+            args += ["--causa", causa]
+        if excepcion:
+            args += ["--excepcion", excepcion]
+        orden = orden_hub(*args, modulo="hub.informes")
+        if not orden:
+            return
 
-    def correr():
-        with contextlib.suppress(Exception):
-            subprocess.run(orden[0], env=orden[1], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL, timeout=20, check=False)
+        def correr():
+            with contextlib.suppress(Exception):
+                subprocess.run(orden[0], env=orden[1], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, timeout=20, check=False)
 
-    threading.Thread(target=correr, daemon=True, name="apuntar-fallo").start()
+        threading.Thread(target=correr, daemon=True, name="apuntar-fallo").start()
 
 
 def voz_estado(fresco: bool = False) -> dict:
@@ -2322,7 +2325,7 @@ def _ruta_confirmar(p: Proyecto) -> Path | None:
 
 #: Lo que ella ve de una tarjeta «confirmar» y lo que abre: se apunta tal
 #: cual al ponerla, y su sí sólo vale si el evento sigue diciendo lo mismo.
-LO_QUE_VE = ("accion_servidor", "titulo", "texto", "aviso", "servicio", "puerto")
+LO_QUE_VE = ("que", "accion_servidor", "titulo", "texto", "aviso", "servicio", "puerto")
 
 
 def cerrar_permiso(p: Proyecto) -> bool:
@@ -2337,7 +2340,7 @@ def cerrar_permiso(p: Proyecto) -> bool:
 #: Cerrar la puerta pública (o mirar cuál hay) nunca pide un sí aparte:
 #: cerrar es lo seguro, y vale con publicar y con quitar.
 _PUBLICAR = {"mirar", "instalar", "preparar", "publicar", "env", "reconstruir", "sitio", "estado", "respaldo", "dns",
-             "puerto-cerrar", "puerto-lista"}
+             "puerto-cerrar", "puerto-lista", "puerto-certificado"}
 ORDENES_DEL_PERMISO = {
     "publicar": _PUBLICAR,
     "quitar": {"mirar", "estado", "quitar", "puerto-cerrar", "puerto-lista"},
@@ -2359,8 +2362,8 @@ CONFIRMAR = {"restaurar": ("Sí, restáurala", "¿Vuelvo a poner una copia?"),
 AVISO_PUERTO = ("Abierto a internet quiere decir que cualquiera, desde cualquier sitio, podrá conectarse al "
                 "puerto {puerto}/tcp de tu servidor, no sólo tú. Sólo contestará ahí «{servicio}», y con "
                 "condiciones duras: sin permisos de administrador, sin poder cambiar sus propios archivos y "
-                "con poca memoria. Se cierra cuando quieras: pídeselo a Claude en este chat, o quita la app "
-                "del servidor.")
+                "con poca memoria. Se cierra cuando quieras: pulsa «Publicar» o «Quitar del servidor» y "
+                "pídele a Claude que la cierre.")
 SERVICIO_VALIDO = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,62}$")
 
 
@@ -2415,6 +2418,10 @@ def puede_entrar(p: Proyecto, alias: str, orden: str, detalle: dict | None = Non
         return False, (f"con el permiso de «{permiso['que']}» no se puede «{orden}»: "
                        + ("para quitarla, que pulse «Quitar del servidor»" if orden == "quitar" else
                           "para eso, que pulse «Publicar»"))
+    # 🔴 Las órdenes de la puerta, sólo sobre la app de ESTE proyecto: el
+    # permiso es de su servidor, y en él puede haber otras apps.
+    if orden.startswith("puerto-") and str((detalle or {}).get("app") or "") != nombre_app(p):
+        return False, f"la puerta pública que puedes tocar es la de su app «{nombre_app(p)}», no otra"
     if orden == "puerto-abrir" and not _misma_puerta(permiso.get("detalle"), detalle):
         d = permiso.get("detalle") or {}
         return False, (f"su sí fue a abrir «{d.get('servicio')}» en {d.get('puerto')}/tcp de la app «{d.get('app')}», "

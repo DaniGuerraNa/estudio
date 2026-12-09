@@ -14,6 +14,7 @@
 #   bash servidor.sh <alias> quitar <app> [--borrar-datos]
 #   bash servidor.sh <alias> puerto <app> lista | abrir <servicio> <N> | cerrar <servicio> <N>
 #                                                     la puerta pública de UN servicio (abrir: con su sí a esa puerta)
+#   bash servidor.sh <alias> puerto <app> certificado --dominio <d> --uid <N>   sus certificados, hechos allí
 #
 # <alias> es el de ~/.ssh/config que dejó «Agregar mi servidor» en el chat
 # del estudio: la dirección y la llave viven ahí, no aquí. Lo de cada orden en
@@ -29,7 +30,7 @@ set -euo pipefail
 KIT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 RAIZ=${ESTUDIO_SERVIDOR_RAIZ:-/srv/estudio}
 alias_="${1:-}"; orden="${2:-}"
-shift 2 || { sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+shift 2 || { sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 
 [[ "$alias_" =~ ^[a-z0-9][a-z0-9._-]{0,63}$ ]] || { echo "✗ «$alias_» no es un alias de ~/.ssh/config" >&2; exit 2; }
 [[ "$RAIZ" =~ ^/[A-Za-z0-9/._-]+$ ]] || { echo "✗ ESTUDIO_SERVIDOR_RAIZ no es una ruta absoluta limpia" >&2; exit 2; }
@@ -58,9 +59,15 @@ if [[ ! -t 0 || -n "${ESTUDIO_TURNO:-}" ]]; then
   [[ "$orden" == respaldo && "${2:-}" =~ ^(restaurar|adoptar)$ ]] && que_pide="respaldo-$2"
   # La puerta pública: abrirla pide su sí a ESA puerta, así que al estudio
   # se le dice cuál (la app, el servicio y el puerto, tal cual van a ir).
+  # Con `=`: un valor que empieza por «-» (las opciones de certificado) no
+  # se toma por otra opción.
   if [[ "$orden" == puerto ]]; then
     que_pide="puerto-${2:-}"
-    detalle=(--app "${1:-}" --servicio "${3:-}" --puerto "${4:-}")
+    if [[ "${2:-}" == certificado ]]; then
+      detalle=(--app="${1:-}")
+    else
+      detalle=(--app="${1:-}" --servicio="${3:-}" --puerto="${4:-}")
+    fi
   fi
   "${ESTUDIO_PYTHON:-python3}" "$KIT/herramientas/estudio.py" permiso-servidor "$alias_" "$que_pide" \
     ${detalle[@]+"${detalle[@]}"} || exit 1
@@ -188,7 +195,10 @@ case "$orden" in
       abrir:4|cerrar:4)
         [[ "$3" =~ ^[a-z0-9][a-z0-9_.-]{0,62}$ && "$4" =~ ^[1-9][0-9]{3,4}$ ]] || {
           echo "✗ puerto $1 ${2} <servicio> <N>: el servicio como en su compose.yaml y un puerto de 1024 a 65535" >&2; exit 2; } ;;
-      *) echo "✗ puerto <app> lista | abrir <servicio> <N> | cerrar <servicio> <N>" >&2; exit 2 ;;
+      certificado:6)
+        [[ "$3" == --dominio && "$4" =~ ^[A-Za-z0-9.-]{3,253}$ && "$5" == --uid && "$6" =~ ^[1-9][0-9]{0,9}$ ]] || {
+          echo "✗ puerto $1 certificado --dominio <su dominio> --uid <el uid del servicio, nunca 0>" >&2; exit 2; } ;;
+      *) echo "✗ puerto <app> lista | abrir <servicio> <N> | cerrar <servicio> <N> | certificado --dominio <d> --uid <N>" >&2; exit 2 ;;
     esac
     subir; remoto bash "$RAIZ/_kit/puertos.sh" "$@" ;;
   respaldo)

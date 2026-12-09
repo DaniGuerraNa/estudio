@@ -23,7 +23,14 @@ Lo que no deja pasar, cada cosa con su motivo en llano:
 - un volumen `external` que no es de esta app (los datos de otra, C-0550) y
   un `build.additional_contexts` con una carpeta de fuera;
 - un volumen con `name:` de otro, un `env_file` o un `label_file` de fuera
-  de la app, `build.ssh` y un `build.dockerfile` de fuera (C-0551).
+  de la app, `build.ssh` y un `build.dockerfile` de fuera (C-0551);
+- lo que da el servidor por otras claves (revisión de seguridad de la 0.19,
+  y lo que se vio llegar en `docker compose config` 5.0): el socket de Docker
+  (`use_api_socket`), un programa del servidor (`provider`), la red del
+  servidor en el build (`build.network`) o el build privilegiado,
+  aparatos (`device_cgroup_rules`, `gpus`, `deploy…devices`), un cgroup o un
+  runtime propios, quitarle el OOM killer o ganarle a los demás
+  (`oom_score_adj` negativo), ganchos privilegiados y un `include`.
 
 La excepción, una sola y decidida por ELLA (C-0549 del hub): la puerta
 pública de un servicio que termina su propio TLS y no puede ir detrás del
@@ -51,7 +58,13 @@ LOOPBACK = {"127.0.0.1", "::1"}
 TODAS = {"", "0.0.0.0", "::"}
 SERVICIO_VALIDO = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,62}$")
 LINEA_PUBLICA = re.compile(r"^([a-z0-9][a-z0-9_.-]{0,62}) ([1-9][0-9]{3,4})/tcp\n$")
-USUARIO_NO_ROOT = re.compile(r"^[1-9][0-9]*(:[0-9]+)?$")
+#: Ni uid 0 ni grupo 0: el grupo root lee lo que en el servidor es de root:root 640.
+USUARIO_NO_ROOT = re.compile(r"^[1-9][0-9]*(:[1-9][0-9]*)?$")
+#: Los espacios de nombres que puede compartir un contenedor. En el público
+#: faltan todos: con `pid: "service:web"` veía el /proc de web, su .env dentro.
+ESPACIOS = ("network_mode", "pid", "ipc", "uts", "userns_mode", "cgroup")
+#: Redes de build que no llegan a nada del servidor: la suya de siempre o ninguna.
+REDES_DE_BUILD = {"", "default", "none"}
 #: Lo que se le impone al servicio público, diga lo que diga su compose: está
 #: en internet, así que si algo sale mal, que tenga poco con qué hacer daño.
 LIMITES_PUBLICO = {"mem_limit": "128m", "cpus": 0.25, "pids_limit": 64, "read_only": True,
@@ -112,9 +125,26 @@ def dentro(ruta: str, carpeta: str) -> bool:
     return r == c or r.startswith(c.rstrip("/") + "/")
 
 
-def _revisar_publico(nombre: str, s: dict, n: int) -> list[str]:
-    """Las condiciones duras del servicio que ella abrió a internet."""
+def _redes_del_servicio(s: dict) -> list[str]:
+    redes = s.get("networks")
+    if isinstance(redes, dict):
+        return [str(k) for k in redes]
+    return [str(k) for k in redes] if isinstance(redes, list) else []
+
+
+def _revisar_publico(nombre: str, s: dict, n: int, redes: dict | None = None) -> list[str]:
+    """Las condiciones duras del servicio que ella abrió a internet. `redes`
+    son las del compose (las de arriba), para saber cuáles son de fuera."""
     errores: list[str] = []
+    for clave in ESPACIOS:
+        if s.get(clave):
+            errores.append(f"{nombre}: está en internet y no comparte nada con nadie: quita `{clave}`")
+    for red in _redes_del_servicio(s):
+        definida = (redes or {}).get(red)
+        if isinstance(definida, dict) and definida.get("external"):
+            errores.append(f"{nombre}: está en internet y no entra en redes de fuera (ni la del proxy): quita «{red}»")
+    if any(str(g).strip() in ("0", "root") for g in (s.get("group_add") or [])):
+        errores.append(f"{nombre}: está en internet y no va en el grupo root (`group_add`)")
     puertos = s.get("ports") or []
     if len(puertos) != 1 or not isinstance(puertos[0], dict):
         errores.append(f"{nombre}: está en internet y publica exactamente un puerto, el {n}")
@@ -131,7 +161,8 @@ def _revisar_publico(nombre: str, s: dict, n: int) -> list[str]:
     if "ALL" not in [str(c).upper() for c in (s.get("cap_drop") or [])]:
         errores.append(f"{nombre}: está en internet y va con `cap_drop: [ALL]` (sin permisos de sistema)")
     if not USUARIO_NO_ROOT.match(str(s.get("user") or "")):
-        errores.append(f"{nombre}: está en internet y no corre como root: `user: \"1000:1000\"` (o el uid de su imagen)")
+        errores.append(f"{nombre}: está en internet y no corre como root ni en su grupo: `user: \"1000:1000\"` "
+                       "(o el uid de su imagen)")
     if s.get("build"):
         errores.append(f"{nombre}: está en internet y usa una imagen publicada (`image:`), no una que se construye aquí")
     imagen = str(s.get("image") or "")
@@ -144,6 +175,47 @@ def _revisar_publico(nombre: str, s: dict, n: int) -> list[str]:
         if isinstance(v, dict) and v.get("type") != "tmpfs" and v.get("read_only") is not True:
             errores.append(f"{nombre}: está en internet y monta {v.get('source') or v.get('target')} "
                            "para escribir; sólo lectura (`:ro`)")
+    return errores
+
+
+def _revisar_claves_del_servidor(nombre: str, s: dict) -> list[str]:
+    """Las claves que dan algo del servidor y no son montajes ni puertos."""
+    errores: list[str] = []
+    if s.get("use_api_socket"):
+        errores.append(f"{nombre}: `use_api_socket` le da el socket de Docker, es decir, el servidor entero")
+    if s.get("provider"):
+        errores.append(f"{nombre}: `provider` hace que compose ejecute un programa en el servidor, como root")
+    if s.get("device_cgroup_rules"):
+        errores.append(f"{nombre}: `device_cgroup_rules` le da aparatos del servidor")
+    if s.get("gpus"):
+        errores.append(f"{nombre}: `gpus` le da aparatos del servidor")
+    reservas = ((s.get("deploy") or {}).get("resources") or {}).get("reservations") if isinstance(s.get("deploy"), dict) else None
+    if isinstance(reservas, dict) and reservas.get("devices"):
+        errores.append(f"{nombre}: `deploy…devices` le da aparatos del servidor")
+    if s.get("cgroup_parent"):
+        errores.append(f"{nombre}: `cgroup_parent` lo saca de los límites que pone el servidor")
+    if s.get("runtime"):
+        errores.append(f"{nombre}: `runtime` cambia con qué se aísla el contenedor; va el de siempre")
+    if s.get("oom_kill_disable"):
+        errores.append(f"{nombre}: `oom_kill_disable` deja que se coma la memoria de todo el servidor")
+    try:
+        if int(s.get("oom_score_adj") or 0) < 0:
+            errores.append(f"{nombre}: `oom_score_adj` negativo hace que, sin memoria, caigan antes otras apps")
+    except (TypeError, ValueError):
+        errores.append(f"{nombre}: no se entiende su `oom_score_adj`")
+    for gancho in ("post_start", "pre_stop"):
+        for g in s.get(gancho) or []:
+            if isinstance(g, dict) and g.get("privileged"):
+                errores.append(f"{nombre}: `{gancho}` con `privileged` le da el servidor entero")
+    construir = s.get("build")
+    if isinstance(construir, dict):
+        if str(construir.get("network") or "") not in REDES_DE_BUILD:
+            errores.append(f"{nombre}: `build.network: {construir.get('network')}` deja al build llegar a lo de "
+                           "este servidor (127.0.0.1 y otras apps); va la de siempre")
+        if construir.get("privileged"):
+            errores.append(f"{nombre}: `build.privileged` le da el servidor entero al build")
+        if construir.get("entitlements"):
+            errores.append(f"{nombre}: `build.entitlements` le da permisos del servidor al build")
     return errores
 
 
@@ -173,6 +245,9 @@ def revisar(config: dict, carpeta: str, puerto: int, red: str | None = None,
     servicios = config.get("services")
     if not isinstance(servicios, dict) or not servicios:
         return ["el compose no tiene ningún servicio"]
+    if config.get("include"):
+        # `config` lo resuelve y no debería llegar; si llega, no se sabe qué trae.
+        errores.append("`include` trae otro compose de fuera: todo va en el compose.yaml de la app")
     servicio_publico, n_publico = publico if publico else (None, None)
     for nombre, s in servicios.items():
         if not isinstance(s, dict):
@@ -197,6 +272,7 @@ def revisar(config: dict, carpeta: str, puerto: int, red: str | None = None,
             errores.append(f"{nombre}: `volumes_from` monta lo de otro contenedor del servidor")
         if s.get("sysctls"):
             errores.append(f"{nombre}: `sysctls` cambia el núcleo del servidor; una app no lo necesita")
+        errores += _revisar_claves_del_servidor(nombre, s)
         construir = s.get("build")
         contexto = construir.get("context") if isinstance(construir, dict) else construir
         if contexto and not dentro(str(contexto), carpeta):
@@ -235,7 +311,7 @@ def revisar(config: dict, carpeta: str, puerto: int, red: str | None = None,
                 elif not dentro(origen, carpeta):
                     errores.append(f"{nombre}: monta {origen}, fuera de la carpeta de la app")
         if nombre == servicio_publico:
-            errores += _revisar_publico(nombre, s, n_publico)
+            errores += _revisar_publico(nombre, s, n_publico, config.get("networks") or {})
             continue
         for p in s.get("ports") or []:
             if not isinstance(p, dict):

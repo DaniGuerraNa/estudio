@@ -139,7 +139,8 @@ Al empezar: `estudio publicacion --estado preparando`.
 | `dns <dominio>` | El registro exacto que tiene que poner en el panel de su dominio (tipo, nombre, la IP de su servidor) y si ya apunta. No hace falta que ella sepa su IP. |
 | `puerto <app> lista` | Si la app tiene una puerta pública, y cuál. |
 | `puerto <app> abrir <servicio> <N>` | Sólo tras su sí en `estudio confirmar --que puerto` a ESE servicio y ESE puerto (ver «Una puerta pública»). Después, `reconstruir`. |
-| `puerto <app> cerrar <servicio> <N>` | La cierra y para ese servicio. Vale con el permiso de publicar o el de quitar: cerrar no pide un sí aparte. |
+| `puerto <app> cerrar <servicio> <N>` | La cierra y para ese servicio (y lo suyo que publique ese puerto), y comprueba que ya no escucha. Vale con el permiso de publicar o el de quitar: cerrar no pide un sí aparte. |
+| `puerto <app> certificado --dominio <d> --uid <N>` | Los certificados del servicio público, hechos en su servidor (ver «Una puerta pública»). Sólo sale el de la CA. |
 
 **Un valor que sólo tiene ella** (la llave de un servicio de pagos o de
 correo): pídeselo con `estudio valor --clave <CLAVE> --texto "<para qué es y
@@ -247,23 +248,37 @@ pública: **un servicio, un puerto TCP**, decidido por ella.
   - ese servicio publica **exactamente ese puerto**, TCP y en todas las
     direcciones (`"N:N"`); ningún otro servicio publica ese puerto ni usa
     `network_mode`, `pid` o `ipc` de `service:<S>`;
+  - **no comparte nada**: sin `network_mode`, `pid`, `ipc`, `uts`,
+    `userns_mode` ni `cgroup` (ninguno, ni `service:web`), y sin entrar en
+    redes de fuera (tampoco la del proxy);
   - `image:` publicada y fijada (con su versión, mejor con su digest
     `@sha256:…`), nunca `latest` y nunca `build:`;
-  - `user:` con un uid numérico que no sea 0 (`"1000:1000"`, o el que use la
-    imagen: `docker image inspect` lo dice);
+  - `user:` con un uid numérico que no sea 0, y si lleva grupo, tampoco 0
+    (`"1000:1000"`, o el que use la imagen: `docker image inspect` lo dice);
+    sin `group_add` de root;
   - `read_only: true` y `cap_drop: [ALL]`;
   - todo lo que monta, **de sólo lectura** (`:ro`): sus certificados y,
     si la lee de un archivo, su configuración. Nada de escribir en el
     servidor.
   - El servidor le pone además 128 MB, un cuarto de CPU, 64 procesos y
     `no-new-privileges`, diga lo que diga el compose.
+- **Sus certificados no se suben nunca al repositorio** (añade `certs/` al
+  `.gitignore`; si el repositorio los trae, el servidor no publica). Se
+  hacen allí: `puerto <app> certificado --dominio <su dominio> --uid <el uid
+  de su user:>` crea una CA propia y el certificado y la llave del servidor
+  en `certs/` de la app, sin pisar los que haya. La salida es sólo el
+  certificado de la CA (público): es lo que va en la configuración del
+  cliente (el coche, por ejemplo), y se lo puedes enseñar. Las llaves no
+  salen del servidor.
 - **Si su proveedor tiene un cortafuegos en su panel** (muchos lo tienen,
   aparte del del servidor), dile que abra allí ese puerto TCP: desde aquí
   no se llega. El cortafuegos del servidor (ufw) no se toca: Docker publica
   por encima de él.
-- Para cerrarla, cuando ella lo pida o ya no haga falta: quita ese puerto del
-  `compose.yaml` y `puerto <app> cerrar <S> <N>`. Quitar la app también la
-  cierra.
+- Para cerrarla, cuando ella lo pida o ya no haga falta: hace falta el
+  permiso de «Publicar» o de «Quitar del servidor» (que lo pulse); entonces
+  `puerto <app> cerrar <S> <N>` y quita ese puerto del `compose.yaml`. El
+  servidor comprueba que el puerto ya no escucha antes de darla por cerrada.
+  Quitar la app también la cierra.
 
 Así queda el servicio, para un receptor de telemetría que escucha en el 4443:
 
@@ -282,7 +297,7 @@ services:
     cap_drop: [ALL]
     ports: ["4443:4443"]       # el único: el que ella abrió, en su config también 4443
     volumes:
-      - ./certs:/certs:ro      # sus certificados, de sólo lectura
+      - ./certs:/certs:ro      # los que hizo `puerto <app> certificado`; nunca del repositorio
 ```
 
 `<versión>` no se deja así: la pones tú, la que se use hoy.

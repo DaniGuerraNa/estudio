@@ -3,7 +3,10 @@
 #
 #   bash puertos.sh <app> lista                  la que tiene, o «ninguna»
 #   bash puertos.sh <app> abrir <servicio> <N>   la apunta (después, construir.sh la levanta)
-#   bash puertos.sh <app> cerrar <servicio> <N>  la quita y para ese servicio
+#   bash puertos.sh <app> cerrar <servicio> <N>  para lo suyo que publique N y, si cerró, la quita
+#   bash puertos.sh <app> certificado --dominio <d> --uid <N>
+#                                                una CA propia y el certificado del servidor,
+#                                                hechos aquí; sólo sale el de la CA (público)
 #
 # 🔴 Existe para un caso: un servicio que termina su propio TLS (mTLS, por
 # ejemplo) y no puede ir detrás del proxy. Lo decide ELLA con la tarjeta
@@ -84,26 +87,114 @@ case "$sub" in
   cerrar)
     validar_puerta
     linea=$(actual)
-    if [[ -z "$linea" ]]; then
-      nota "esta app no tiene ninguna puerta pública"; exit 0
+    # 🔴 Primero lo que de verdad la abre: los contenedores. La línea se
+    # borra AL FINAL y sólo si se cerró; si no, sigue diciendo que está
+    # abierta, que es la verdad. Se paran los de ESTE proyecto y nada más:
+    # los del servicio apuntado (si es ése) y cualquiera suyo que publique N,
+    # haya línea o no. Por id, de uno en uno (regla dura 12 del hub).
+    command -v docker >/dev/null || { mal "no hay Docker en el servidor: no puedo pararla"; exit 1; }
+    # La puerta es su puerto: si la apuntada es la del N, es ésta aunque el
+    # nombre que se dio sea otro, y se paran los de SU servicio.
+    suya=""
+    if [[ "$linea" == *" $n/tcp" ]]; then
+      suya=${linea% *}
+      [[ "$suya" == "$servicio" ]] || nota "la puerta del $n es de «$suya», no de «$servicio»: cierro ésa"
+      servicio=$suya
     fi
-    [[ "$linea" == "$servicio $n/tcp" ]] || { mal "la puerta de esta app es «$linea», no «$servicio $n/tcp»: no se cierra nada"; exit 1; }
-    rm -f -- "$archivo"
-    # Quitar la línea no cierra el puerto: Docker lo publica mientras viva el
-    # contenedor. Se paran y se borran los de ESE servicio de ESTA app, por
-    # sus etiquetas exactas y de uno en uno por id (regla dura 12 del hub):
-    # nada en lote, y ni `down` ni otro servicio. Sus volúmenes no se tocan.
-    if command -v docker >/dev/null; then
-      ids=$(docker ps -aq --filter "label=com.docker.compose.project=estudio-$app" \
-                         --filter "label=com.docker.compose.service=$servicio")
-      for id in $ids; do
-        [[ "$id" =~ ^[0-9a-f]{12,64}$ ]] || continue
-        docker stop "$id" >/dev/null
-        docker rm "$id" >/dev/null
-      done
+    ids=""
+    if [[ -n "$suya" ]]; then
+      ids+=$(docker ps -aq --filter "label=com.docker.compose.project=estudio-$app" \
+                           --filter "label=com.docker.compose.service=$servicio")$'\n'
     fi
-    bien "puerta de «$servicio» cerrada: $n/tcp ya no está abierto y «$servicio» está parado"
-    nota "para volver a levantar la app, quita antes ese puerto de su compose.yaml: sin la puerta, no pasa la revisión" ;;
+    ids+=$(docker ps -q --filter "label=com.docker.compose.project=estudio-$app" --filter "publish=$n")
+    vistos=" "; fallo=0
+    for id in $ids; do
+      [[ "$id" =~ ^[0-9a-f]{12,64}$ && "$vistos" != *" $id "* ]] || continue
+      vistos+="$id "
+      if ! docker stop "$id" >/dev/null || ! docker rm "$id" >/dev/null; then
+        mal "no pude parar el contenedor $id"; fallo=1
+      fi
+    done
+    (( fallo == 0 )) || { mal "la puerta sigue apuntada como abierta: vuelve a intentarlo, o míralo a mano"; exit 1; }
+    # Pararlo no es haberlo cerrado: se mide (regla dura 17 del hub).
+    if command -v ss >/dev/null; then
+      if [[ -n "$(ss -ltnH "sport = :$n" 2>/dev/null)" ]]; then
+        mal "el $n/tcp sigue escuchando en este servidor (otro programa o un contenedor que no es de esta app): no está cerrado"
+        exit 1
+      fi
+    else
+      nota "sin ss no puedo comprobar que el $n ya no escucha"
+    fi
+    if [[ -n "$suya" ]]; then
+      rm -f -- "$archivo"
+      bien "puerta de «$servicio» cerrada: $n/tcp ya no está abierto y «$servicio» está parado"
+      nota "para volver a levantar la app, quita antes ese puerto de su compose.yaml: sin la puerta, no pasa la revisión"
+    else
+      bien "$n/tcp ya no está abierto"
+      if [[ -n "$linea" ]]; then nota "la puerta apuntada de esta app es otra ($linea): ésa sigue como estaba"
+      else nota "esta app no tenía ninguna puerta pública apuntada"; fi
+    fi ;;
 
-  *) mal "puerto <app> lista | abrir <servicio> <N> | cerrar <servicio> <N>"; exit 2 ;;
+  certificado)
+    # 🔴 Los certificados no viajan en el repositorio: se hacen aquí, y las
+    # llaves privadas no salen nunca. Sale sólo el de la CA, que es público y
+    # es el que va en la configuración del cliente (el coche, p. ej.).
+    shift 2
+    dominio=""; uid=""
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --dominio) dominio="${2:-}"; shift 2 || true ;;
+        --uid) uid="${2:-}"; shift 2 || true ;;
+        *) mal "opción desconocida: $1"; exit 2 ;;
+      esac
+    done
+    dominio=$(tr 'A-Z' 'a-z' <<<"$dominio")
+    [[ "$dominio" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ ]] || {
+      mal "--dominio: el nombre con el que se conecta el cliente, p. ej. telemetria.tudominio.com"; exit 2; }
+    [[ "$uid" =~ ^[1-9][0-9]{0,9}$ ]] || { mal "--uid: el uid del servicio público (el de su user:), nunca 0"; exit 2; }
+    command -v openssl >/dev/null || { mal "falta openssl en el servidor"; exit 1; }
+    [[ -d "$d/app" ]] || { mal "la app aún no tiene código: publícala primero"; exit 1; }
+    certs="$d/app/certs"; ca_dir="$d/ca"
+    # Fuera de app/: ningún contenedor la monta, y con ella se firma todo.
+    for x in "$certs" "$ca_dir"; do
+      [[ ! -L "$x" ]] || { mal "$x es un enlace: no se toca"; exit 1; }
+    done
+    hechos=0
+    for x in "$certs/ca.crt" "$certs/servidor.crt" "$certs/servidor.key" "$ca_dir/ca.key"; do
+      [[ -e "$x" || -L "$x" ]] && hechos=$((hechos + 1))
+    done
+    if (( hechos == 4 )); then
+      nota "ya tenía sus certificados: no se pisan. El de la CA, para la configuración del cliente:"
+      cat "$certs/ca.crt"; exit 0
+    elif (( hechos > 0 )); then
+      mal "hay certificados a medias en $certs o $ca_dir: no se pisan; míralo a mano"; exit 3
+    fi
+    umask 077
+    tmp=$(mktemp -d "$d/.certificado.XXXXXX")
+    trap 'rm -rf -- "$tmp"' EXIT
+    # EC P-256: lo que piden los receptores con mTLS más comunes.
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 \
+      -subj "/CN=CA de $app (estudio)" -keyout "$tmp/ca.key" -out "$tmp/ca.crt" \
+      -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" 2>/dev/null
+    openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj "/CN=$dominio" \
+      -keyout "$tmp/servidor.key" -out "$tmp/servidor.csr" 2>/dev/null
+    printf 'subjectAltName=DNS:%s\nextendedKeyUsage=serverAuth\nbasicConstraints=critical,CA:FALSE\n' "$dominio" > "$tmp/ext"
+    openssl x509 -req -in "$tmp/servidor.csr" -CA "$tmp/ca.crt" -CAkey "$tmp/ca.key" -CAcreateserial \
+      -days 825 -extfile "$tmp/ext" -out "$tmp/servidor.crt" 2>/dev/null
+    mkdir -p "$ca_dir" "$certs"
+    chmod 700 "$ca_dir"
+    install -m 600 "$tmp/ca.key" "$ca_dir/ca.key"
+    install -m 644 "$tmp/ca.crt" "$certs/ca.crt"
+    install -m 644 "$tmp/servidor.crt" "$certs/servidor.crt"
+    install -m 600 "$tmp/servidor.key" "$certs/servidor.key"
+    # La llave del servidor, del uid del servicio público: con read_only y
+    # sin permisos, es el único que la tiene que leer.
+    chown "$uid:$uid" "$certs/servidor.key" "$certs"
+    chmod 750 "$certs"
+    bien "certificados de $dominio hechos en el servidor (la llave no sale de ahí)"
+    nota "en su compose: ./certs:/certs:ro; dentro, /certs/servidor.crt y /certs/servidor.key"
+    nota "el de la CA, para la configuración del cliente (es público):"
+    cat "$certs/ca.crt" ;;
+
+  *) mal "puerto <app> lista | abrir <servicio> <N> | cerrar <servicio> <N> | certificado --dominio <d> --uid <N>"; exit 2 ;;
 esac

@@ -530,6 +530,20 @@ with open({str(carpeta / "informes.jsonl")!r}, "a") as f:
     return py
 
 
+
+class TestApuntarFalloNuncaLanza(unittest.TestCase):
+    """Apuntar un fallo en el hub no puede tumbar lo que estaba fallando: ni
+    si preguntar por el hub revienta ni si no se puede lanzar el hilo."""
+
+    def test_si_preguntar_por_el_hub_revienta_no_pasa_nada(self):
+        with mock.patch.object(estudio, "orden_hub", side_effect=OSError("roto")):
+            estudio.apuntar_fallo("turno", causa="otra")
+
+    def test_si_no_se_puede_lanzar_el_hilo_no_pasa_nada(self):
+        with mock.patch.object(estudio, "orden_hub", return_value=(["true"], {})), \
+                mock.patch.object(estudio.threading.Thread, "start", side_effect=RuntimeError("sin hilos")):
+            estudio.apuntar_fallo("turno", causa="otra")
+
 class TestFallosAlHub(ConServidor):
     """C-0548 del hub: lo que falla en el estudio llega a los informes del
     hub por su única puerta (`python -m hub.informes apuntar`), sin texto:

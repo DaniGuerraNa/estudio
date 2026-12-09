@@ -25,6 +25,14 @@ if [[ "$main" == 0 ]]; then
   exit 0
 fi
 
+# 🔴 Los certificados se hacen en el servidor (puertos.sh certificado) y no
+# se suben nunca: si main trae alguno de esos archivos, `checkout -f` pisaría
+# la llave de aquí con la del repositorio. No se publica.
+subidos=$(git --git-dir="$d/repo.git" ls-tree -r --name-only main -- certs/ca.crt certs/servidor.crt certs/servidor.key 2>/dev/null || true)
+if [[ -n "$subidos" ]]; then
+  mal "el repositorio trae certificados ($(tr '\n' ' ' <<<"$subidos")): no se suben nunca, se hacen en el servidor. Quítalos (y añade certs/ al .gitignore); la app sigue como estaba"
+  exit 1
+fi
 # `checkout -f` y no un clon: el .env (fuera de git) se queda donde está.
 git --git-dir="$d/repo.git" --work-tree="$d/app" checkout -q -f main
 bien "código de main en $d/app ($(git --git-dir="$d/repo.git" rev-parse --short main))"
