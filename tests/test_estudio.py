@@ -517,6 +517,79 @@ class TestSinClaude(ConServidor):
         self.assertTrue(any("No se pudo arrancar Claude" in t and "/no/existe/claude" in t for t in avisos), avisos)
 
 
+def _hub_falso(carpeta: Path) -> Path:
+    """Un python que hace de hub: apunta en `informes.jsonl` con qué
+    argumentos lo llamaron (`-m hub.informes apuntar …`)."""
+    py = carpeta / "python-del-hub"
+    py.write_text(f"""#!{sys.executable}
+import json, sys
+with open({str(carpeta / "informes.jsonl")!r}, "a") as f:
+    f.write(json.dumps(sys.argv[1:]) + "\\n")
+""")
+    py.chmod(0o755)
+    return py
+
+
+class TestFallosAlHub(ConServidor):
+    """C-0548 del hub: lo que falla en el estudio llega a los informes del
+    hub por su única puerta (`python -m hub.informes apuntar`), sin texto:
+    sólo opciones de sus listas cerradas. Sin hub, nada."""
+
+    def setUp(self):
+        self.carpeta_hub = Path(tempfile.mkdtemp(prefix="estudio-hub-"))
+        self.EXTRA = {**SIN_OTRO_CLAUDE, "ESTUDIO_ESPERA_CLAUDE_S": "0",
+                      "ESTUDIO_HUB_PYTHON": str(_hub_falso(self.carpeta_hub))}
+        self.CLAUDE = Path("/no/existe/claude")
+        super().setUp()
+
+    def informes(self):
+        f = self.carpeta_hub / "informes.jsonl"
+        return [json.loads(x) for x in f.read_text().splitlines()] if f.exists() else []
+
+    def test_si_claude_no_arranca_se_apunta_sin_texto(self):
+        self.mandar("mi mensaje con /home/alguien/secreto")
+        esperar(lambda: self.estado()["interrumpido"])
+        esperar(lambda: self.informes())
+        args = self.informes()[0]
+        self.assertEqual(args[:3], ["-m", "hub.informes", "apuntar"])
+        self.assertEqual(args[args.index("--clase") + 1], "estudio")
+        self.assertEqual(args[args.index("--paso") + 1], "arrancar")
+        self.assertEqual(args[args.index("--causa") + 1], "falta_programa")
+        self.assertEqual(args[args.index("--de") + 1], estudio.VERSION)
+        self.assertFalse(any("/" in a or "secreto" in a for a in args), args)
+
+    def test_un_corte_por_silencio_se_apunta(self):
+        self.srv.matar()
+        self.srv.claude = FALSO
+        self.srv.extra = {**self.EXTRA, "ESTUDIO_SILENCIO_MIN": "0.03"}
+        self.srv.arrancar()
+        self.mandar("algo LENTO")
+        esperar(lambda: self.estado()["interrumpido"], segundos=20)
+        esperar(lambda: self.informes())
+        args = self.informes()[0]
+        self.assertEqual(args[args.index("--paso") + 1], "silencio")
+        self.assertEqual(args[args.index("--causa") + 1], "tiempo_agotado")
+
+    def test_un_corte_por_plazo_no_se_apunta(self):
+        self.srv.matar()
+        self.srv.claude = FALSO
+        self.srv.extra = {**self.EXTRA, "ESTUDIO_PLAZO_MIN": "0.04", "ESTUDIO_SILENCIO_MIN": "5"}
+        self.srv.arrancar()
+        self.mandar("tarea larga GOTEO")
+        esperar(lambda: self.estado()["interrumpido"], segundos=20)
+        time.sleep(1)
+        self.assertEqual(self.informes(), [])
+
+    def test_sin_hub_no_se_apunta_nada_y_el_turno_se_corta_igual(self):
+        self.srv.matar()
+        self.srv.extra = {**self.EXTRA, "ESTUDIO_HUB_PYTHON": ""}
+        self.srv.arrancar()
+        self.mandar("hola")
+        esperar(lambda: self.estado()["interrumpido"])
+        time.sleep(1)
+        self.assertEqual(self.informes(), [])
+
+
 class TestClaudeQueSeActualiza(ConServidor):
     """C-0547 del hub. Al actualizarse, Claude Code quita su archivo un rato
     (con npm, `install -g` reinstala la carpeta entera) y el turno que

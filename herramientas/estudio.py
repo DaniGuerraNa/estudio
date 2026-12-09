@@ -1111,14 +1111,39 @@ _POR_SALIDA = {
 }
 
 
-def orden_hub(*args: str) -> tuple[list[str], dict] | None:
+def orden_hub(*args: str, modulo: str = "hub.transcribir") -> tuple[list[str], dict] | None:
     py = os.environ.get("ESTUDIO_HUB_PYTHON", "").strip()
     if not py or not Path(py).is_file():
         return None
     entorno = dict(os.environ)
     if os.environ.get("ESTUDIO_HUB_HOME"):
         entorno["HUB_HOME"] = os.environ["ESTUDIO_HUB_HOME"]
-    return [py, "-m", "hub.transcribir", *args], entorno
+    return [py, "-m", modulo, *args], entorno
+
+
+def apuntar_fallo(paso: str, causa: str | None = None, excepcion: str | None = None) -> None:
+    """Deja el fallo en los informes del hub, si hay hub (C-0548 del hub).
+
+    Por su única puerta, `python -m hub.informes apuntar`, y sólo con opciones
+    de sus listas cerradas: nunca un texto, una ruta ni lo que escribió ella
+    (regla dura 22 del hub). Si el hub no lo admite o tarda, no pasa nada: en
+    un hilo aparte, con plazo, y sin lanzar nunca.
+    """
+    args = ["apuntar", "--clase", "estudio", "--de", VERSION, "--paso", paso]
+    if causa:
+        args += ["--causa", causa]
+    if excepcion:
+        args += ["--excepcion", excepcion]
+    orden = orden_hub(*args, modulo="hub.informes")
+    if not orden:
+        return
+
+    def correr():
+        with contextlib.suppress(Exception):
+            subprocess.run(orden[0], env=orden[1], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=20, check=False)
+
+    threading.Thread(target=correr, daemon=True, name="apuntar-fallo").start()
 
 
 def voz_estado(fresco: bool = False) -> dict:
@@ -1618,6 +1643,7 @@ class Atendedor:
                 if self._turno(p, *lote) == "cortado":
                     return  # tras «Parar» o un plazo, no se lanza lo siguiente solo
             except Exception as exc:  # noqa: BLE001 — se dice en voz alta, no se traga
+                apuntar_fallo("turno", "desconocida", type(exc).__name__)
                 with contextlib.suppress(Exception):
                     p.cambiar(lambda e: e.update(turno=None))
                     p.evento("sistema", "aviso", texto=f"El estudio tuvo un fallo al hablar con Claude: {exc}")
@@ -1680,6 +1706,8 @@ class Atendedor:
                                    "Tu mensaje no se perdió: «Retomar» lo vuelve a mandar.")
                     return None
                 if self.parando or (time.monotonic() >= fin and avisado == "otro"):
+                    if not self.parando:
+                        apuntar_fallo("arrancar", "falta_programa")
                     interrumpir(p, f"No se pudo arrancar Claude: no está en {args[0]} ({exc.strerror or exc}). "
                                    f"Lo esperé {round(espera)} s por si se estaba actualizando. "
                                    "Tu mensaje no se perdió: «Retomar» lo vuelve a mandar.")
@@ -1692,6 +1720,8 @@ class Atendedor:
                     p.evento("claude", "trabajando", turno=marca, texto="Esperando a Claude, que se está actualizando")
                 time.sleep(min(1.0, max(0.0, fin - time.monotonic())))
             except OSError as exc:
+                apuntar_fallo("arrancar", "sin_permiso" if isinstance(exc, PermissionError) else "otra",
+                              type(exc).__name__)
                 interrumpir(p, f"No se pudo arrancar Claude ({exc.strerror or exc}). Tu mensaje no se perdió: «Retomar» lo vuelve a mandar.")
                 return None
 
@@ -1797,6 +1827,9 @@ class Atendedor:
         # 130 o por la señal, el turno queda interrumpido con su mensaje. Nada
         # de «se detuvo» ni de sacar lo siguiente de la cola.
         motivo = self._cortes.pop(clave, None) or ("apagado" if self.parando else None)
+        if motivo == "silencio":
+            # El plazo no: lo elige ella, y contarlo inflaría la cifra.
+            apuntar_fallo("silencio", "tiempo_agotado")
         if motivo:
             interrumpir(p, {
                 "apagado": "Se interrumpió: la PC se apagó o el estudio se reinició.",
