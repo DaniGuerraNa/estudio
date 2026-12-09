@@ -69,6 +69,13 @@
   montar para escribir la carpeta entera del proyecto (`./`) ni una que
   contenga lo que monta otro, ni montar algo que sea un enlace: los datos,
   en `./datos`.
+- **Más reglas para que lo revisado sea lo que se monta**: ninguna ruta con
+  `$` en el nombre; nada de escritura sobre una carpeta que sea o contenga
+  algo que Docker lee al levantar (otro montaje, un secreto, el build); los
+  volúmenes con nombre, sólo los de siempre (sin otros drivers ni opciones);
+  `certs/` nunca se monta para escribir; y el servicio con puerta pública no
+  puede ser `web`, va con `user: "uid:gid"` (los dos, ninguno 0) y sus
+  certificados no se le dan a un usuario de verdad del servidor.
 - **Si tienes el hub y activaste los informes de fallos, el estudio también
   manda los suyos**: Claude que no arranca, un fallo en un turno y un corte
   por silencio. Nunca lo que escribes ni lo que contesta Claude.

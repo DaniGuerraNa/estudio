@@ -179,7 +179,8 @@ class TestRevisarCompose(unittest.TestCase):
             with self.subTest(nombre):
                 self.assertTrue(self.errores(self.config(**web)), nombre)
         # Lo suyo sí pasa: un secreto y un volumen dentro de su carpeta.
-        propio = {**self.config(), "secrets": {"s": {"file": f"{dentro}/clave"}},
+        # (El secreto, aparte: dentro de un volumen de escritura no pasaría, C-0553.)
+        propio = {**self.config(), "secrets": {"s": {"file": f"{self.CARPETA}/app/secretos/clave"}},
                   "volumes": {"datos": {"driver_opts": {"type": "none", "o": "bind", "device": dentro}}}}
         self.assertEqual(self.errores(propio), [])
 
@@ -372,6 +373,206 @@ class TestMontajesQueSeCambianPorUnEnlace(unittest.TestCase):
                 self.assertTrue(any("enlace" in x for x in e), e)
         # Uno que aún no existe (Docker lo crea) no es un enlace.
         self.assertEqual(self.errores({"web": {"image": "x:1", "volumes": [self.bind(self.app / "nueva", "/n")]}}), [])
+
+
+class TestSegundaRevision(unittest.TestCase):
+    """Lo que reprodujo con Docker de verdad la segunda revisión de la 0.19."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="estudio-revision2-"))
+        self.app = self.tmp / "app"
+        (self.app / "datos").mkdir(parents=True)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def errores(self, servicios, arriba=None, publico=None, red=None):
+        return revisar_compose.revisar({"services": servicios, **(arriba or {})}, str(self.app), 8100, red,
+                                       publico, app="demo")
+
+    def web(self, **cambios):
+        w = {"image": "x:1", "ports": [{"host_ip": "127.0.0.1", "target": 8000, "published": "8100"}]}
+        w.update(cambios)
+        return w
+
+    def bind(self, origen, ro=False, destino="/d"):
+        v = {"type": "bind", "source": str(origen), "target": destino}
+        if ro:
+            v["read_only"] = True
+        return v
+
+    def test_una_ruta_con_dolar_no_pasa_en_ningun_sitio(self):
+        """`config` deja `$$` y `up -f -` vuelve a interpolar: se revisaba
+        una ruta y se montaba otra."""
+        a, x = self.app, str(self.app / "datos$${X}")
+        servicios = {
+            "bind": {"volumes": [self.bind(x, ro=True)]},
+            "contexto": {"build": {"context": x}},
+            "dockerfile": {"build": {"context": str(a), "dockerfile": "Dockerfile$${X}"}},
+            "contextos extra": {"build": {"context": str(a), "additional_contexts": {"y": x}}},
+            "env_file": {"env_file": [{"path": x, "required": False}]},
+            "label_file": {"label_file": [x]},
+        }
+        for nombre, cambios in servicios.items():
+            with self.subTest(nombre):
+                self.assertTrue(any("$" in e for e in self.errores({"web": self.web(**cambios)})), nombre)
+        for nombre, arriba in {"secrets": {"secrets": {"s": {"file": x}}}, "configs": {"configs": {"c": {"file": x}}},
+                               "driver_opts": {"volumes": {"v": {"driver_opts": {"type": "none", "o": "bind", "device": x}}}}}.items():
+            with self.subTest(nombre):
+                self.assertTrue(any("$" in e for e in self.errores({"web": self.web()}, arriba)), nombre)
+
+    def test_nada_de_escritura_es_igual_ni_contiene_un_origen_que_docker_resuelve(self):
+        a = self.app
+        (a / "src").mkdir()
+        (a / "conf").mkdir()
+        rw = lambda p: {"volumes": [self.bind(p)]}  # noqa: E731
+        casos = {
+            "el mismo bind en otro servicio": ({"web": self.web(**rw(a / "datos")),
+                                                "otro": {"image": "y:1", "volumes": [self.bind(a / "datos", ro=True)]}}, {}),
+            "contiene un build.context": ({"web": self.web(**rw(a / "src")),
+                                           "b": {"build": {"context": str(a / "src" / "b")}}}, {}),
+            "es un build.context": ({"web": self.web(**rw(a / "src"), build={"context": str(a / "src")})}, {}),
+            "contiene un dockerfile": ({"web": self.web(**rw(a / "src"),
+                                                        build={"context": str(a), "dockerfile": "src/Dockerfile"})}, {}),
+            "contiene un contexto extra": ({"web": self.web(**rw(a / "src"),
+                                                            build={"context": str(a), "additional_contexts": {"z": str(a / "src" / "z")}})}, {}),
+            "contiene un secreto": ({"web": self.web(**rw(a / "conf"))}, {"secrets": {"s": {"file": str(a / "conf" / "s")}}}),
+            "contiene un config": ({"web": self.web(**rw(a / "conf"))}, {"configs": {"c": {"file": str(a / "conf" / "c")}}}),
+            "contiene un device": ({"web": self.web(**rw(a / "conf"))},
+                                   {"volumes": {"v": {"driver_opts": {"type": "none", "o": "bind", "device": str(a / "conf" / "v")}}}}),
+            "un volumen con device en escritura y el mismo bind": (
+                {"web": self.web(volumes=[{"type": "volume", "source": "v", "target": "/v"}]),
+                 "otro": {"image": "y:1", "volumes": [self.bind(a / "datos", ro=True)]}},
+                {"volumes": {"v": {"driver_opts": {"type": "none", "o": "bind", "device": str(a / "datos")}}}}),
+        }
+        for nombre, (servicios, arriba) in casos.items():
+            with self.subTest(nombre):
+                self.assertTrue(self.errores(servicios, arriba), nombre)
+        # Lo de siempre sigue pasando: construir desde app/ y escribir en ./datos.
+        self.assertEqual(self.errores({"web": self.web(build={"context": str(a)}, **rw(a / "datos"))}), [])
+
+    def test_un_origen_cualquiera_que_pasa_por_un_enlace_no_pasa(self):
+        a = self.app
+        (a / "de-verdad").mkdir()
+        (a / "atajo").symlink_to(a / "de-verdad")
+        e = lambda servicios, arriba=None: self.errores(servicios, arriba)  # noqa: E731
+        self.assertTrue(e({"web": self.web(build={"context": str(a / "atajo")})}))
+        self.assertTrue(e({"web": self.web()}, {"secrets": {"s": {"file": str(a / "atajo" / "s")}}}))
+        self.assertTrue(e({"web": self.web()}, {"volumes": {"v": {"driver_opts": {"type": "none", "o": "bind",
+                                                                                  "device": str(a / "atajo")}}}}))
+
+    def test_los_volumenes_con_nombre_solo_de_la_forma_admitida(self):
+        a = self.app
+        bien = [{}, {"driver": "local"}, {"driver_opts": {"type": "none", "o": "bind", "device": str(a / "datos")}},
+                {"name": "estudio-demo_v", "driver": "local"}]
+        for v in bien:
+            with self.subTest(v):
+                self.assertEqual(self.errores({"web": self.web()}, {"volumes": {"v": v}}), [])
+        mal = [{"driver": "rclone"}, {"driver": "local", "driver_opts": {"type": "nfs", "o": "addr=10.0.0.1", "device": ":/x"}},
+               {"driver_opts": {"type": "none", "o": "bind,uid=0", "device": str(a / "datos")}},
+               {"driver_opts": {"type": "none", "o": "bind", "device": str(a / "datos"), "otra": "x"}},
+               {"driver_opts": {"type": "tmpfs", "device": "tmpfs"}},
+               {"driver_opts": {"type": "none", "o": "bind"}}]
+        for v in mal:
+            with self.subTest(v):
+                self.assertTrue(self.errores({"web": self.web()}, {"volumes": {"v": v}}), v)
+        self.assertTrue(self.errores({"web": self.web()}, {"models": {"m": {"model": "ai/x"}}}))
+
+    def test_nadie_escribe_en_sus_certificados(self):
+        a = self.app
+        (a / "certs").mkdir()
+        for origen in (a / "certs", a / "certs" / "sub"):
+            with self.subTest(str(origen)):
+                self.assertTrue(self.errores({"web": self.web(volumes=[self.bind(origen)])}))
+        self.assertEqual(self.errores({"web": self.web(volumes=[self.bind(a / "certs", ro=True)])}), [])
+
+    def test_el_publico_no_se_llama_web_ni_entra_en_la_red_del_proxy(self):
+        t = telemetria(str(self.app), 4443)
+        self.assertTrue(any("web" in e for e in self.errores({"web": t}, publico=("web", 4443))))
+        lim = revisar_compose.limites({"services": {"web": t}}, "demo", "256m", "0.5", "proxy", ("web", 4443))
+        self.assertNotIn("networks", lim["services"]["web"])
+        with self.assertRaises(ValueError):
+            import estudio
+            estudio.validar_puerta("web", 4443)
+
+    def test_el_publico_va_con_uid_y_gid_y_ninguno_es_cero(self):
+        for cambios in ({"user": "1000"}, {"user": "1000:0"}, {"group_add": ["00"]}, {"group_add": [0]},
+                        {"group_add": ["staff"]}, {"group_add": ["root"]}, {"user": "1000:01x"}):
+            with self.subTest(cambios):
+                t = telemetria(str(self.app), 4443, **cambios)
+                self.assertTrue(self.errores({"telemetria": t, "web": self.web()}, publico=("telemetria", 4443)))
+        t = telemetria(str(self.app), 4443, user="1000:1000", group_add=["1001", 1002])
+        self.assertEqual(self.errores({"telemetria": t, "web": self.web()}, publico=("telemetria", 4443)), [])
+
+
+def hay_docker_de_verdad() -> bool:
+    if not shutil.which("docker"):
+        return False
+    for orden in (["docker", "version"], ["docker", "image", "inspect", "busybox:latest"]):
+        if subprocess.run(orden, capture_output=True, timeout=30).returncode != 0:
+            return False
+    return True
+
+
+@unittest.skipUnless(hay_docker_de_verdad(), "hace falta Docker y la imagen busybox:latest en esta máquina")
+class TestConDockerDeVerdad(unittest.TestCase):
+    """Lo que un docker falso no puede decir: qué monta Docker de verdad.
+    Cada prueba crea su proyecto `estudio-<app>` con un nombre al azar y lo
+    quita al final por sus etiquetas, de uno en uno: nada más."""
+
+    def setUp(self):
+        import secrets
+        self.tmp = Path(tempfile.mkdtemp(prefix="estudio-docker-"))
+        self.app = f"prueba-{secrets.token_hex(4)}"
+        self.entorno = {"ESTUDIO_RAIZ": str(self.tmp / "srv"), "ESTUDIO_ESPERA": "30"}
+        r = correr(["bash", str(SERVIDOR / "preparar-app.sh"), self.app], self.entorno)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.d = self.tmp / "srv" / self.app
+        self.a = self.d / "app"
+        (self.a / "datos").mkdir()
+        (self.a / "datos" / "LEEME").write_text("lo de la app\n")
+
+    def tearDown(self):
+        proyecto = f"label=com.docker.compose.project=estudio-{self.app}"
+        for id_ in correr(["docker", "ps", "-aq", "--filter", proyecto]).stdout.split():
+            correr(["docker", "rm", "-f", id_])
+        for red in correr(["docker", "network", "ls", "-q", "--filter", proyecto]).stdout.split():
+            correr(["docker", "network", "rm", red])
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def compose(self, volumen: str) -> None:
+        (self.a / "compose.yaml").write_text(
+            "services:\n  web:\n    image: busybox:latest\n"
+            '    command: ["httpd", "-f", "-p", "8000", "-h", "/d"]\n'
+            '    ports: ["127.0.0.1:${PUERTO:-8000}:8000"]\n'
+            f'    volumes: ["{volumen}"]\n')
+
+    def construir(self):
+        return correr(["bash", str(SERVIDOR / "construir.sh"), self.app], self.entorno, cwd="/")
+
+    def contenedores(self) -> list[str]:
+        return correr(["docker", "ps", "-aq", "--filter", f"label=com.docker.compose.project=estudio-{self.app}"]).stdout.split()
+
+    def test_lo_que_se_monta_por_stdin_es_lo_que_se_reviso(self):
+        self.compose("./datos:/d:ro")
+        r = self.construir()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        montajes = json.loads(correr(["docker", "inspect", f"estudio-{self.app}-web-1",
+                                      "--format", "{{json .Mounts}}"]).stdout)
+        self.assertEqual([(m["Source"], m["Destination"], m["RW"]) for m in montajes],
+                         [(str(self.a / "datos"), "/d", False)])
+        self.assertEqual(correr(["docker", "exec", f"estudio-{self.app}-web-1", "cat", "/d/LEEME"]).stdout,
+                         "lo de la app\n")
+
+    def test_un_enlace_con_dolar_en_el_nombre_ya_no_se_monta(self):
+        """Reproducido el 9-dic: se revisaba `datos$${X}` (no existe) y se
+        montaba `datos${X}`, un enlace a la carpeta de arriba de la app."""
+        (self.a / "datos${X}").symlink_to(self.d)
+        self.compose("./datos$${X}:/d:ro")
+        r = self.construir()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("$", r.stderr)
+        self.assertEqual(self.contenedores(), [])
 
 class TestCortafuegos(ConRaiz):
     """`instalar cortafuegos` con `id`, `ufw`, `ss` y `sshd` falsos: lo que
@@ -1609,6 +1810,11 @@ class TestPuertas(ConRaiz):
         self.n = puerto_libre()
         while 8100 <= self.n <= 8999:
             self.n = puerto_libre()
+        # El /etc/passwd del «servidor»: sin usuarios, así el uid de quien
+        # corre las pruebas (el único al que se puede dar un archivo sin
+        # root) no es de un usuario de verdad.
+        (self.tmp / "passwd").write_text("")
+        self.entorno["ESTUDIO_PASSWD"] = str(self.tmp / "passwd")
 
     def puerta(self, *args):
         return self.orden("puertos.sh", *args)
@@ -1752,6 +1958,61 @@ class TestPuertas(ConRaiz):
                      ("--dominio", "x.com", "--uid", "abc"), ("--dominio", "x.com")):
             with self.subTest(args):
                 self.assertEqual(self.puerta("tesla", "certificado", *args).returncode, 2)
+
+    def test_el_publico_no_puede_ser_web(self):
+        self.preparada("tesla")
+        r = self.puerta("tesla", "abrir", "web", str(self.n))
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("web", r.stderr)
+
+    def test_el_certificado_no_sigue_enlaces_ni_se_da_a_un_usuario_de_verdad(self):
+        if not shutil.which("openssl"):
+            self.skipTest("hace falta openssl")
+        d = self.preparada("tesla")
+        uid = str(os.getuid())
+        fuera = self.tmp / "de-root"
+        fuera.write_text("no tocar\n")
+        # Un enlace en cualquiera de sus archivos o carpetas: nada se escribe ni se lee.
+        for ruta in (d / "app" / "certs" / "ca.crt", d / "app" / "certs" / "servidor.key", d / "ca" / "ca.key",
+                     d / "app" / "certs", d / "ca"):
+            with self.subTest(str(ruta.relative_to(d))):
+                shutil.rmtree(d / "app" / "certs", ignore_errors=True); shutil.rmtree(d / "ca", ignore_errors=True)
+                for x in (d / "app" / "certs", d / "ca"):
+                    if x.is_symlink():
+                        x.unlink()
+                ruta.parent.mkdir(parents=True, exist_ok=True)
+                ruta.symlink_to(fuera)
+                r = self.puerta("tesla", "certificado", "--dominio", "t.ejemplo.com", "--uid", uid)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("enlace", r.stderr)
+                self.assertNotIn("no tocar", r.stdout)
+                self.assertEqual(fuera.read_text(), "no tocar\n")
+                ruta.unlink()
+        shutil.rmtree(d / "app" / "certs", ignore_errors=True); shutil.rmtree(d / "ca", ignore_errors=True)
+        # Un uid de un usuario de verdad del servidor, no; fuera de 1000-65534, tampoco.
+        self.entorno["ESTUDIO_PASSWD"] = str(self.tmp / "passwd")
+        (self.tmp / "passwd").write_text(f"ubuntu:x:{uid}:{uid}::/home/ubuntu:/bin/bash\n")
+        r = self.puerta("tesla", "certificado", "--dominio", "t.ejemplo.com", "--uid", uid)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("ubuntu", r.stderr)
+        for malo in ("999", "65535", "0"):
+            self.assertEqual(self.puerta("tesla", "certificado", "--dominio", "t.ejemplo.com", "--uid", malo).returncode, 2)
+        # Si no se puede dar la llave a ese uid, no se deja nada escrito.
+        (self.tmp / "passwd").write_text("")
+        otro = "64999" if os.getuid() != 64999 else "64998"
+        r = self.puerta("tesla", "certificado", "--dominio", "t.ejemplo.com", "--uid", otro)
+        if os.geteuid() != 0:
+            self.assertNotEqual(r.returncode, 0)
+            self.assertFalse((d / "app" / "certs" / "servidor.key").exists())
+            self.assertFalse((d / "ca" / "ca.key").exists())
+
+    def test_una_opcion_sin_valor_no_se_queda_girando(self):
+        self.preparada("tesla")
+        for args in (("--dominio",), ("--dominio", "t.ejemplo.com", "--uid")):
+            with self.subTest(args):
+                r = subprocess.run(["bash", str(SERVIDOR / "puertos.sh"), "tesla", "certificado", *args],
+                                   capture_output=True, text=True, timeout=10, env={**os.environ, **self.entorno})
+                self.assertEqual(r.returncode, 2)
 
     def test_publicar_no_borra_los_certificados_y_no_deja_subirlos(self):
         if not shutil.which("openssl"):
@@ -1914,8 +2175,9 @@ class TestPuertaPorElEnvoltorio(unittest.TestCase):
             f.chmod(0o755)
         self.raiz = self.tmp / "srv"
         self.casa = self.tmp / "estudio-home"
+        (self.tmp / "passwd").write_text("")
         self.entorno = {"PATH": f"{self.bin}:{os.environ['PATH']}", "ESTUDIO_SERVIDOR_RAIZ": str(self.raiz),
-                        "ESTUDIO_HOME": str(self.casa)}
+                        "ESTUDIO_HOME": str(self.casa), "ESTUDIO_PASSWD": str(self.tmp / "passwd")}
         self.proyecto = self.tmp / "tesla"
         self.proyecto.mkdir()
         r = correr([sys.executable, str(ESTUDIO), "registrar", str(self.proyecto), "--nombre", "Tesla"], self.entorno)

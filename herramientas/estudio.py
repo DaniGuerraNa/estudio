@@ -2374,6 +2374,8 @@ def validar_puerta(servicio, puerto) -> tuple[str, int]:
     servicio = str(servicio or "")
     if not SERVICIO_VALIDO.match(servicio):
         raise ValueError("--servicio: el nombre que tiene en su compose.yaml (minúsculas, números, _ . -)")
+    if servicio == "web":
+        raise ValueError("--servicio: «web» es el que va detrás del proxy; la puerta pública es para otro servicio")
     texto = str(puerto if puerto is not None else "")
     if not re.fullmatch(r"[1-9][0-9]{3,4}", texto) or not 1024 <= int(texto) <= 65535:
         raise ValueError("--puerto: un número entre 1024 y 65535")

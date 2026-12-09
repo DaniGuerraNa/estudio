@@ -73,7 +73,9 @@ sobre ese alias **sin volver a preguntarle**. Su clic es su sí. `ssh`, `scp`,
      - el `.env` con `env_file: .env` (y ni `.env` ni `.env.ejemplo` pueden
        ser enlaces a otro archivo: no se levanta). Todo `env_file`,
        `label_file` y `dockerfile`, dentro del proyecto; sin `build.ssh` y
-       sin `name:` en los volúmenes (el servidor les pone el suyo);
+       sin `name:` en los volúmenes (el servidor les pone el suyo). Ninguna
+       ruta con `$` en el nombre. Los volúmenes con nombre, sin `driver` (o
+       `local`) y sin `driver_opts`; `certs/` nunca se monta para escribir;
      - nada de `privileged`, `cap_add`, `devices`, `network_mode: host`, ni
        el socket de Docker. La memoria y la CPU las pone el servidor.
    - **`.env.ejemplo`**: cada clave que la app lee, con un valor de ejemplo
@@ -255,9 +257,12 @@ pública: **un servicio, un puerto TCP**, decidido por ella.
     redes de fuera (tampoco la del proxy);
   - `image:` publicada y fijada (con su versión, mejor con su digest
     `@sha256:…`), nunca `latest` y nunca `build:`;
-  - `user:` con un uid numérico que no sea 0, y si lleva grupo, tampoco 0
-    (`"1000:1000"`, o el que use la imagen: `docker image inspect` lo dice);
-    sin `group_add` de root;
+  - `user: "uid:gid"`, **los dos** con número y ninguno 0 (sin grupo,
+    Docker le pone el 0): `"10001:10001"`, o los de su imagen
+    (`docker image inspect` lo dice); un uid que no sea el de un usuario
+    del servidor (los de las personas suelen empezar en 1000). `group_add`,
+    sólo números y nunca 0;
+  - no se llama `web` (ése va detrás del proxy);
   - `read_only: true` y `cap_drop: [ALL]`;
   - todo lo que monta, **de sólo lectura** (`:ro`): sus certificados y,
     si la lee de un archivo, su configuración. Nada de escribir en el
@@ -267,7 +272,7 @@ pública: **un servicio, un puerto TCP**, decidido por ella.
 - **Sus certificados no se suben nunca al repositorio** (añade `certs/` al
   `.gitignore`; si el repositorio los trae, el servidor no publica). Se
   hacen allí: `puerto <app> certificado --dominio <su dominio> --uid <el uid
-  de su user:>` crea una CA propia y el certificado y la llave del servidor
+  de su user:, de 1000 a 65534 y que no sea de un usuario del servidor>` crea una CA propia y el certificado y la llave del servidor
   en `certs/` de la app, sin pisar los que haya. La salida es sólo el
   certificado de la CA (público): es lo que va en la configuración del
   cliente (el coche, por ejemplo), y se lo puedes enseñar. Las llaves no
@@ -294,7 +299,7 @@ services:
     # La versión que corresponda, y mejor fijada por su digest:
     # tesla/fleet-telemetry:<versión>@sha256:<digest>
     image: tesla/fleet-telemetry:<versión>
-    user: "1000:1000"          # o el uid de su imagen; nunca 0
+    user: "10001:10001"        # uid:gid, los dos, ninguno 0 ni de un usuario del servidor
     read_only: true
     cap_drop: [ALL]
     ports: ["4443:4443"]       # el único: el que ella abrió, en su config también 4443

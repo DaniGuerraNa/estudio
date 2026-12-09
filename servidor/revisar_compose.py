@@ -62,7 +62,8 @@ TODAS = {"", "0.0.0.0", "::"}
 SERVICIO_VALIDO = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,62}$")
 LINEA_PUBLICA = re.compile(r"^([a-z0-9][a-z0-9_.-]{0,62}) ([1-9][0-9]{3,4})/tcp\n$")
 #: Ni uid 0 ni grupo 0: el grupo root lee lo que en el servidor es de root:root 640.
-USUARIO_NO_ROOT = re.compile(r"^[1-9][0-9]*(:[1-9][0-9]*)?$")
+#: Los dos, y numéricos: sin grupo, Docker le pone el 0.
+USUARIO_NO_ROOT = re.compile(r"^[1-9][0-9]*:[1-9][0-9]*$")
 #: Los espacios de nombres que puede compartir un contenedor. En el público
 #: faltan todos: con `pid: "service:web"` veía el /proc de web, su .env dentro.
 ESPACIOS = ("network_mode", "pid", "ipc", "uts", "userns_mode", "cgroup")
@@ -146,8 +147,10 @@ def _revisar_publico(nombre: str, s: dict, n: int, redes: dict | None = None) ->
         definida = (redes or {}).get(red)
         if isinstance(definida, dict) and definida.get("external"):
             errores.append(f"{nombre}: está en internet y no entra en redes de fuera (ni la del proxy): quita «{red}»")
-    if any(str(g).strip() in ("0", "root") for g in (s.get("group_add") or [])):
-        errores.append(f"{nombre}: está en internet y no va en el grupo root (`group_add`)")
+    for g in s.get("group_add") or []:
+        # Como número: «00» también es el 0. Un nombre puede ser cualquiera.
+        if not re.fullmatch(r"[0-9]+", str(g).strip()) or int(str(g).strip()) == 0:
+            errores.append(f"{nombre}: está en internet y sus `group_add` van con número y nunca 0 ({g})")
     puertos = s.get("ports") or []
     if len(puertos) != 1 or not isinstance(puertos[0], dict):
         errores.append(f"{nombre}: está en internet y publica exactamente un puerto, el {n}")
@@ -164,8 +167,8 @@ def _revisar_publico(nombre: str, s: dict, n: int, redes: dict | None = None) ->
     if "ALL" not in [str(c).upper() for c in (s.get("cap_drop") or [])]:
         errores.append(f"{nombre}: está en internet y va con `cap_drop: [ALL]` (sin permisos de sistema)")
     if not USUARIO_NO_ROOT.match(str(s.get("user") or "")):
-        errores.append(f"{nombre}: está en internet y no corre como root ni en su grupo: `user: \"1000:1000\"` "
-                       "(o el uid de su imagen)")
+        errores.append(f"{nombre}: está en internet y va con `user: \"uid:gid\"`, los dos con número y ninguno 0 "
+                       "(`\"1000:1000\"`, o los de su imagen)")
     if s.get("build"):
         errores.append(f"{nombre}: está en internet y usa una imagen publicada (`image:`), no una que se construye aquí")
     imagen = str(s.get("image") or "")
@@ -242,32 +245,89 @@ def _enlace_en_el_camino(origen: str, carpeta: str) -> str | None:
     return None
 
 
-def _revisar_montajes(servicios: dict, carpeta: str) -> list[str]:
-    """Que ningún contenedor pueda cambiar el origen de un montaje por un
-    enlace (C-0553 del hub). Docker sigue los enlaces al montar: si un
-    contenedor escribe en una carpeta que contiene el origen de otro montaje,
-    puede cambiar ese origen por un enlace a <raíz>/<app>/ entre la revisión
-    y el `up`, y otro contenedor (root) escribiría allí."""
+def _origenes(config: dict, carpeta: str) -> list[tuple[tuple, str, str, bool]]:
+    """Todo lo que Docker resuelve del servidor al levantar (o al reiniciar):
+    [(clave, quién, ruta, se escribe)]. La clave dice qué cosa es, para no
+    comparar un montaje consigo mismo; un volumen con nombre es uno solo
+    aunque lo monten varios servicios."""
+    origenes = []
+    volumenes = config.get("volumes") or {}
+    for nombre, s in (config.get("services") or {}).items():
+        if not isinstance(s, dict):
+            continue
+        for i, v in enumerate(s.get("volumes") or []):
+            if not isinstance(v, dict):
+                continue
+            escribe = v.get("read_only") is not True
+            if v.get("type") == "bind" and v.get("source"):
+                origenes.append((("bind", nombre, i), nombre, str(v["source"]), escribe))
+            elif v.get("type") == "volume" and escribe:
+                definido = volumenes.get(v.get("source")) if isinstance(volumenes, dict) else None
+                opciones = definido.get("driver_opts") if isinstance(definido, dict) else None
+                if isinstance(opciones, dict) and opciones.get("device"):
+                    origenes.append((("vol", v.get("source")), nombre, str(opciones["device"]), True))
+        construir = s.get("build")
+        if isinstance(construir, dict):
+            contexto = str(construir.get("context") or carpeta)
+            if construir.get("context"):
+                origenes.append((("contexto", nombre), nombre, contexto, False))
+            if construir.get("dockerfile"):
+                df = str(construir["dockerfile"])
+                origenes.append((("dockerfile", nombre), nombre, df if os.path.isabs(df) else os.path.join(contexto, df), False))
+            extra = construir.get("additional_contexts")
+            pares = extra.items() if isinstance(extra, dict) else \
+                (str(x).partition("=")[::2] for x in extra) if isinstance(extra, list) else ()
+            for k, valor in pares:
+                if _contexto_local(str(valor)):
+                    origenes.append((("extra", nombre, k), nombre, str(valor), False))
+        elif isinstance(construir, str):
+            origenes.append((("contexto", nombre), nombre, construir, False))
+    if isinstance(volumenes, dict):
+        for nombre, v in volumenes.items():
+            opciones = v.get("driver_opts") if isinstance(v, dict) else None
+            if isinstance(opciones, dict) and opciones.get("device"):
+                origenes.append((("vol", nombre), f"volumen «{nombre}»", str(opciones["device"]), False))
+    for clase in ("secrets", "configs"):
+        for nombre, d in (config.get(clase) or {}).items():
+            if isinstance(d, dict) and d.get("file"):
+                origenes.append(((clase, nombre), f"{clase} «{nombre}»", str(d["file"]), False))
+    return origenes
+
+
+def _revisar_montajes(config: dict, carpeta: str) -> list[str]:
+    """Que ningún contenedor pueda cambiar un origen por un enlace (C-0553 y
+    segunda revisión de la 0.19). Docker resuelve los enlaces al levantar y
+    al reiniciar, no al revisar: si un contenedor escribe en una carpeta que
+    ES o CONTIENE un origen —de un montaje, un secreto, un `device`, el build—,
+    puede cambiarlo por un enlace a <raíz>/<app>/ y otro (root) escribiría
+    allí. Y ningún origen pasa ya por un enlace (lstat, desde app/)."""
     errores: list[str] = []
-    binds = []      # (servicio, origen normalizado, de escritura)
-    for nombre, s in servicios.items():
-        for v in (s.get("volumes") or []) if isinstance(s, dict) else []:
-            if isinstance(v, dict) and v.get("type") == "bind" and v.get("source"):
-                binds.append((nombre, os.path.normpath(str(v["source"])), v.get("read_only") is not True))
+    origenes = _origenes(config, carpeta)
     c = os.path.normpath(carpeta)
-    for i, (nombre, origen, escribe) in enumerate(binds):
-        enlace = _enlace_en_el_camino(origen, carpeta)
-        if enlace:
-            errores.append(f"{nombre}: monta {origen}, y {enlace} es un enlace; los montajes, carpetas de verdad")
+    certs = os.path.join(c, "certs")
+    vistos = set()
+    for _, quien, ruta, _ in origenes:
+        enlace = _enlace_en_el_camino(ruta, carpeta)
+        if enlace and (quien, enlace) not in vistos:
+            vistos.add((quien, enlace))
+            errores.append(f"{quien}: usa {ruta}, y {enlace} es un enlace; todo lo que se monta o se lee, "
+                           "archivos y carpetas de verdad")
+    for clave, quien, ruta, escribe in origenes:
         if not escribe:
             continue
+        origen = os.path.normpath(ruta)
+        dentro_de = origen.rstrip("/") + "/"
         if origen == c:
-            errores.append(f"{nombre}: monta la carpeta entera de la app para escribir; monta sólo la de sus datos "
+            errores.append(f"{quien}: monta la carpeta entera de la app para escribir; monta sólo la de sus datos "
                            "(./datos), o la entera con `:ro`")
-        for j, (otro, suyo, _) in enumerate(binds):
-            if j != i and suyo.startswith(origen.rstrip("/") + "/"):
-                errores.append(f"{nombre}: monta {origen} para escribir, y esa carpeta contiene lo que monta "
-                               f"«{otro}» ({suyo}); sepáralas o móntala con `:ro`")
+        if certs == origen or certs.startswith(dentro_de) or origen.startswith(certs + "/"):
+            errores.append(f"{quien}: monta {origen} para escribir, y ahí están sus certificados (certs/); "
+                           "móntala con `:ro`")
+        for otra, de_quien, suya, _ in origenes:
+            suya = os.path.normpath(suya)
+            if otra != clave and (suya == origen or suya.startswith(dentro_de)):
+                errores.append(f"{quien}: monta {origen} para escribir, y {'eso mismo' if suya == origen else 'esa carpeta contiene'} "
+                               f"lo que usa {de_quien} ({suya}); sepáralas o móntala con `:ro`")
                 break
     return errores
 
@@ -302,6 +362,9 @@ def revisar(config: dict, carpeta: str, puerto: int, red: str | None = None,
         # `config` lo resuelve y no debería llegar; si llega, no se sabe qué trae.
         errores.append("`include` trae otro compose de fuera: todo va en el compose.yaml de la app")
     servicio_publico, n_publico = publico if publico else (None, None)
+    if servicio_publico == "web":
+        # `web` es el que va detrás del proxy, en 127.0.0.1: nunca el público.
+        errores.append("«web» es el servicio que va detrás del proxy: el de la puerta pública tiene que ser otro")
     for nombre, s in servicios.items():
         if not isinstance(s, dict):
             errores.append(f"{nombre}: no se entiende su definición")
@@ -380,7 +443,18 @@ def revisar(config: dict, carpeta: str, puerto: int, red: str | None = None,
             elif publicado != str(puerto):
                 errores.append(f"{nombre}: publica el {publicado}, y el de esta app es el {puerto} "
                                "(\"127.0.0.1:${PUERTO}:…\")")
-    errores += _revisar_montajes(servicios, carpeta)
+    errores += _revisar_montajes(config, carpeta)
+    # `$` en una ruta: `config` la deja como `$$` y `up -f -` la vuelve a
+    # interpolar, así que se revisaba una y se montaba otra (reproducido con
+    # Docker de verdad el 9-dic). Ninguna ruta lleva `$`.
+    con_dolar = [r for _, _, r, _ in _origenes(config, carpeta) if "$" in r]
+    for s in servicios.values():
+        if isinstance(s, dict):
+            con_dolar += [r for clave in ("env_file", "label_file") for r in _rutas(s.get(clave)) if "$" in r]
+    for ruta in dict.fromkeys(con_dolar):
+        errores.append(f"{ruta}: una ruta con `$` no se puede revisar (compose la vuelve a leer); cámbiale el nombre")
+    if config.get("models"):
+        errores.append("`models` hace que el servidor descargue y corra modelos; una app no lo necesita aquí")
     for nombre, n in (config.get("networks") or {}).items():
         if isinstance(n, dict) and n.get("external") and (n.get("name") or nombre) != red:
             errores.append(f"red «{n.get('name') or nombre}»: es de fuera de la app")
@@ -399,9 +473,23 @@ def revisar(config: dict, carpeta: str, puerto: int, red: str | None = None,
             if not propios or not real.startswith(propios):
                 errores.append(f"volumen «{real}»: es de fuera de esta app (otra app o el servidor); "
                                "sus datos van en un volumen suyo o en ./datos")
-        opciones = (v or {}).get("driver_opts") if isinstance(v, dict) else None
-        if isinstance(opciones, dict) and opciones.get("device") and not dentro(str(opciones["device"]), carpeta):
-            errores.append(f"volumen «{nombre}»: monta {opciones['device']}, fuera de la carpeta de la app")
+        # Lista de ADMITIDOS: el driver de siempre, y si lleva opciones, sólo
+        # un bind a una carpeta suya. Cualquier otro driver u opción puede
+        # montar lo que sea (nfs, cifs, un plugin, opciones de montaje).
+        if v is not None and not isinstance(v, dict):
+            errores.append(f"volumen «{nombre}»: no se entiende su definición")
+            continue
+        v = v or {}
+        if str(v.get("driver") or "local") != "local":
+            errores.append(f"volumen «{nombre}»: el driver «{v.get('driver')}» no se admite; va el de siempre (local)")
+        opciones = v.get("driver_opts")
+        if opciones:
+            if not (isinstance(opciones, dict) and set(opciones) == {"type", "o", "device"}
+                    and str(opciones["type"]) == "none" and str(opciones["o"]) == "bind"):
+                errores.append(f"volumen «{nombre}»: sus `driver_opts` sólo pueden ser {{type: none, o: bind, "
+                               "device: una carpeta de la app}")
+            elif not dentro(str(opciones["device"]), carpeta):
+                errores.append(f"volumen «{nombre}»: monta {opciones['device']}, fuera de la carpeta de la app")
     for clase in ("secrets", "configs"):
         for nombre, d in (config.get(clase) or {}).items():
             archivo = d.get("file") if isinstance(d, dict) else None
@@ -421,7 +509,8 @@ def limites(config: dict, app: str, memoria: str, cpus: str, red: str | None = N
         if publico and nombre == publico[0]:
             servicios[nombre].update(json.loads(json.dumps(LIMITES_PUBLICO)))
     salida: dict = {"services": servicios}
-    if red and "web" in servicios:
+    # El público nunca entra en la red del proxy (y no puede llamarse web).
+    if red and "web" in servicios and not (publico and publico[0] == "web"):
         servicios["web"]["networks"] = {"default": {}, red: {"aliases": [f"estudio-{app}"]}}
         salida["networks"] = {red: {"external": True, "name": red}}
     return salida

@@ -54,6 +54,9 @@ case "$sub" in
 
   abrir)
     validar_puerta
+    # «web» va detrás del proxy, en 127.0.0.1: la puerta pública es de otro.
+    # (Cerrar sí lo admite: la puerta es su puerto, se llame como se llame.)
+    [[ "$servicio" != web ]] || { mal "«web» es el servicio que va detrás del proxy: la puerta pública es para otro"; exit 2; }
     linea=$(actual)
     if [[ "$linea" == "$servicio $n/tcp" ]]; then
       bien "la puerta de «$servicio» en $n/tcp ya estaba apuntada"; exit 0
@@ -142,36 +145,69 @@ case "$sub" in
     shift 2
     dominio=""; uid=""
     while [[ $# -gt 0 ]]; do
+      # Una opción sin su valor se dice y se sale: `shift 2` no podría y
+      # el bucle no acabaría nunca.
+      [[ $# -ge 2 ]] || { mal "$1 sin valor"; exit 2; }
       case "$1" in
-        --dominio) dominio="${2:-}"; shift 2 || true ;;
-        --uid) uid="${2:-}"; shift 2 || true ;;
+        --dominio) dominio="$2" ;;
+        --uid) uid="$2" ;;
         *) mal "opción desconocida: $1"; exit 2 ;;
       esac
+      shift 2
+    done
+    certs="$d/app/certs"; ca_dir="$d/ca"
+    # 🔴 Antes de nada: ningún enlace ni nada raro donde se va a escribir o
+    # leer. Root escribiría (y chown cambiaría) a través de un enlace que
+    # llegó con el código.
+    for x in "$d/app" "$certs" "$ca_dir"; do
+      [[ ! -L "$x" ]] || { mal "$x es un enlace: no se toca"; exit 1; }
+      [[ ! -e "$x" || -d "$x" ]] || { mal "$x no es una carpeta: no se toca"; exit 1; }
+    done
+    for x in "$certs/ca.crt" "$certs/servidor.crt" "$certs/servidor.key" "$ca_dir/ca.key" "$ca_dir/ca.srl"; do
+      [[ ! -L "$x" ]] || { mal "$x es un enlace: no se toca"; exit 1; }
+      [[ ! -e "$x" || -f "$x" ]] || { mal "$x no es un archivo normal: no se toca"; exit 1; }
     done
     dominio=$(tr 'A-Z' 'a-z' <<<"$dominio")
     [[ "$dominio" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ ]] || {
       mal "--dominio: el nombre con el que se conecta el cliente, p. ej. telemetria.tudominio.com"; exit 2; }
-    [[ "$uid" =~ ^[1-9][0-9]{0,9}$ ]] || { mal "--uid: el uid del servicio público (el de su user:), nunca 0"; exit 2; }
+    # El uid del servicio, no el de una persona del servidor: si existe en
+    # su /etc/passwd (`ubuntu`, p. ej.), esa persona tendría la llave.
+    [[ "$uid" =~ ^[1-9][0-9]{3,4}$ ]] && (( uid >= 1000 && uid <= 65534 )) || {
+      mal "--uid: el uid del servicio público (el de su user:), entre 1000 y 65534"; exit 2; }
+    quien=$(awk -F: -v u="$uid" '$3 == u {print $1; exit}' "${ESTUDIO_PASSWD:-/etc/passwd}" 2>/dev/null || true)
+    [[ -z "$quien" ]] || { mal "el uid $uid es de «$quien», un usuario de este servidor: usa otro en su user: (p. ej. 10001)"; exit 2; }
     command -v openssl >/dev/null || { mal "falta openssl en el servidor"; exit 1; }
     [[ -d "$d/app" ]] || { mal "la app aún no tiene código: publícala primero"; exit 1; }
-    certs="$d/app/certs"; ca_dir="$d/ca"
-    # Fuera de app/: ningún contenedor la monta, y con ella se firma todo.
-    for x in "$certs" "$ca_dir"; do
-      [[ ! -L "$x" ]] || { mal "$x es un enlace: no se toca"; exit 1; }
-    done
+    leer_ca() {
+      # Sin seguir enlaces: se abre con O_NOFOLLOW y se lee eso mismo.
+      python3 - "$certs/ca.crt" <<'LEER'
+import os, stat, sys
+fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW)
+with os.fdopen(fd, "rb") as f:
+    if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+        sys.exit("✗ ca.crt no es un archivo normal")
+    datos = f.read(20000).decode("ascii", "replace")
+if "PRIVATE" in datos or "-----BEGIN CERTIFICATE-----" not in datos:
+    sys.exit("✗ ca.crt no es un certificado")
+sys.stdout.write(datos)
+LEER
+    }
     hechos=0
     for x in "$certs/ca.crt" "$certs/servidor.crt" "$certs/servidor.key" "$ca_dir/ca.key"; do
-      [[ -e "$x" || -L "$x" ]] && hechos=$((hechos + 1))
+      [[ -e "$x" ]] && hechos=$((hechos + 1))
     done
     if (( hechos == 4 )); then
       nota "ya tenía sus certificados: no se pisan. El de la CA, para la configuración del cliente:"
-      cat "$certs/ca.crt"; exit 0
+      leer_ca; exit
     elif (( hechos > 0 )); then
       mal "hay certificados a medias en $certs o $ca_dir: no se pisan; míralo a mano"; exit 3
     fi
     umask 077
     tmp=$(mktemp -d "$d/.certificado.XXXXXX")
-    trap 'rm -rf -- "$tmp"' EXIT
+    nuevos=()
+    # Si algo falla a medias (el chown, p. ej.), no se deja nada escrito.
+    limpiar() { rm -rf -- "$tmp"; (( ${#nuevos[@]} == 0 )) || rm -f -- "${nuevos[@]}"; }
+    trap 'limpiar' EXIT
     # EC P-256: lo que piden los receptores con mTLS más comunes.
     openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 \
       -subj "/CN=CA de $app (estudio)" -keyout "$tmp/ca.key" -out "$tmp/ca.crt" \
@@ -183,18 +219,23 @@ case "$sub" in
       -days 825 -extfile "$tmp/ext" -out "$tmp/servidor.crt" 2>/dev/null
     mkdir -p "$ca_dir" "$certs"
     chmod 700 "$ca_dir"
+    nuevos=("$ca_dir/ca.key" "$certs/ca.crt" "$certs/servidor.crt" "$certs/servidor.key")
     install -m 600 "$tmp/ca.key" "$ca_dir/ca.key"
     install -m 644 "$tmp/ca.crt" "$certs/ca.crt"
     install -m 644 "$tmp/servidor.crt" "$certs/servidor.crt"
     install -m 600 "$tmp/servidor.key" "$certs/servidor.key"
     # La llave del servidor, del uid del servicio público: con read_only y
-    # sin permisos, es el único que la tiene que leer.
-    chown "$uid:$uid" "$certs/servidor.key" "$certs"
+    # sin permisos, es el único que la tiene que leer. `-h`: nunca a través
+    # de un enlace.
+    if ! chown -h "$uid:$uid" "$certs/servidor.key" "$certs"; then
+      mal "no pude darle la llave al uid $uid: no queda nada escrito"; exit 1
+    fi
     chmod 750 "$certs"
+    nuevos=()
     bien "certificados de $dominio hechos en el servidor (la llave no sale de ahí)"
     nota "en su compose: ./certs:/certs:ro; dentro, /certs/servidor.crt y /certs/servidor.key"
     nota "el de la CA, para la configuración del cliente (es público):"
-    cat "$certs/ca.crt" ;;
+    leer_ca ;;
 
   *) mal "puerto <app> lista | abrir <servicio> <N> | cerrar <servicio> <N> | certificado --dominio <d> --uid <N>"; exit 2 ;;
 esac
