@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# El primer cerrojo del repositorio de una app: lo que no se puede publicar
+# se rechaza EN GIT, antes de que main se mueva (tercera revisión de la 0.19).
+#
+#   (lo llama git, por el pre-receive que escribe ganchos.sh)
+#
+# Lo mismo mira el post-receive, como segunda red.
+set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/comun.sh"
+
+app="${1:-}"
+validar_app "$app"
+d=$(carpeta_app "$app")
+while read -r _ nuevo ref; do
+  [[ "$ref" == refs/heads/main && ! "$nuevo" =~ ^0+$ ]] || continue
+  motivo=$(arbol_que_no_se_publica "$d/repo.git" "$nuevo")
+  if [[ -n "$motivo" ]]; then
+    mal "$motivo: no se publica. Quítalo del repositorio y vuelve a publicar"
+    exit 1
+  fi
+done
+exit 0

@@ -61,7 +61,7 @@ if ! revisado=$(docker compose -p "estudio-$app" -f "$f" config --format json 2>
 fi
 if ! limites=$(printf '%s' "$revisado" \
      | python3 "$KIT_SERVIDOR/revisar_compose.py" --carpeta "$a" --puerto "$PUERTO" --app "$app" \
-         --memoria "$MEMORIA" --cpus "$CPUS" --original "$f" ${red:+--red "$red"} ${publicos:+--publicos "$publicos"}); then
+         --memoria "$MEMORIA" --cpus "$CPUS" --original "$f" --certs "$d/certs" ${red:+--red "$red"} ${publicos:+--publicos "$publicos"}); then
   fallo "el compose no se puede levantar así (lo de arriba dice por qué)"
 fi
 printf '%s\n' "$limites" > "$d/limites.json"

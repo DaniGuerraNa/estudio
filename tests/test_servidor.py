@@ -589,6 +589,34 @@ class TestTerceraRevision(unittest.TestCase):
         t = telemetria(str(self.app), 4443, networks={"default": None})
         self.assertEqual(self.errores({"web": self.web(), "telemetria": t}, publico=("telemetria", 4443)), [])
 
+
+class TestElComposeOriginal(unittest.TestCase):
+    """`include`, `extends`, `env_file` y `label_file`, sólo donde compose
+    las entiende: un `environment` o unas `labels` que se llamen así no."""
+
+    def revisar(self, texto: str) -> list[str]:
+        with tempfile.TemporaryDirectory() as t:
+            ruta = Path(t) / "compose.yaml"
+            ruta.write_text(texto)
+            return revisar_compose.revisar_original(str(ruta))
+
+    def test_un_environment_o_unas_labels_con_esos_nombres_pasan(self):
+        texto = ("services:\n  web:\n    image: x:1\n    env_file: .env\n"
+                 "    environment:\n      include: a\n      extends: b\n      env_file: /etc/hostname\n      label_file: c\n"
+                 "    labels:\n      extends: d\n      env_file: e\n"
+                 "x-notas:\n  include: nada\n")
+        self.assertEqual(self.revisar(texto), [])
+
+    def test_donde_compose_las_entiende_no_pasan(self):
+        for texto in ("include: [otro.yaml]\nservices: {web: {image: x:1}}\n",
+                      "include:\n  - path: otro.yaml\n    env_file: /etc/hostname\nservices: {web: {image: x:1}}\n",
+                      "services:\n  web: {image: x:1, extends: {file: o.yaml, service: b}}\n",
+                      "services:\n  web: {image: x:1, label_file: etiquetas}\n",
+                      "services:\n  web: {image: x:1, env_file: /etc/hostname}\n",
+                      "x-m: &m {env_file: /etc/hostname}\nservices:\n  web:\n    image: x:1\n    <<: *m\n"):
+            with self.subTest(texto):
+                self.assertTrue(self.revisar(texto))
+
 def hay_docker_de_verdad() -> bool:
     if not shutil.which("docker"):
         return False
@@ -682,6 +710,52 @@ class TestConDockerDeVerdad(unittest.TestCase):
             with self.subTest(compose):
                 r = self.revisar_de_verdad(compose)
                 self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_el_publico_monta_sus_certificados_de_fuera_de_app_y_solo_el(self):
+        if not shutil.which("openssl"):
+            self.skipTest("hace falta openssl")
+        digest = correr(["docker", "image", "inspect", "alpine:latest", "--format", "{{index .RepoDigests 0}}"]).stdout.strip()
+        if "@sha256:" not in digest:
+            self.skipTest("hace falta alpine:latest con su digest")
+        n = puerto_libre()
+        while 8100 <= n <= 8999:
+            n = puerto_libre()
+        (self.tmp / "passwd").write_text("")
+        self.entorno["ESTUDIO_PASSWD"] = str(self.tmp / "passwd")
+        uid = os.getuid()
+        r = correr(["bash", str(SERVIDOR / "puertos.sh"), self.app, "certificado", "--dominio", "t.ejemplo.com",
+                    "--uid", str(uid)], self.entorno)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(correr(["bash", str(SERVIDOR / "puertos.sh"), self.app, "abrir", "telemetria", str(n)],
+                                self.entorno).returncode, 0)
+        certs = self.d / "certs"
+
+        def compose(montaje_de_web=""):
+            (self.a / "compose.yaml").write_text(
+                "services:\n  web:\n    image: busybox:latest\n"
+                '    command: ["httpd", "-f", "-p", "8000", "-h", "/d"]\n'
+                '    ports: ["127.0.0.1:${PUERTO:-8000}:8000"]\n'
+                f'    volumes: ["./datos:/d:ro"{montaje_de_web}]\n'
+                f"  telemetria:\n    image: {digest}\n    user: \"{uid}:{uid}\"\n    read_only: true\n"
+                f"    cap_drop: [ALL]\n    command: [\"nc\", \"-lk\", \"-p\", \"{n}\", \"-e\", \"cat\"]\n"
+                f'    ports: ["{n}:{n}"]\n    volumes: ["{certs}:/certs:ro"]\n')
+        # Otro servicio que también la monte, no; ni ella para escribir.
+        compose(f', "{certs}:/c:ro"')
+        self.assertNotEqual(self.construir().returncode, 0)
+        (self.a / "compose.yaml").write_text((self.a / "compose.yaml").read_text())
+        compose()
+        texto = (self.a / "compose.yaml").read_text()
+        (self.a / "compose.yaml").write_text(texto.replace(f"{certs}:/certs:ro", f"{certs}:/certs"))
+        self.assertNotEqual(self.construir().returncode, 0)
+        self.assertEqual(self.contenedores(), [])
+        compose()
+        r = self.construir()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        montajes = json.loads(correr(["docker", "inspect", f"estudio-{self.app}-telemetria-1",
+                                      "--format", "{{json .Mounts}}"]).stdout)
+        self.assertEqual([(m["Source"], m["Destination"], m["RW"]) for m in montajes], [(str(certs), "/certs", False)])
+        leida = correr(["docker", "exec", f"estudio-{self.app}-telemetria-1", "head", "-c", "27", "/certs/servidor.key"])
+        self.assertEqual(leida.stdout, "-----BEGIN PRIVATE KEY-----")
 
     def test_un_enlace_con_dolar_en_el_nombre_ya_no_se_monta(self):
         """Reproducido el 9-dic: se revisaba `datos$${X}` (no existe) y se
@@ -2073,11 +2147,19 @@ class TestPuertas(ConRaiz):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("-----BEGIN CERTIFICATE-----", r.stdout)
         self.assertNotIn("PRIVATE", r.stdout + r.stderr)
-        certs = d / "app" / "certs"
+        # Fuera de app/: ni en el contexto del build ni en el checkout. Y la
+        # orden dice la línea exacta para el compose.
+        self.assertFalse((d / "app" / "certs").exists())
+        self.assertIn(f"{d}/certs:/certs:ro", r.stdout)
+        certs = d / "certs"
         self.assertEqual(sorted(p.name for p in certs.iterdir()), ["ca.crt", "servidor.crt", "servidor.key"])
         llave = certs / "servidor.key"
-        self.assertEqual(stat.S_IMODE(llave.stat().st_mode), 0o600)
-        self.assertEqual(llave.stat().st_uid, int(uid))
+        # De quien la hace (root en el servidor), con el grupo del servicio
+        # público: él la lee y no la puede cambiar; los demás ni entran.
+        for ruta, modo in ((llave, 0o640), (certs, 0o750)):
+            self.assertEqual(stat.S_IMODE(ruta.stat().st_mode), modo)
+            self.assertEqual(ruta.stat().st_uid, os.geteuid())
+            self.assertEqual(ruta.stat().st_gid, int(uid))
         # La llave de la CA no va donde monta el contenedor, ni la ve nadie más.
         ca = d / "ca" / "ca.key"
         self.assertEqual(stat.S_IMODE(ca.stat().st_mode), 0o600)
@@ -2111,11 +2193,11 @@ class TestPuertas(ConRaiz):
         fuera = self.tmp / "de-root"
         fuera.write_text("no tocar\n")
         # Un enlace en cualquiera de sus archivos o carpetas: nada se escribe ni se lee.
-        for ruta in (d / "app" / "certs" / "ca.crt", d / "app" / "certs" / "servidor.key", d / "ca" / "ca.key",
-                     d / "app" / "certs", d / "ca"):
+        for ruta in (d / "certs" / "ca.crt", d / "certs" / "servidor.key", d / "ca" / "ca.key",
+                     d / "certs", d / "ca"):
             with self.subTest(str(ruta.relative_to(d))):
-                shutil.rmtree(d / "app" / "certs", ignore_errors=True); shutil.rmtree(d / "ca", ignore_errors=True)
-                for x in (d / "app" / "certs", d / "ca"):
+                shutil.rmtree(d / "certs", ignore_errors=True); shutil.rmtree(d / "ca", ignore_errors=True)
+                for x in (d / "certs", d / "ca"):
                     if x.is_symlink():
                         x.unlink()
                 ruta.parent.mkdir(parents=True, exist_ok=True)
@@ -2126,7 +2208,7 @@ class TestPuertas(ConRaiz):
                 self.assertNotIn("no tocar", r.stdout)
                 self.assertEqual(fuera.read_text(), "no tocar\n")
                 ruta.unlink()
-        shutil.rmtree(d / "app" / "certs", ignore_errors=True); shutil.rmtree(d / "ca", ignore_errors=True)
+        shutil.rmtree(d / "certs", ignore_errors=True); shutil.rmtree(d / "ca", ignore_errors=True)
         # Un uid de un usuario de verdad del servidor, no; fuera de 1000-65534, tampoco.
         self.entorno["ESTUDIO_PASSWD"] = str(self.tmp / "passwd")
         (self.tmp / "passwd").write_text(f"ubuntu:x:{uid}:{uid}::/home/ubuntu:/bin/bash\n")
@@ -2141,7 +2223,7 @@ class TestPuertas(ConRaiz):
         r = self.puerta("tesla", "certificado", "--dominio", "t.ejemplo.com", "--uid", otro)
         if os.geteuid() != 0:
             self.assertNotEqual(r.returncode, 0)
-            self.assertFalse((d / "app" / "certs" / "servidor.key").exists())
+            self.assertFalse((d / "certs" / "servidor.key").exists())
             self.assertFalse((d / "ca" / "ca.key").exists())
 
     def test_una_opcion_sin_valor_no_se_queda_girando(self):
@@ -2192,6 +2274,28 @@ class TestPuertas(ConRaiz):
                 # Lo quita del todo antes de la siguiente.
                 correr(["git", "-C", str(self.tmp / "local"), "reset", "-q", "--hard", bueno])
 
+    def test_el_push_con_un_enlace_lo_rechaza_git_y_main_ni_se_mueve(self):
+        d = self.preparada("tesla")
+        self.assertTrue(os.access(d / "repo.git" / "hooks" / "pre-receive", os.X_OK))
+        self.push(d, {"LEEME.md": "uno\n"})
+        bueno = correr(["git", "--git-dir", str(d / "repo.git"), "rev-parse", "main"]).stdout.strip()
+        for nombre, (archivos, enlaces) in {"enlace": ({}, {"atajo": str(d)}), "datos": ({"datos/x": "y\n"}, {}),
+                                            "certs": ({"certs/servidor.key": "z\n"}, {})}.items():
+            with self.subTest(nombre):
+                r = self.push(d, archivos, enlaces)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("[remote rejected]", r.stderr)
+                self.assertNotIn("construyendo", r.stdout + r.stderr)
+                self.assertEqual(correr(["git", "--git-dir", str(d / "repo.git"), "rev-parse", "main"]).stdout.strip(), bueno)
+                correr(["git", "-C", str(self.tmp / "local"), "reset", "-q", "--hard", bueno])
+        # Sin el pre-receive (una app de antes que aún no publicó), el
+        # post-receive sigue siendo la segunda red: no llega a app/.
+        (d / "repo.git" / "hooks" / "pre-receive").unlink()
+        r = self.push(d, {}, {"atajo": str(d)})
+        self.assertIn("no se publica", r.stdout + r.stderr)
+        self.assertFalse((d / "app" / "atajo").is_symlink())
+        self.assertEqual(correr(["git", "--git-dir", str(d / "repo.git"), "rev-parse", "main"]).stdout.strip(), bueno)
+
     def test_un_cerrojo_por_app_y_nada_corre_a_la_vez(self):
         import fcntl
         d = self.preparada("tesla")
@@ -2225,7 +2329,7 @@ class TestPuertas(ConRaiz):
             self.skipTest("hace falta openssl")
         d = self.preparada("tesla")
         self.puerta("tesla", "certificado", "--dominio", "telemetria.ejemplo.com", "--uid", str(os.getuid()))
-        llave = (d / "app" / "certs" / "servidor.key").read_bytes()
+        llave = (d / "certs" / "servidor.key").read_bytes()
         local = self.tmp / "local"
         git = lambda *a: correr(["git", "-C", str(local), *a], {"GIT_AUTHOR_NAME": "p", "GIT_AUTHOR_EMAIL": "p@x",  # noqa: E731
                                                                 "GIT_COMMITTER_NAME": "p", "GIT_COMMITTER_EMAIL": "p@x",
@@ -2235,13 +2339,13 @@ class TestPuertas(ConRaiz):
         git("add", "-A"); git("commit", "-q", "-m", "uno")
         git("push", "-q", str(d / "repo.git"), "HEAD:main")
         self.assertTrue((d / "app" / "LEEME.md").exists())
-        self.assertEqual((d / "app" / "certs" / "servidor.key").read_bytes(), llave)
+        self.assertEqual((d / "certs" / "servidor.key").read_bytes(), llave)
         (local / "certs").mkdir()
         (local / "certs" / "servidor.key").write_text("una del repo\n")
         git("add", "-A"); git("commit", "-q", "-m", "con llave")
         r = git("push", str(d / "repo.git"), "HEAD:main")
         self.assertIn("certificados", r.stdout + r.stderr)
-        self.assertEqual((d / "app" / "certs" / "servidor.key").read_bytes(), llave)
+        self.assertEqual((d / "certs" / "servidor.key").read_bytes(), llave)
 
     def test_quitar_la_app_cierra_su_puerta_y_mirar_la_ensena(self):
         d = self.preparada("tesla")
@@ -2434,6 +2538,18 @@ class TestPuertaPorElEnvoltorio(unittest.TestCase):
         self.assertEqual(self.s("puerto", self.pid, "cerrar", "telemetria", "x").returncode, 2)
         self.assertEqual(self.s("puerto", self.pid, "lista", "de-mas").returncode, 2)
         self.assertEqual(self.s("puerto", self.pid, "otra-cosa").returncode, 1)
+        # Una app preparada antes del pre-receive lo recibe al publicar, sin pedir nada.
+        gancho = self.raiz / self.pid / "repo.git" / "hooks" / "pre-receive"
+        gancho.unlink()
+        e = {"GIT_AUTHOR_NAME": "p", "GIT_AUTHOR_EMAIL": "p@x", "GIT_COMMITTER_NAME": "p", "GIT_COMMITTER_EMAIL": "p@x"}
+        correr(["git", "init", "-q", "-b", "main", str(self.proyecto)])
+        (self.proyecto / "LEEME.md").write_text("hola\n")
+        correr(["git", "-C", str(self.proyecto), "add", "LEEME.md"], e)
+        correr(["git", "-C", str(self.proyecto), "commit", "-q", "-m", "uno"], e)
+        self.permiso("publicar")
+        r = subprocess.run(["bash", str(ENVOLTORIO), "estudio-mi-vps", "publicar", self.pid], capture_output=True, text=True,
+                           timeout=120, env={**os.environ, **self.entorno, **e}, cwd=self.proyecto, stdin=subprocess.DEVNULL)
+        self.assertTrue(os.access(gancho, os.X_OK), r.stdout + r.stderr)
         # Otra app del mismo servidor, ni mirarla.
         self.permiso("publicar")
         self.assertEqual(self.s("puerto", "otra", "lista").returncode, 1)

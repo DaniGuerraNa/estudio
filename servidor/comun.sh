@@ -49,6 +49,23 @@ tomar_cerrojo() {
   export ESTUDIO_CERROJO_DE="$app"
 }
 
+# Por qué un commit no se publica, o nada. Lo miran el pre-receive (que lo
+# rechaza en git) y el post-receive (segunda red): un enlace versionado lo
+# crea git en app/ y Docker lo seguiría al montar, y `certs` y `datos` son del
+# servidor, no del repositorio (git borraría la carpeta no seguida).
+arbol_que_no_se_publica() {
+  local repo="$1" sha="$2" enlaces suyos
+  enlaces=$(git --git-dir="$repo" ls-tree -r "$sha" 2>/dev/null | awk '$1 == "120000" {sub(/^[^\t]*\t/, ""); print}' | head -5 || true)
+  if [[ -n "$enlaces" ]]; then
+    printf 'el repositorio trae enlaces (%s), y el servidor no los sigue' "$(tr '\n' ' ' <<<"$enlaces" | sed 's/ $//')"; return
+  fi
+  suyos=$(git --git-dir="$repo" ls-tree --name-only "$sha" -- certs datos 2>/dev/null || true)
+  if [[ -n "$suyos" ]]; then
+    printf 'el repositorio trae %s (sus certificados y sus datos viven en el servidor; añade certs/ y datos/ al .gitignore)' \
+      "$(tr '\n' ' ' <<<"$suyos" | sed 's/ $//')"
+  fi
+}
+
 # Lo que se ve desde el hub con `estado`: una línea, sin secretos.
 apuntar_estado() {
   local d="$1"; shift

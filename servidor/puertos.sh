@@ -158,12 +158,15 @@ case "$sub" in
       esac
       shift 2
     done
-    certs="$d/app/certs"; ca_dir="$d/ca"
+    # Fuera de app/ (último ajuste de la 0.19): así la llave no está ni en el
+    # checkout ni en el contexto de ningún build. El servicio público la monta
+    # de aquí, de sólo lectura, y es la única ruta de fuera que se le admite.
+    certs="$d/certs"; ca_dir="$d/ca"
     # 🔴 Antes de nada: ningún enlace ni nada raro donde se va a escribir o
     # leer. Root escribiría (y chown cambiaría) a través de un enlace que
     # llegó con el código.
     # Cada trozo de la ruta, bajo el cerrojo: ninguno es un enlace.
-    for x in "$d" "$d/app" "$certs" "$ca_dir"; do
+    for x in "$d" "$certs" "$ca_dir"; do
       [[ ! -L "$x" ]] || { mal "$x es un enlace: no se toca"; exit 1; }
       [[ ! -e "$x" || -d "$x" ]] || { mal "$x no es una carpeta: no se toca"; exit 1; }
     done
@@ -181,7 +184,6 @@ case "$sub" in
     quien=$(awk -F: -v u="$uid" '$3 == u {print $1; exit}' "${ESTUDIO_PASSWD:-/etc/passwd}" 2>/dev/null || true)
     [[ -z "$quien" ]] || { mal "el uid $uid es de «$quien», un usuario de este servidor: usa otro en su user: (p. ej. 10001)"; exit 2; }
     command -v openssl >/dev/null || { mal "falta openssl en el servidor"; exit 1; }
-    [[ -d "$d/app" ]] || { mal "la app aún no tiene código: publícala primero"; exit 1; }
     leer_ca() {
       # Sin seguir enlaces: se abre con O_NOFOLLOW y se lee eso mismo.
       python3 - "$certs/ca.crt" <<'LEER'
@@ -227,17 +229,17 @@ LEER
     install -m 600 "$tmp/ca.key" "$ca_dir/ca.key"
     install -m 644 "$tmp/ca.crt" "$certs/ca.crt"
     install -m 644 "$tmp/servidor.crt" "$certs/servidor.crt"
-    install -m 600 "$tmp/servidor.key" "$certs/servidor.key"
-    # La llave del servidor, del uid del servicio público: con read_only y
-    # sin permisos, es el único que la tiene que leer. `-h`: nunca a través
-    # de un enlace.
-    if ! chown -h "$uid:$uid" "$certs/servidor.key" "$certs"; then
-      mal "no pude darle la llave al uid $uid: no queda nada escrito"; exit 1
+    install -m 640 "$tmp/servidor.key" "$certs/servidor.key"
+    # De root, y del GRUPO del servicio público (su `user: "N:N"`): él la lee
+    # por el grupo y no puede cambiarla ni sus permisos; nadie más entra en la
+    # carpeta (750). `-h`: nunca a través de un enlace.
+    if ! chgrp -h "$uid" "$certs/servidor.key" "$certs"; then
+      mal "no pude darle la llave al grupo $uid: no queda nada escrito"; exit 1
     fi
     chmod 750 "$certs"
     nuevos=()
     bien "certificados de $dominio hechos en el servidor (la llave no sale de ahí)"
-    nota "en su compose: ./certs:/certs:ro; dentro, /certs/servidor.crt y /certs/servidor.key"
+    nota "en su compose, el servicio público monta exactamente: $certs:/certs:ro (dentro, /certs/servidor.crt y /certs/servidor.key)"
     nota "el de la CA, para la configuración del cliente (es público):"
     leer_ca ;;
 

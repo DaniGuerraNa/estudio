@@ -38,13 +38,8 @@ if [[ ! -d "$d/repo.git" ]]; then
 else
   nota "el repositorio ya estaba"
 fi
-# El gancho se reescribe siempre: así apunta a las órdenes de esta versión.
-cat > "$d/repo.git/hooks/post-receive" <<GANCHO
-#!/bin/sh
-# Lo escribe preparar-app.sh del kit estudio. Construye y levanta la app.
-exec env ESTUDIO_RAIZ='$RAIZ' bash '$KIT_SERVIDOR/post-receive' '$app'
-GANCHO
-chmod 755 "$d/repo.git/hooks/post-receive"
+# Los ganchos se reescriben siempre: así apuntan a las órdenes de esta versión.
+bash "$KIT_SERVIDOR/ganchos.sh" "$app"
 
 # El puerto: uno propio, que no use otra app ni otro programa. Se elige una vez.
 if [[ ! -s "$d/puerto" ]]; then

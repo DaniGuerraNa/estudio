@@ -75,16 +75,19 @@ sobre ese alias **sin volver a preguntarle**. Su clic es su sí. `ssh`, `scp`,
        `label_file` y `dockerfile`, dentro del proyecto; sin `build.ssh` y
        sin `name:` en los volúmenes (el servidor les pone el suyo). Ninguna
        ruta con `$` en el nombre. Los volúmenes con nombre, sin `driver` (o
-       `local`) y sin `driver_opts`; `certs/` sólo la monta el servicio de
-       la puerta pública, de sólo lectura (nadie más, ni `./`);
-     - `env_file` sólo `.env`; nada de `include`, `extends` ni `label_file`
-       (todo en el compose.yaml); sin `networks:` propias (la suya basta);
+       `local`) y sin `driver_opts`. **La única ruta de fuera** es la de
+       sus certificados: el servicio de la puerta pública, y sólo él, monta
+       exactamente la que dice `puerto <app> certificado`
+       (`/srv/estudio/<app>/certs:/certs:ro`), de sólo lectura;
+     - `env_file` sólo `.env`; nada de `include` arriba ni de `extends` o
+       `label_file` en un servicio (todo en el compose.yaml; en un
+       `environment` o unas `labels`, esos nombres no molestan); sin `networks:` propias (la suya basta);
        del `build`, sólo `context`, `dockerfile`, `args`, `target`,
        `labels`, `platforms`, `pull`, `no_cache`, `tags` y una caché que no
        sea una carpeta (`type=registry` o `inline`);
      - **en el repositorio, ningún enlace** (symlink), y ni `certs/` ni
-       `datos/`: van en el `.gitignore` (son del servidor; si llegan, no se
-       publica);
+       `datos/` en la raíz: van en el `.gitignore` (son del servidor; si
+       llegan, el push se rechaza y no se publica);
      - nada de `privileged`, `cap_add`, `devices`, `network_mode: host`, ni
        el socket de Docker. La memoria y la CPU las pone el servidor.
    - **`.env.ejemplo`**: cada clave que la app lee, con un valor de ejemplo
@@ -282,7 +285,9 @@ pública: **un servicio, un puerto TCP**, decidido por ella.
   `.gitignore`; si el repositorio los trae, el servidor no publica). Se
   hacen allí: `puerto <app> certificado --dominio <su dominio> --uid <el uid
   de su user:, de 1000 a 65534 y que no sea de un usuario del servidor>` crea una CA propia y el certificado y la llave del servidor
-  en `certs/` de la app, sin pisar los que haya. La salida es sólo el
+  en `/srv/estudio/<app>/certs/`, fuera del código (de root, que sólo lee
+  el grupo de ese uid: su `user:` va como `"N:N"`), sin pisar los que haya.
+  Su salida dice la línea exacta del montaje; cópiala. La salida es sólo el
   certificado de la CA (público): es lo que va en la configuración del
   cliente (el coche, por ejemplo), y se lo puedes enseñar. Las llaves no
   salen del servidor.
@@ -313,7 +318,8 @@ services:
     cap_drop: [ALL]
     ports: ["4443:4443"]       # el único: el que ella abrió, en su config también 4443
     volumes:
-      - ./certs:/certs:ro      # los que hizo `puerto <app> certificado`; nunca del repositorio
+      # La que dijo `puerto <app> certificado`, exacta: fuera del código, sólo él y sólo de lectura.
+      - /srv/estudio/<app>/certs:/certs:ro
 ```
 
 `<versión>` no se deja así: la pones tú, la que se use hoy.

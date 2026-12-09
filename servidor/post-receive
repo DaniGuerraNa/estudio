@@ -41,10 +41,9 @@ rechazar() {
   else git_app update-ref refs/heads/main "$viejo" "$nuevo_main"; fi
   exit 1
 }
-enlaces=$(git_app ls-tree -r "$nuevo_main" 2>/dev/null | awk '$1 == "120000" {sub(/^[^\t]*\t/, ""); print}' | head -5 || true)
-[[ -z "$enlaces" ]] || rechazar "el repositorio trae enlaces ($(tr '\n' ' ' <<<"$enlaces")), y el servidor no los sigue"
-suyos=$(git_app ls-tree --name-only "$nuevo_main" -- certs datos 2>/dev/null || true)
-[[ -z "$suyos" ]] || rechazar "el repositorio trae $(tr '\n' ' ' <<<"$suyos")(sus certificados y sus datos viven en el servidor; añade certs/ y datos/ al .gitignore)"
+# (El pre-receive ya lo rechaza en git; esto queda de segunda red.)
+motivo=$(arbol_que_no_se_publica "$d/repo.git" "$nuevo_main")
+[[ -z "$motivo" ]] || rechazar "$motivo"
 # `checkout -f` y no un clon: el .env (fuera de git) se queda donde está.
 git_app --work-tree="$d/app" checkout -q -f main
 bien "código de main en $d/app ($(git --git-dir="$d/repo.git" rev-parse --short main))"

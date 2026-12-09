@@ -113,6 +113,10 @@ case "$orden" in
       *) echo "✗ publicar <app> [--desde-cero]" >&2; exit 2 ;;
     esac
     subir
+    # Los ganchos de esta versión antes de cada push: una app preparada con
+    # una anterior recibe así el pre-receive, que rechaza en git lo que no
+    # se puede publicar.
+    remoto bash "$RAIZ/_kit/ganchos.sh" "$1"
     # Lo que dice el gancho del servidor llega aquí con «remote:» delante.
     salida=$(mktemp)
     if ! GIT_SSH_COMMAND="${SSH[*]}" git push "$alias_:$RAIZ/$1/repo.git" "${forzar}HEAD:refs/heads/main" 2>&1 | tee "$salida"; then

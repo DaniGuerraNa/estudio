@@ -88,7 +88,6 @@ CLAVES_DE_BUILD = {"context", "dockerfile", "dockerfile_inline", "args", "target
 #: vacío, que es lo que `config` pone siempre a la suya.
 CLAVES_DE_RED = {"name", "ipam"}
 #: Lo que `config` ya resolvió y no deja rastro: se busca en el original.
-PROHIBIDAS_EN_EL_ORIGINAL = ("include", "extends", "label_file")
 
 
 def revisar_original(ruta: str) -> list[str]:
@@ -118,20 +117,26 @@ def revisar_original(ruta: str) -> list[str]:
             return set(valor) <= {"path", "required"} and valor.get("path") == ".env"
         return valor == ".env"
 
-    def recorrer(nodo, camino: str) -> None:
-        if isinstance(nodo, dict):
-            for clave, valor in nodo.items():
-                aqui = f"{camino}.{clave}" if camino else str(clave)
-                if clave in PROHIBIDAS_EN_EL_ORIGINAL:
-                    errores.append(f"`{aqui}`: trae algo de otro archivo; todo va en el compose.yaml de la app")
-                elif clave == "env_file" and not env_file_admitido(valor):
-                    errores.append(f"`{aqui}`: el único env_file es `.env`")
-                recorrer(valor, aqui)
-        elif isinstance(nodo, list):
-            for i, valor in enumerate(nodo):
-                recorrer(valor, f"{camino}[{i}]")
-
-    recorrer(datos, "")
+    # Sólo donde compose las entiende (un `environment` o unas `labels` que se
+    # llamen así no traen nada): `include` arriba (y su `env_file`), y
+    # `extends`, `label_file` y `env_file` en cada servicio. Las anclas y los
+    # `<<:` ya vienen resueltos por yaml dentro del servicio.
+    if not isinstance(datos, dict):
+        return ["el compose no es un mapa de claves"] if datos is not None else []
+    if "include" in datos:
+        errores.append("`include`: trae otro compose de fuera; todo va en el compose.yaml de la app")
+        for i, entrada in enumerate(datos["include"] if isinstance(datos["include"], list) else []):
+            if isinstance(entrada, dict) and "env_file" in entrada and not env_file_admitido(entrada["env_file"]):
+                errores.append(f"`include[{i}].env_file`: el único env_file es `.env`")
+    servicios = datos.get("services")
+    for nombre, s in (servicios.items() if isinstance(servicios, dict) else ()):
+        if not isinstance(s, dict):
+            continue
+        for clave in ("extends", "label_file"):
+            if clave in s:
+                errores.append(f"`services.{nombre}.{clave}`: trae algo de otro archivo; todo va en el compose.yaml")
+        if "env_file" in s and not env_file_admitido(s["env_file"]):
+            errores.append(f"`services.{nombre}.env_file`: el único env_file es `.env`")
     return errores
 
 
@@ -346,6 +351,20 @@ def _enlace_en_el_camino(origen: str, carpeta: str) -> str | None:
     return None
 
 
+def _sus_certificados(nombre: str, v: dict, servicio_publico: str | None, certs: str | None) -> bool:
+    """La ÚNICA excepción a «montajes sólo dentro de app/»: el servicio
+    público monta EXACTAMENTE <raíz>/<app>/certs (la ruta la da construir.sh,
+    no el compose), de sólo lectura, y que no sea un enlace."""
+    if not (certs and servicio_publico and nombre == servicio_publico and v.get("read_only") is True):
+        return False
+    if os.path.normpath(str(v.get("source") or "")) != os.path.normpath(certs):
+        return False
+    try:
+        return stat.S_ISDIR(os.lstat(certs).st_mode)
+    except OSError:
+        return False
+
+
 def _origenes(config: dict, carpeta: str) -> list[tuple[tuple, str, str, bool]]:
     """Todo lo que Docker resuelve del servidor al levantar (o al reiniciar):
     [(clave, quién, ruta, se escribe)]. La clave dice qué cosa es, para no
@@ -457,7 +476,8 @@ def _rutas(valor) -> list[str]:
 
 
 def revisar(config: dict, carpeta: str, puerto: int, red: str | None = None,
-            publico: tuple[str, int] | None = None, app: str | None = None) -> list[str]:
+            publico: tuple[str, int] | None = None, app: str | None = None,
+            certs: str | None = None) -> list[str]:
     """Lo que está mal, una frase por cosa; vacío si se puede levantar.
     `publico` es la puerta que ella decidió (`leer_publicos`), o None. `app`
     dice qué volúmenes `external` son suyos; sin ella, ninguno."""
@@ -529,6 +549,8 @@ def revisar(config: dict, carpeta: str, puerto: int, red: str | None = None,
                 continue
             if v.get("type") == "bind":
                 origen = str(v.get("source") or "")
+                if _sus_certificados(nombre, v, servicio_publico, certs):
+                    continue
                 if "docker.sock" in origen:
                     errores.append(f"{nombre}: montar el socket de Docker es darle el servidor entero")
                 elif not dentro(origen, carpeta):
@@ -631,6 +653,7 @@ def main(argv=None) -> int:
     ap.add_argument("--red")
     ap.add_argument("--publicos", help="el archivo de la puerta pública que ella decidió, si lo hay")
     ap.add_argument("--original", required=True, help="el compose.yaml tal como está, para lo que `config` ya resolvió")
+    ap.add_argument("--certs", help="<raíz>/<app>/certs: la única ruta de fuera que puede montar el público, de sólo lectura")
     a = ap.parse_args(argv)
     publico = None
     if a.publicos:
@@ -645,7 +668,7 @@ def main(argv=None) -> int:
     except (ValueError, OSError):
         print("✗ no se pudo leer el compose resuelto", file=sys.stderr)
         return 1
-    errores = revisar_original(a.original) + revisar(config, a.carpeta, a.puerto, a.red, publico, a.app)
+    errores = revisar_original(a.original) + revisar(config, a.carpeta, a.puerto, a.red, publico, a.app, a.certs)
     if errores:
         for e in errores:
             print(f"✗ {e}", file=sys.stderr)
