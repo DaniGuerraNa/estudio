@@ -90,6 +90,48 @@ CLAVES_DE_RED = {"name", "ipam"}
 #: Lo que `config` ya resolvió y no deja rastro: se busca en el original.
 
 
+def _cargador_estricto(yaml):
+    """SafeLoader que no admite NINGUNA etiqueta explícita (`!!binary`,
+    `!!str`, `!reset`, `!foo`…), ni en claves ni en valores: con etiquetas,
+    yaml y compose pueden leer cosas distintas del mismo texto, y un compose
+    de app no las necesita."""
+
+    class Estricto(yaml.SafeLoader):
+        def _sin_etiqueta(self):
+            evento = self.peek_event()
+            if getattr(evento, "tag", None) is not None:
+                raise yaml.constructor.ConstructorError(
+                    None, None, f"etiqueta {evento.tag!r}: el compose va sin etiquetas de yaml", evento.start_mark)
+
+        def compose_scalar_node(self, anchor):
+            self._sin_etiqueta()
+            return super().compose_scalar_node(anchor)
+
+        def compose_sequence_node(self, anchor):
+            self._sin_etiqueta()
+            return super().compose_sequence_node(anchor)
+
+        def compose_mapping_node(self, anchor):
+            self._sin_etiqueta()
+            return super().compose_mapping_node(anchor)
+
+    return Estricto
+
+
+def _claves_que_no_son_texto(nodo, camino: str) -> list[str]:
+    raras: list[str] = []
+    if isinstance(nodo, dict):
+        for clave, valor in nodo.items():
+            aqui = f"{camino}.{clave}" if camino else str(clave)
+            if not isinstance(clave, str):
+                raras.append(aqui)
+            raras += _claves_que_no_son_texto(valor, aqui)
+    elif isinstance(nodo, list):
+        for i, valor in enumerate(nodo):
+            raras += _claves_que_no_son_texto(valor, f"{camino}[{i}]")
+    return raras
+
+
 def revisar_original(ruta: str) -> list[str]:
     """El compose tal como lo escribió Claude, leído con yaml (anclas y
     escapes resueltos), clave por clave a cualquier profundidad. `config`
@@ -105,10 +147,16 @@ def revisar_original(ruta: str) -> list[str]:
         with os.fdopen(fd, "rb") as f:
             if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
                 return ["el compose no es un archivo normal"]
-            datos = yaml.safe_load(f.read(2_000_000))
+            datos = yaml.load(f.read(2_000_000), Loader=_cargador_estricto(yaml))
     except (OSError, yaml.YAMLError) as exc:
-        return [f"no se pudo leer el compose original ({exc.__class__.__name__})"]
+        return [f"no se pudo leer el compose original ({exc.__class__.__name__}: {str(exc).splitlines()[0][:160]})"]
     errores: list[str] = []
+    # Toda clave, texto: yaml y compose no leen igual una clave que no lo es
+    # (`!!binary ZW52X2ZpbGU=` era bytes aquí y `env_file` para compose).
+    raras = _claves_que_no_son_texto(datos, "")
+    if raras:
+        return [f"`{c}`: una clave que no es texto (número, sí/no, nula o fecha); escríbela entre comillas"
+                for c in raras[:5]]
 
     def env_file_admitido(valor) -> bool:
         if isinstance(valor, list) and len(valor) == 1:
@@ -129,12 +177,18 @@ def revisar_original(ruta: str) -> list[str]:
             if isinstance(entrada, dict) and "env_file" in entrada and not env_file_admitido(entrada["env_file"]):
                 errores.append(f"`include[{i}].env_file`: el único env_file es `.env`")
     servicios = datos.get("services")
+    if servicios is not None and not isinstance(servicios, dict):
+        errores.append("`services` tiene que ser un mapa de servicios por nombre")
     for nombre, s in (servicios.items() if isinstance(servicios, dict) else ()):
         if not isinstance(s, dict):
             continue
         for clave in ("extends", "label_file"):
             if clave in s:
                 errores.append(f"`services.{nombre}.{clave}`: trae algo de otro archivo; todo va en el compose.yaml")
+        if "profiles" in s:
+            # Un servicio con perfil no lo ve la revisión (ni lo quita
+            # --remove-orphans): todos se levantan siempre.
+            errores.append(f"`services.{nombre}.profiles`: sin perfiles; lo que no se levanta, fuera del compose")
         if "env_file" in s and not env_file_admitido(s["env_file"]):
             errores.append(f"`services.{nombre}.env_file`: el único env_file es `.env`")
     return errores
@@ -414,7 +468,7 @@ def _origenes(config: dict, carpeta: str) -> list[tuple[tuple, str, str, bool]]:
     return origenes
 
 
-def _revisar_montajes(config: dict, carpeta: str, publico: str | None = None) -> list[str]:
+def _revisar_montajes(config: dict, carpeta: str, publico: str | None = None, leidos=()) -> list[str]:
     """Que ningún contenedor pueda cambiar un origen por un enlace (C-0553 y
     segunda revisión de la 0.19). Docker resuelve los enlaces al levantar y
     al reiniciar, no al revisar: si un contenedor escribe en una carpeta que
@@ -422,7 +476,10 @@ def _revisar_montajes(config: dict, carpeta: str, publico: str | None = None) ->
     puede cambiarlo por un enlace a <raíz>/<app>/ y otro (root) escribiría
     allí. Y ningún origen pasa ya por un enlace (lstat, desde app/)."""
     errores: list[str] = []
-    origenes = _origenes(config, carpeta)
+    # Lo que el servidor lee de app/ para revisar y levantar (el compose y su
+    # .env) también es un origen: nadie lo escribe ni escribe donde está.
+    origenes = _origenes(config, carpeta) + [(("leido", r), f"el servidor ({os.path.basename(r)})", r, False)
+                                            for r in leidos]
     c = os.path.normpath(carpeta)
     certs = os.path.join(c, "certs")
     vistos = set()
@@ -477,7 +534,7 @@ def _rutas(valor) -> list[str]:
 
 def revisar(config: dict, carpeta: str, puerto: int, red: str | None = None,
             publico: tuple[str, int] | None = None, app: str | None = None,
-            certs: str | None = None) -> list[str]:
+            certs: str | None = None, leidos=()) -> list[str]:
     """Lo que está mal, una frase por cosa; vacío si se puede levantar.
     `publico` es la puerta que ella decidió (`leer_publicos`), o None. `app`
     dice qué volúmenes `external` son suyos; sin ella, ninguno."""
@@ -572,7 +629,7 @@ def revisar(config: dict, carpeta: str, puerto: int, red: str | None = None,
             elif publicado != str(puerto):
                 errores.append(f"{nombre}: publica el {publicado}, y el de esta app es el {puerto} "
                                "(\"127.0.0.1:${PUERTO}:…\")")
-    errores += _revisar_montajes(config, carpeta, servicio_publico)
+    errores += _revisar_montajes(config, carpeta, servicio_publico, leidos)
     errores += _revisar_redes(config, red, app, servicio_publico)
     # `$` en una ruta: `config` la deja como `$$` y `up -f -` la vuelve a
     # interpolar, así que se revisaba una y se montaba otra (reproducido con
@@ -643,6 +700,38 @@ def limites(config: dict, app: str, memoria: str, cpus: str, red: str | None = N
     return salida
 
 
+def revisar_volumenes_existentes(config: dict, carpeta: str, app: str, existentes: list) -> list[str]:
+    """Los volúmenes `estudio-<app>_*` que YA existen (`docker volume
+    inspect`). Compose usa el que hay aunque el compose diga otra cosa: uno
+    creado antes con otra carpeta se montaría sin que nadie lo revisara."""
+    errores: list[str] = []
+    prefijo = f"estudio-{app}_"
+    declarados = {}
+    for clave, v in (config.get("volumes") or {}).items():
+        v = v if isinstance(v, dict) else {}
+        declarados[str(v.get("name") or prefijo + str(clave))] = v
+    for vol in existentes if isinstance(existentes, list) else []:
+        nombre = str(vol.get("Name") or "") if isinstance(vol, dict) else ""
+        if not nombre.startswith(prefijo):
+            continue
+        opciones = {str(k): str(x) for k, x in (vol.get("Options") or {}).items()}
+        quitar = f"quítalo a mano si no guarda nada suyo (docker volume rm {nombre}) y vuelve a publicar"
+        if (vol.get("Driver") or "local") != "local":
+            errores.append(f"el volumen {nombre} ya existe con el driver «{vol.get('Driver')}»: {quitar}")
+            continue
+        dev = opciones.get("device")
+        if dev is not None:
+            if "$" in dev or not dentro(dev, carpeta) or _enlace_en_el_camino(dev, carpeta):
+                errores.append(f"el volumen {nombre} ya existe y monta {dev}, fuera de la carpeta de la app o por "
+                               f"un enlace: {quitar}")
+                continue
+        if nombre in declarados:
+            esperadas = {str(k): str(x) for k, x in (declarados[nombre].get("driver_opts") or {}).items()}
+            if opciones != esperadas:
+                errores.append(f"el volumen {nombre} ya existe con otras opciones que las del compose: {quitar}")
+    return errores
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--carpeta", required=True)
@@ -653,6 +742,7 @@ def main(argv=None) -> int:
     ap.add_argument("--red")
     ap.add_argument("--publicos", help="el archivo de la puerta pública que ella decidió, si lo hay")
     ap.add_argument("--original", required=True, help="el compose.yaml tal como está, para lo que `config` ya resolvió")
+    ap.add_argument("--volumenes", help="`docker volume inspect` de los estudio-<app>_* que ya existen (JSON)")
     ap.add_argument("--certs", help="<raíz>/<app>/certs: la única ruta de fuera que puede montar el público, de sólo lectura")
     a = ap.parse_args(argv)
     publico = None
@@ -668,7 +758,18 @@ def main(argv=None) -> int:
     except (ValueError, OSError):
         print("✗ no se pudo leer el compose resuelto", file=sys.stderr)
         return 1
-    errores = revisar_original(a.original) + revisar(config, a.carpeta, a.puerto, a.red, publico, a.app, a.certs)
+    existentes = []
+    if a.volumenes:
+        try:
+            with open(a.volumenes) as f:
+                existentes = json.load(f)
+        except (ValueError, OSError):
+            print("✗ no se pudieron leer los volúmenes que ya existen", file=sys.stderr)
+            return 1
+    leidos = (a.original, os.path.join(a.carpeta, ".env"))
+    errores = (revisar_original(a.original)
+               + revisar(config, a.carpeta, a.puerto, a.red, publico, a.app, a.certs, leidos)
+               + revisar_volumenes_existentes(config, a.carpeta, a.app, existentes))
     if errores:
         for e in errores:
             print(f"✗ {e}", file=sys.stderr)

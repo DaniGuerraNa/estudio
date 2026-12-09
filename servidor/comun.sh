@@ -49,6 +49,10 @@ tomar_cerrojo() {
   export ESTUDIO_CERROJO_DE="$app"
 }
 
+# COMPOSE_* y DOCKER_* en el .env de la app los lee compose al revisar (y
+# COMPOSE_PROFILES escondía servicios a la revisión): el .env es sólo de la app.
+es_de_compose() { [[ "$1" =~ ^(COMPOSE_|DOCKER_) ]]; }
+
 # Por qué un commit no se publica, o nada. Lo miran el pre-receive (que lo
 # rechaza en git) y el post-receive (segunda red): un enlace versionado lo
 # crea git en app/ y Docker lo seguiría al montar, y `certs` y `datos` son del
@@ -59,9 +63,11 @@ arbol_que_no_se_publica() {
   if [[ -n "$enlaces" ]]; then
     printf 'el repositorio trae enlaces (%s), y el servidor no los sigue' "$(tr '\n' ' ' <<<"$enlaces" | sed 's/ $//')"; return
   fi
-  suyos=$(git --git-dir="$repo" ls-tree --name-only "$sha" -- certs datos 2>/dev/null || true)
+  # El .env también: lo escribe el servidor (env.sh), y uno versionado lo
+  # pisaría en el checkout con lo que trajera (COMPOSE_* incluidas).
+  suyos=$(git --git-dir="$repo" ls-tree --name-only "$sha" -- certs datos .env 2>/dev/null || true)
   if [[ -n "$suyos" ]]; then
-    printf 'el repositorio trae %s (sus certificados y sus datos viven en el servidor; añade certs/ y datos/ al .gitignore)' \
+    printf 'el repositorio trae %s (sus certificados, sus datos y su .env viven en el servidor; añade certs/, datos/ y .env al .gitignore)' \
       "$(tr '\n' ' ' <<<"$suyos" | sed 's/ $//')"
   fi
 }

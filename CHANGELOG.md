@@ -80,7 +80,13 @@
   certificados no se le dan a un usuario de verdad del servidor.
 - **No se publica un repositorio con enlaces (symlinks) ni con `certs/` o
   `datos/`** (van en el `.gitignore`: son del servidor): el push lo rechaza
-  git, y publicar le pone ese gancho a las apps preparadas antes. Publicar,
+  git, y publicar le pone ese gancho a las apps preparadas antes. Tampoco
+  un `.env` versionado (lo escribe el servidor), ni `profiles`, etiquetas de
+  yaml o claves que no sean texto en el compose, ni `COMPOSE_*`/`DOCKER_*`
+  en el `.env`. Al publicar, el servidor construye, para y quita los
+  contenedores de antes, vuelve a revisar y levanta: la app se corta unos
+  segundos en cada publicación. Un volumen suyo que ya existía con otra
+  carpeta no se monta (dice cómo quitarlo a mano). Publicar,
   reconstruir, la puerta y quitar ya no corren a la vez para la misma app.
   Del compose, sólo `.env` como `env_file`, sin `include`, `extends` ni
   `label_file` (donde compose los lee; un `environment` con ese nombre

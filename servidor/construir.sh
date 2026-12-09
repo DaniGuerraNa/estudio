@@ -34,37 +34,98 @@ fi
 [[ -f "$a/.env" ]] && chmod 600 "$a/.env"
 command -v docker >/dev/null || fallo "no hay Docker en el servidor"
 
+# 🔴 Nada de <raíz>/<app> se ejecuta (cuarta revisión de la 0.19): limites
+# se hacía con `.` como root, y un contenedor que llegara a escribirlo
+# ejecutaba lo que quisiera. Se lee con su forma exacta, y lo que no la tenga
+# para la construcción.
 PUERTO=$(cat "$d/puerto" 2>/dev/null) || fallo "no tiene puerto: falta preparar la app"
+[[ "$PUERTO" =~ ^[0-9]{4,5}$ ]] || fallo "el archivo puerto no es un número de puerto: vuelve a preparar la app"
 export PUERTO
 MEMORIA=256m; CPUS=0.5
-# shellcheck disable=SC1091
-[[ -f "$d/limites" ]] && . "$d/limites"
+if [[ -e "$d/limites" || -L "$d/limites" ]]; then
+  [[ -f "$d/limites" && ! -L "$d/limites" ]] || fallo "limites no es un archivo normal: vuelve a preparar la app"
+  while IFS= read -r linea || [[ -n "$linea" ]]; do
+    if [[ "$linea" =~ ^MEMORIA=([0-9]{2,5}m)$ ]]; then MEMORIA=${BASH_REMATCH[1]}
+    elif [[ "$linea" =~ ^CPUS=([0-9](\.[0-9]{1,2})?)$ ]]; then CPUS=${BASH_REMATCH[1]}
+    elif [[ -n "$linea" ]]; then
+      fallo "limites trae algo que no es MEMORIA=…m ni CPUS=…: no se usa; vuelve a preparar la app"
+    fi
+  done < "$d/limites"
+fi
 red=$(cat "$d/red-proxy" 2>/dev/null || true)
+[[ -z "$red" || "$red" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || fallo "red-proxy no es un nombre de red: vuelve a poner el sitio"
 # La puerta pública que ella decidió, si la hay (puertos.sh). Si hay algo con
 # ese nombre, aunque sea un enlace, se le pasa al revisor: él falla cerrado.
 publicos=""
 [[ -e "$d/puertos-publicos" || -L "$d/puertos-publicos" ]] && publicos="$d/puertos-publicos"
 
+# COMPOSE_* y DOCKER_* en el .env los lee compose al revisar (COMPOSE_PROFILES
+# le escondía servicios): sólo se dicen los nombres, nunca un valor.
+if [[ -f "$a/.env" ]]; then
+  suyas=$(grep -oE '^[[:space:]]*(export[[:space:]]+)?(COMPOSE_|DOCKER_)[A-Za-z0-9_]*' "$a/.env" | awk '{print $NF}' | tr '\n' ' ' || true)
+  [[ -z "$suyas" ]] || fallo "el .env trae ${suyas% }: cambiarían cómo el servidor lee el compose; quítalas del .env y del .env.ejemplo"
+fi
+
 # 🔴 El compose resuelto lleva los valores del .env dentro: va por la tubería
-# al revisor y no se escribe en ningún archivo ni se enseña.
+# al revisor y a compose, y no se escribe en ningún archivo ni se enseña.
 # Los montajes, sólo dentro de app/ (C-0549 del hub): su carpeta de arriba
 # guarda el repositorio, el puerto y la puerta pública, y un contenedor que
 # la montara podría cambiarlos.
 # 🔴 `up` levanta EXACTAMENTE lo revisado (C-0553 del hub): el compose
-# resuelto se queda en una variable y va por stdin al revisor y después a
-# `up -f -`. Si no, `up` volvía a leer compose.yaml y .env, y lo que
-# cambiara entre medias se levantaba sin revisar. Nunca en un archivo: lleva
-# los valores del .env dentro.
-if ! revisado=$(docker compose -p "estudio-$app" -f "$f" config --format json 2>>"$registro"); then
-  tail -n 5 "$registro" >&2
-  fallo "docker compose no entiende el compose.yaml (lo de arriba dice por qué)"
+# resuelto se queda en una variable y va por stdin a `up -f -`.
+revisar_lo_de_ahora() {
+  local existentes="" nombres=() n
+  f=$(compose_de "$a") || fallo "no hay compose.yaml en el código: sin él no se sabe cómo levantarla"
+  # Los volúmenes de la app que YA existen: compose usa el que hay aunque
+  # el compose diga otra cosa, así que también se revisan.
+  while IFS= read -r n; do
+    [[ "$n" == "estudio-${app}_"* ]] && nombres+=("$n")
+  done < <(docker volume ls --format '{{.Name}}' 2>>"$registro" || true)
+  if (( ${#nombres[@]} )); then
+    existentes=$(docker volume inspect "${nombres[@]}" 2>>"$registro") || fallo "no pude mirar sus volúmenes (docker volume inspect)"
+  fi
+  if ! revisado=$(docker compose -p "estudio-$app" -f "$f" config --format json 2>>"$registro"); then
+    tail -n 5 "$registro" >&2
+    fallo "docker compose no entiende el compose.yaml (lo de arriba dice por qué)"
+  fi
+  if ! limites=$(printf '%s' "$revisado" \
+       | python3 "$KIT_SERVIDOR/revisar_compose.py" --carpeta "$a" --puerto "$PUERTO" --app "$app" \
+           --memoria "$MEMORIA" --cpus "$CPUS" --original "$f" --certs "$d/certs" \
+           ${existentes:+--volumenes <(printf '%s' "$existentes")} ${red:+--red "$red"} ${publicos:+--publicos "$publicos"}); then
+    fallo "el compose no se puede levantar así (lo de arriba dice por qué)"
+  fi
+  printf '%s\n' "$limites" > "$d/limites.json"
+}
+
+# 🔴 Cuarta revisión de la 0.19: un contenedor del despliegue anterior
+# seguía vivo mientras se construía y cambió por un enlace lo que ya estaba
+# revisado. Así que: revisar → construir (sin montajes) → parar y quitar
+# TODOS los contenedores de la app → revisar otra vez lo que hay ahora →
+# levantar exactamente eso, sin construir. Entre la segunda revisión y `up`
+# no queda nada de la app que pueda escribir.
+compose_app() {
+  printf '%s' "$revisado" | docker compose -p "estudio-$app" --project-directory "$a" --env-file /dev/null \
+    -f - -f "$d/limites.json" "$@" >>"$registro" 2>&1
+}
+revisar_lo_de_ahora
+nota "construyendo (puede tardar unos minutos la primera vez)…"
+# --project-directory: las rutas relativas que queden se leen desde app/.
+# --env-file /dev/null: el revisado ya lleva sus valores, y el .env de app/
+# no puede cambiar nada (ni las variables COMPOSE_* de compose).
+if ! compose_app build; then
+  tail -n 25 "$registro" >&2
+  fallo "no se pudo construir: lo de arriba es lo último que dijo Docker"
 fi
-if ! limites=$(printf '%s' "$revisado" \
-     | python3 "$KIT_SERVIDOR/revisar_compose.py" --carpeta "$a" --puerto "$PUERTO" --app "$app" \
-         --memoria "$MEMORIA" --cpus "$CPUS" --original "$f" --certs "$d/certs" ${red:+--red "$red"} ${publicos:+--publicos "$publicos"}); then
-  fallo "el compose no se puede levantar así (lo de arriba dice por qué)"
-fi
-printf '%s\n' "$limites" > "$d/limites.json"
+# De uno en uno y por id, sólo los de su proyecto (regla dura 12 del hub);
+# parar (con su tiempo para cerrar bien) y quitar, nunca `down -v`.
+de_la_app="label=com.docker.compose.project=estudio-$app"
+ids=$(docker ps -aq --filter "$de_la_app" 2>>"$registro") || fallo "no pude ver sus contenedores"
+for id in $ids; do
+  [[ "$id" =~ ^[0-9a-f]{6,64}$ ]] || fallo "docker devolvió un id raro ($id)"
+  { docker stop "$id" && docker rm "$id"; } >>"$registro" 2>&1 || fallo "no pude parar y quitar su contenedor $id"
+done
+[[ -z "$(docker ps -aq --filter "$de_la_app" 2>/dev/null)" ]] || fallo "le queda algún contenedor vivo: no se levanta"
+revisar_lo_de_ahora
 if [[ -n "$publicos" ]]; then
   # Ya revisada por revisar_compose.py: una línea «servicio N/tcp».
   read -r pub_servicio pub_puerto < "$publicos"
@@ -72,13 +133,8 @@ if [[ -n "$publicos" ]]; then
 else
   bien "compose revisado: memoria $MEMORIA y CPU $CPUS por servicio, puerto $PUERTO sólo en 127.0.0.1"
 fi
-
-nota "construyendo y levantando (puede tardar unos minutos la primera vez)…"
-# --project-directory: las rutas relativas que queden se leen desde app/.
-# --env-file /dev/null: el revisado ya lleva sus valores, y el .env de app/
-# no puede cambiar nada (ni las variables COMPOSE_* de compose).
-if ! printf '%s' "$revisado" | docker compose -p "estudio-$app" --project-directory "$a" --env-file /dev/null \
-     -f - -f "$d/limites.json" up -d --build --remove-orphans >>"$registro" 2>&1; then
+nota "levantando…"
+if ! compose_app up -d --no-build --remove-orphans; then
   tail -n 25 "$registro" >&2
   fallo "no se pudo levantar: lo de arriba es lo último que dijo Docker"
 fi

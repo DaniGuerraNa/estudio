@@ -55,6 +55,15 @@ with open(@LOG@, "a") as f:
 if args[:1] == ["--version"]:
     print("Docker version 0-falso"); sys.exit(0)
 if args[:1] == ["ps"]:
+    falsos = os.path.join(os.path.dirname(@LOG@), "ps-falso")
+    if os.path.exists(falsos):
+        print(open(falsos).read().strip())
+    sys.exit(0)
+if args[:1] == ["rm"]:
+    falsos = os.path.join(os.path.dirname(@LOG@), "ps-falso")
+    if os.path.exists(falsos):
+        quedan = [l for l in open(falsos).read().split() if l not in args[1:]]
+        open(falsos, "w").write("\n".join(quedan))
     sys.exit(0)
 if args[:1] == ["compose"]:
     if "version" in args:
@@ -617,6 +626,135 @@ class TestElComposeOriginal(unittest.TestCase):
             with self.subTest(texto):
                 self.assertTrue(self.revisar(texto))
 
+
+class TestCuartaRevision(ConRaiz):
+    """Cuarta revisión de la 0.19: nada vivo de antes entre revisar y
+    levantar, nada de la app que root ejecute, y yaml sin etiquetas."""
+
+    def lista(self, app="demo"):
+        d = self.preparada(app)
+        (d / "app" / "compose.yaml").write_text("services: {web: {build: .}}\n")
+        return d
+
+    def test_construye_para_y_quita_lo_de_antes_vuelve_a_revisar_y_levanta_sin_construir(self):
+        d = self.lista()
+        (self.tmp / "ps-falso").write_text("aaa111\nbbb222\n")
+        AppC = AppContestando(int((d / "puerto").read_text()))
+        try:
+            r = self.orden("construir.sh", "demo")
+        finally:
+            AppC.parar()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        log = [l for l in self.log.read_text().splitlines() if l]
+        def donde(cond):
+            return [i for i, l in enumerate(log) if cond(l)]
+        configs = donde(lambda l: l.startswith("compose") and " config " in f" {l} ")
+        build = donde(lambda l: l.startswith("compose") and " build" in f" {l}")
+        ps = donde(lambda l: l.startswith("ps") and "label=com.docker.compose.project=estudio-demo" in l)
+        stop = donde(lambda l: l.split()[:1] == ["stop"])
+        rm = donde(lambda l: l.split()[:1] == ["rm"])
+        up = donde(lambda l: l.startswith("compose") and " up " in f" {l} ")
+        self.assertEqual(len(configs), 2, log)
+        self.assertEqual(len(up), 1, log)
+        self.assertTrue(configs[0] < build[0] < ps[0] < stop[0] < rm[-1] < configs[1] < up[0], log)
+        self.assertEqual([log[i].split()[-1] for i in stop], ["aaa111", "bbb222"])
+        self.assertEqual([log[i].split()[-1] for i in rm], ["aaa111", "bbb222"])
+        self.assertIn("--no-build", log[up[0]])
+        self.assertNotIn("--build ", log[up[0]] + " ")
+        self.assertFalse([l for l in log if " down" in f" {l}" or "-v" in l.split()])
+
+    def test_limites_se_lee_y_nunca_se_ejecuta(self):
+        d = self.lista()
+        marca = self.tmp / "ejecutado"
+        for texto in (f"MEMORIA=256m\ntouch {marca}\n", f"MEMORIA=$(touch {marca})\nCPUS=0.5\n",
+                      f"MEMORIA=256m; touch {marca}\nCPUS=0.5\n"):
+            with self.subTest(texto):
+                (d / "limites").write_text(texto)
+                r = self.orden("construir.sh", "demo")
+                self.assertFalse(marca.exists())
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("limites", r.stderr)
+        (d / "limites").write_text("MEMORIA=512m\nCPUS=1.5\n")
+        self.orden("construir.sh", "demo")
+        self.assertIn('"mem_limit": "512m"', (d / "limites.json").read_text())
+
+    def test_un_env_con_variables_de_compose_no_se_levanta_ni_se_escribe(self):
+        d = self.lista()
+        (d / "app" / ".env").write_text("X=1\nCOMPOSE_PROFILES=p\n")
+        r = self.orden("construir.sh", "demo")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("COMPOSE_PROFILES", r.stderr)
+        self.assertNotIn("compose", self.log.read_text() if self.log.exists() else "")
+        r = self.orden("env.sh", "demo", "generar", "COMPOSE_FILE")
+        self.assertNotEqual(r.returncode, 0)
+
+    def test_compose_y_env_son_origenes_y_nadie_los_escribe(self):
+        with tempfile.TemporaryDirectory() as t:
+            a = os.path.join(t, "app")
+            os.makedirs(os.path.join(a, "conf"))
+            compose = os.path.join(a, "conf", "compose.yaml")
+            leidos = (compose, os.path.join(a, ".env"))
+            def config(origen, ro):
+                return {"services": {"web": {"image": "x:1", "ports": [{"host_ip": "127.0.0.1", "target": 8000, "published": "8100"}],
+                                             "volumes": [{"type": "bind", "source": origen, "target": "/x", "read_only": ro}]}}}
+            for origen in (compose, os.path.join(a, "conf"), os.path.join(a, ".env")):
+                with self.subTest(origen):
+                    self.assertTrue(revisar_compose.revisar(config(origen, False), a, 8100, leidos=leidos))
+                    self.assertEqual(revisar_compose.revisar(config(origen, True), a, 8100, leidos=leidos), [])
+
+    def test_un_volumen_que_ya_existe_tiene_que_ser_el_del_compose(self):
+        with tempfile.TemporaryDirectory() as t:
+            a = os.path.join(t, "app")
+            os.makedirs(os.path.join(a, "datos"))
+            os.makedirs(os.path.join(a, "otra"))
+            os.symlink(t, os.path.join(a, "atajo"))
+            bind = lambda dev: {"type": "none", "o": "bind", "device": dev}  # noqa: E731
+            config = {"volumes": {"datos": {"name": "estudio-demo_datos", "driver_opts": bind(os.path.join(a, "datos"))},
+                      "cache": {"name": "estudio-demo_cache"}}}
+            def existe(nombre, opciones, driver="local"):
+                return [{"Name": nombre, "Driver": driver, "Options": opciones}]
+            bien = (existe("estudio-demo_datos", bind(os.path.join(a, "datos"))) + existe("estudio-demo_cache", None)
+                    + existe("estudio-demo_cache2", {}))
+            self.assertEqual(revisar_compose.revisar_volumenes_existentes(config, a, "demo", bien), [])
+            for nombre, malo in {
+                "fuera": existe("estudio-demo_datos", bind(t)),
+                "otra de dentro": existe("estudio-demo_datos", bind(os.path.join(a, "otra"))),
+                "con dólar": existe("estudio-demo_cache", bind(os.path.join(a, "da$tos"))),
+                "por un enlace": existe("estudio-demo_cache", bind(os.path.join(a, "atajo", "x"))),
+                "sin opciones donde el compose las pone": existe("estudio-demo_datos", None),
+                "otro driver": existe("estudio-demo_cache", None, "nfs"),
+                "uno que no usa, de fuera": existe("estudio-demo_viejo", bind("/etc")),
+            }.items():
+                with self.subTest(nombre):
+                    errores = revisar_compose.revisar_volumenes_existentes(config, a, "demo", malo)
+                    self.assertTrue(errores)
+                    self.assertIn("a mano", " ".join(errores))
+
+    def test_ninguna_etiqueta_de_yaml_ni_claves_que_no_sean_texto(self):
+        base = "services:\n  web:\n    image: x:1\n"
+        malos = {
+            "binaria en clave": base + "    !!binary ZW52X2ZpbGU=: [/etc/hostname]\n",
+            "binaria en valor": base + "    command: !!binary aG9sYQ==\n",
+            "propia": base + "    command: !foo hola\n",
+            "reset de compose": base + "    ports: !reset []\n",
+            "python": base + "    command: !!python/name:os.system\n",
+            "str explícita": base + "    !!str env_file: /etc/hostname\n",
+            "clave numérica": base + "    environment:\n      1: x\n",
+            "clave booleana": base + "    environment:\n      on: x\n",
+            "clave nula": base + "    environment:\n      ~: x\n",
+            "services lista": "services: [web]\n",
+            "servicio con nombre numérico": "services:\n  1: {image: x:1}\n",
+            "profiles": base + "    profiles: [p]\n",
+        }
+        with tempfile.TemporaryDirectory() as t:
+            ruta = Path(t) / "compose.yaml"
+            for nombre, texto in malos.items():
+                with self.subTest(nombre):
+                    ruta.write_text(texto)
+                    self.assertTrue(revisar_compose.revisar_original(str(ruta)))
+            ruta.write_text("x-b: &b {image: 'x:1'}\nservices:\n  web:\n    <<: *b\n    environment: {A: '1'}\n")
+            self.assertEqual(revisar_compose.revisar_original(str(ruta)), [])
+
 def hay_docker_de_verdad() -> bool:
     if not shutil.which("docker"):
         return False
@@ -700,6 +838,9 @@ class TestConDockerDeVerdad(unittest.TestCase):
             "extends": base + "    extends: {file: otro.yaml, service: base}\n",
             "label_file": base + "    label_file: etiquetas\n",
             "con un ancla": "x-malo: &malo\n  env_file: /etc/hostname\n" + base + "    <<: *malo\n",
+            # yaml la lee como bytes y compose como «env_file»: lee /etc/hostname.
+            "clave binaria": base + "    !!binary ZW52X2ZpbGU=: [/etc/hostname]\n",
+            "profiles": base + "    profiles: [p]\n",
         }
         for nombre, compose in casos.items():
             with self.subTest(nombre):
@@ -710,6 +851,55 @@ class TestConDockerDeVerdad(unittest.TestCase):
             with self.subTest(compose):
                 r = self.revisar_de_verdad(compose)
                 self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_un_contenedor_de_antes_no_cambia_lo_revisado_mientras_se_construye(self):
+        """Cuarta revisión: un contenedor del despliegue anterior seguía vivo
+        mientras se construía, cambió ./x/y por `../..` y `web` montó la
+        carpeta de la app en el servidor para escribir."""
+        x = self.a / "x"
+        (x / "y").mkdir(parents=True)
+        self.addCleanup(correr, ["docker", "rmi", "-f", f"estudio-{self.app}-web"])
+        (self.a / "compose.yaml").write_text(
+            "services:\n  web:\n    image: busybox:latest\n"
+            '    command: ["httpd", "-f", "-p", "8000", "-h", "/d"]\n'
+            '    ports: ["127.0.0.1:${PUERTO:-8000}:8000"]\n    volumes: ["./datos:/d:ro"]\n'
+            "  viejo:\n    image: busybox:latest\n    volumes: [\"./x:/x\"]\n"
+            "    command: [\"sh\", \"-c\", \"while [ ! -e /x/disparo ]; do sleep 0.2; done; sleep 2; "
+            "rm -rf /x/y; ln -s ../.. /x/y; sleep 3600\"]\n")
+        r = self.construir()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        # El siguiente ya no trae a «viejo»; web se construye (6 s) y monta ./x/y.
+        (self.a / "Dockerfile").write_text("FROM busybox:latest\nRUN sleep 6\n")
+        (self.a / "compose.yaml").write_text(
+            "services:\n  web:\n    build: .\n"
+            '    command: ["httpd", "-f", "-p", "8000", "-h", "/y"]\n'
+            '    ports: ["127.0.0.1:${PUERTO:-8000}:8000"]\n    volumes: ["./x/y:/y"]\n')
+        (x / "disparo").write_text("")
+        r = self.construir()
+        self.assertTrue((x / "y").is_symlink(), "el contenedor de antes no llegó a cambiarla")
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("enlace", r.stdout + r.stderr)
+        for id_ in self.contenedores():
+            for m in json.loads(correr(["docker", "inspect", id_, "--format", "{{json .Mounts}}"]).stdout):
+                self.assertNotEqual(os.path.realpath(m["Source"]), str(self.d))
+
+    def test_un_volumen_que_ya_existia_con_otra_carpeta_no_se_monta(self):
+        fuera = self.tmp / "fuera"
+        fuera.mkdir()
+        nombre = f"estudio-{self.app}_datos"
+        r = correr(["docker", "volume", "create", "--driver", "local", "--opt", "type=none", "--opt", "o=bind",
+                    "--opt", f"device={fuera}", nombre])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.addCleanup(correr, ["docker", "volume", "rm", nombre])
+        (self.a / "compose.yaml").write_text(
+            "services:\n  web:\n    image: busybox:latest\n"
+            '    command: ["httpd", "-f", "-p", "8000", "-h", "/d"]\n'
+            '    ports: ["127.0.0.1:${PUERTO:-8000}:8000"]\n    volumes: ["datos:/d"]\nvolumes:\n  datos: {}\n')
+        r = self.construir()
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(nombre, r.stderr)
+        self.assertIn("a mano", r.stderr)
+        self.assertEqual(self.contenedores(), [])
 
     def test_el_publico_monta_sus_certificados_de_fuera_de_app_y_solo_el(self):
         if not shutil.which("openssl"):
@@ -2280,6 +2470,7 @@ class TestPuertas(ConRaiz):
         self.push(d, {"LEEME.md": "uno\n"})
         bueno = correr(["git", "--git-dir", str(d / "repo.git"), "rev-parse", "main"]).stdout.strip()
         for nombre, (archivos, enlaces) in {"enlace": ({}, {"atajo": str(d)}), "datos": ({"datos/x": "y\n"}, {}),
+                                            ".env": ({".env": "COMPOSE_PROFILES=p\n"}, {}),
                                             "certs": ({"certs/servidor.key": "z\n"}, {})}.items():
             with self.subTest(nombre):
                 r = self.push(d, archivos, enlaces)
@@ -2302,7 +2493,8 @@ class TestPuertas(ConRaiz):
         (d / "app" / "compose.yaml").write_text("services: {}\n")
         ordenes = {"abrir": ["puertos.sh", "tesla", "abrir", "telemetria", str(self.n)],
                    "certificado": ["puertos.sh", "tesla", "certificado", "--dominio", "t.ejemplo.com", "--uid", str(os.getuid())],
-                   "construir": ["construir.sh", "tesla"], "quitar": ["quitar-app.sh", "tesla"]}
+                   "construir": ["construir.sh", "tesla"], "env": ["env.sh", "tesla", "claves"],
+                   "sitio": ["sitio.sh", "tesla", "t.ejemplo.com"], "quitar": ["quitar-app.sh", "tesla"]}
         for nombre, orden in ordenes.items():
             with self.subTest(nombre):
                 with open(d / ".cerrojo", "a") as cerrojo:

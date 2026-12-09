@@ -20,6 +20,8 @@ app="${1:-}"; orden="${2:-}"; clave="${3:-}"
 validar_app "$app"
 d=$(carpeta_app "$app")
 [[ -d "$d/app" ]] || { mal "la app «$app» no está preparada"; exit 1; }
+# Bajo el cerrojo de la app: construir lee este .env, y no a medio escribir.
+tomar_cerrojo "$d" "$app"
 f="$d/app/.env"
 umask 077
 # 🔴 Ni el .env ni el .env.ejemplo pueden ser enlaces: llegan con el código, y
@@ -30,6 +32,7 @@ done
 
 validar_clave() {
   [[ "$clave" =~ ^[A-Z_][A-Z0-9_]{0,63}$ ]] || { mal "«$clave» no sirve como clave: MAYÚSCULAS, números y _"; exit 2; }
+  ! es_de_compose "$clave" || { mal "«$clave» no va en el .env: cambiaría cómo el servidor lee el compose"; exit 2; }
 }
 
 # Sustituye (o añade) CLAVE=valor sin pasar el valor a ningún programa por
@@ -53,6 +56,7 @@ case "$orden" in
     while IFS= read -r linea || [[ -n "$linea" ]]; do
       [[ "$linea" =~ ^([A-Z_][A-Z0-9_]*)= ]] || continue
       k="${BASH_REMATCH[1]}"
+      if es_de_compose "$k"; then mal "$k (del .env.ejemplo) no se escribe: cambiaría cómo el servidor lee el compose"; continue; fi
       if ! grep -q "^$k=" "$f"; then printf '%s\n' "$linea" >> "$f"; n=$((n + 1)); fi
     done < "$e"
     bien "$n claves nuevas en el .env, con el valor de ejemplo (las de verdad se ponen con generar o poner)" ;;

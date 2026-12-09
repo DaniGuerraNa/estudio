@@ -79,15 +79,18 @@ sobre ese alias **sin volver a preguntarle**. Su clic es su sí. `ssh`, `scp`,
        sus certificados: el servicio de la puerta pública, y sólo él, monta
        exactamente la que dice `puerto <app> certificado`
        (`/srv/estudio/<app>/certs:/certs:ro`), de sólo lectura;
-     - `env_file` sólo `.env`; nada de `include` arriba ni de `extends` o
-       `label_file` en un servicio (todo en el compose.yaml; en un
-       `environment` o unas `labels`, esos nombres no molestan); sin `networks:` propias (la suya basta);
+     - `env_file` sólo `.env`; nada de `include` arriba ni de `extends`,
+       `label_file` o `profiles` en un servicio (todo en el compose.yaml,
+       y todo se levanta siempre; en un `environment` o unas `labels`, esos
+       nombres no molestan). Sin etiquetas de yaml (`!!binary`, `!reset`…)
+       y toda clave, texto (`"on":` entre comillas). En el `.env` y el
+       `.env.ejemplo`, ninguna `COMPOSE_*` ni `DOCKER_*`; sin `networks:` propias (la suya basta);
        del `build`, sólo `context`, `dockerfile`, `args`, `target`,
        `labels`, `platforms`, `pull`, `no_cache`, `tags` y una caché que no
        sea una carpeta (`type=registry` o `inline`);
      - **en el repositorio, ningún enlace** (symlink), y ni `certs/` ni
-       `datos/` en la raíz: van en el `.gitignore` (son del servidor; si
-       llegan, el push se rechaza y no se publica);
+       `datos/` ni `.env` en la raíz: van en el `.gitignore` (son del
+       servidor; si llegan, el push se rechaza y no se publica);
      - nada de `privileged`, `cap_add`, `devices`, `network_mode: host`, ni
        el socket de Docker. La memoria y la CPU las pone el servidor.
    - **`.env.ejemplo`**: cada clave que la app lee, con un valor de ejemplo

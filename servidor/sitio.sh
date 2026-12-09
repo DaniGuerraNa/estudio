@@ -32,6 +32,8 @@ while [[ $# -gt 0 ]]; do
 done
 d=$(carpeta_app "$app")
 [[ -s "$d/puerto" ]] || { mal "la app «$app» no está preparada"; exit 1; }
+# Bajo el cerrojo de la app: construir lee la red del proxy que se escribe aquí.
+tomar_cerrojo "$d" "$app"
 puerto=$(cat "$d/puerto")
 
 if [[ -z "$contenedor" ]]; then
