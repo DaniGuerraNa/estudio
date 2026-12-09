@@ -86,8 +86,21 @@ sobre ese alias **sin volver a preguntarle**. Su clic es su sí. `ssh`, `scp`,
        y toda clave, texto (`"on":` entre comillas). En el `.env` y el
        `.env.ejemplo`, ninguna `COMPOSE_*` ni `DOCKER_*`; sin `networks:` propias (la suya basta);
        del `build`, sólo `context`, `dockerfile`, `args`, `target`,
-       `labels`, `platforms`, `pull`, `no_cache`, `tags` y una caché que no
+       `labels`, `platforms`, `pull`, `no_cache` y una caché que no
        sea una carpeta (`type=registry` o `inline`);
+     - **lo que se construye, sin `image:` ni `build.tags`**: su nombre lo
+       pone el servidor (`estudio-<app>_<servicio>`). Se construye en un
+       constructor sólo suyo, que no ve las imágenes de este servidor: el
+       `FROM` (y `COPY --from=`), siempre de un registro. Lo que no se
+       construye, `image:` de un registro (nunca una que empiece por
+       `estudio-`); se baja del registro en cada publicación;
+     - **un `.dockerignore`** junto al `Dockerfile` con, al menos, las líneas
+       `.env` y `datos` (si no, `COPY . .` se llevaría las llaves y los datos
+       a la imagen, y el servidor no la construye);
+     - nada de `container_name`, `hostname`, `domainname`, `links`,
+       `external_links` ni `mac_address` (en la red del proxy le darían el
+       nombre de otra app), ni montajes de tipo `image`. En la red del proxy
+       sólo entra `web`, y la pone el servidor;
      - **en el repositorio, ningún enlace** (symlink), y ni `certs/` ni
        `datos/` ni `.env` en la raíz: van en el `.gitignore` (son del
        servidor; si llegan, el push se rechaza y no se publica);
@@ -309,7 +322,7 @@ Así queda el servicio, para un receptor de telemetría que escucha en el 4443:
 ```yaml
 services:
   web:
-    build: .
+    build: .                   # y su .dockerignore con `.env` y `datos`
     ports: ["127.0.0.1:${PUERTO:-8000}:8000"]
     env_file: .env
   telemetria:
@@ -326,6 +339,15 @@ services:
 ```
 
 `<versión>` no se deja así: la pones tú, la que se use hoy.
+
+Y junto al `Dockerfile` de `web`, su `.dockerignore`:
+
+```
+.env
+datos
+certs
+.git
+```
 
 ### Publicar los cambios
 

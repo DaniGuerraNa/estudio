@@ -330,8 +330,33 @@ def cerrojo(app: str):
         yield
 
 
+@contextlib.contextmanager
+def cerrojo_de_la_app(app: str):
+    """El mismo cerrojo que construir, el gancho, la puerta y quitar
+    (comun.sh): copiar o restaurar a la vez que se levanta la app leía o
+    pisaba lo que otro estaba cambiando. Se espera, como ellos; quien ya lo
+    tiene (ESTUDIO_CERROJO_DE) no lo vuelve a pedir."""
+    if os.environ.get("ESTUDIO_CERROJO_DE") == app:
+        yield
+        return
+    d = carpeta(app)
+    if d.is_symlink():
+        raise Fallo(f"{d} es un enlace: no se toca")
+    d.mkdir(parents=True, exist_ok=True)
+    fd = os.open(d / ".cerrojo", os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        os.environ["ESTUDIO_CERROJO_DE"] = app
+        try:
+            yield
+        finally:
+            os.environ.pop("ESTUDIO_CERROJO_DE", None)
+    finally:
+        os.close(fd)
+
+
 def orden_ahora(app: str, motivo: str) -> int:
-    with cerrojo(app):
+    with cerrojo_de_la_app(app), cerrojo(app):
         try:
             archivo = hacer(app, motivo)
         except (Fallo, OSError, sqlite3.Error, subprocess.SubprocessError) as exc:
@@ -829,9 +854,11 @@ def main(argv: list[str]) -> int:
         if x.orden == "enviar":
             return orden_enviar(x.app, x.archivo)
         if x.orden == "restaurar":
-            return orden_restaurar(x.app, x.archivo)
+            with cerrojo_de_la_app(x.app):
+                return orden_restaurar(x.app, x.archivo)
         if x.orden == "adoptar":
-            return orden_adoptar(x.app, x.proyecto)
+            with cerrojo_de_la_app(x.app):
+                return orden_adoptar(x.app, x.proyecto)
         if x.orden == "drive-conectar":
             return orden_drive_conectar()
         return orden_drive_estado()

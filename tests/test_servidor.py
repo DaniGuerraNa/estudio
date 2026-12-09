@@ -59,6 +59,9 @@ if args[:1] == ["ps"]:
     if os.path.exists(falsos):
         print(open(falsos).read().strip())
     sys.exit(0)
+if args[:2] == ["buildx", "inspect"]:
+    print("Name: " + args[2] + "\nDriver: " + os.environ.get("CONSTRUCTOR_FALSO", "docker-container"))
+    sys.exit(0)
 if args[:1] == ["rm"]:
     falsos = os.path.join(os.path.dirname(@LOG@), "ps-falso")
     if os.path.exists(falsos):
@@ -404,6 +407,8 @@ class TestSegundaRevision(unittest.TestCase):
     def web(self, **cambios):
         w = {"image": "x:1", "ports": [{"host_ip": "127.0.0.1", "target": 8000, "published": "8100"}]}
         w.update(cambios)
+        if "build" in w:
+            w.pop("image")   # con build, su imagen la nombra el servidor (quinta revisión)
         return w
 
     def bind(self, origen, ro=False, destino="/d"):
@@ -460,6 +465,7 @@ class TestSegundaRevision(unittest.TestCase):
             with self.subTest(nombre):
                 self.assertTrue(self.errores(servicios, arriba), nombre)
         # Lo de siempre sigue pasando: construir desde app/ y escribir en ./datos.
+        (a / ".dockerignore").write_text(".env\ndatos\n")
         self.assertEqual(self.errores({"web": self.web(build={"context": str(a)}, **rw(a / "datos"))}), [])
 
     def test_un_origen_cualquiera_que_pasa_por_un_enlace_no_pasa(self):
@@ -535,6 +541,8 @@ class TestTerceraRevision(unittest.TestCase):
         w = {"image": "x:1", "ports": [{"host_ip": "127.0.0.1", "target": 8000, "published": "8100"}],
              "networks": {"default": None}}
         w.update(cambios)
+        if "build" in w:
+            w.pop("image")   # con build, su imagen la nombra el servidor (quinta revisión)
         return w
 
     def errores(self, servicios, redes=None, red=None, publico=None):
@@ -576,8 +584,7 @@ class TestTerceraRevision(unittest.TestCase):
         a = str(self.app)
         bien = {"context": a, "dockerfile": "Dockerfile", "dockerfile_inline": None, "args": {"A": "1"}, "target": "prod",
                 "labels": {"x": "y"}, "cache_from": ["type=registry,ref=ghcr.io/ella/app:cache"],
-                "cache_to": ["type=inline"], "platforms": ["linux/amd64"], "pull": True, "no_cache": False,
-                "tags": ["app:1"]}
+                "cache_to": ["type=inline"], "platforms": ["linux/amd64"], "pull": True, "no_cache": False}
         bien = {k: v for k, v in bien.items() if v is not None}
         self.assertEqual(self.errores({"web": self.web(build=bien)}), [])
         for nombre, cambios in {"secrets": {"secrets": ["s"]}, "extra_hosts": {"extra_hosts": ["x:1.2.3.4"]},
@@ -755,6 +762,165 @@ class TestCuartaRevision(ConRaiz):
             ruta.write_text("x-b: &b {image: 'x:1'}\nservices:\n  web:\n    <<: *b\n    environment: {A: '1'}\n")
             self.assertEqual(revisar_compose.revisar_original(str(ruta)), [])
 
+
+class TestQuintaRevision(unittest.TestCase):
+    """Quinta revisión de la 0.19: de una app a OTRA del mismo servidor."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="estudio-revision5-"))
+        self.app = self.tmp / "app"
+        self.app.mkdir()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def web(self, **cambios):
+        w = {"image": "x:1", "ports": [{"host_ip": "127.0.0.1", "target": 8000, "published": "8100"}]}
+        w.update(cambios)
+        return {k: v for k, v in w.items() if v is not None}
+
+    def errores(self, servicios, **kw):
+        return revisar_compose.revisar({"services": servicios}, str(self.app), 8100, app="demo", **kw)
+
+    def test_lo_construido_lo_nombra_el_servidor_y_nadie_usa_un_nombre_del_estudio(self):
+        construye = {"context": str(self.app)}
+        self.assertEqual(self.errores({"web": self.web(image=None, build=construye)}), [])
+        for nombre, web in {
+            "build con image de otra": self.web(image="estudio-otra_web", build=construye),
+            "build con image de un registro": self.web(image="postgres:16", build=construye),
+            "build con tags": self.web(image=None, build={**construye, "tags": ["postgres:16"]}),
+            "image del estudio": self.web(image="estudio-otra_web"),
+            "image del estudio con versión": self.web(image="estudio-otra_web:latest"),
+            "image del estudio con registro": self.web(image="docker.io/library/estudio-otra_web"),
+            "image del estudio de antes": self.web(image="estudio-otra-web"),
+        }.items():
+            with self.subTest(nombre):
+                self.assertTrue(self.errores({"web": web}))
+        lim = revisar_compose.limites({"services": {"web": self.web(image=None, build=construye),
+                                                    "base": {"image": "postgres:16"}}}, "demo", "256m", "0.5")
+        self.assertEqual(lim["services"]["web"]["image"], "estudio-demo_web")
+        self.assertNotIn("image", lim["services"]["base"])
+
+    def test_un_nombre_de_servicio_que_no_sirve_para_imagen_no_pasa(self):
+        construye = {"context": str(self.app)}
+        self.assertTrue(self.errores({"web": self.web(), "a..b": {"build": construye}}))
+
+    def test_ni_montajes_de_imagen_ni_otros_tipos(self):
+        for tipo in ("image", "npipe", "cluster"):
+            with self.subTest(tipo):
+                v = {"type": tipo, "source": "estudio-otra_web", "target": "/x"}
+                self.assertTrue(self.errores({"web": self.web(volumes=[v])}))
+        self.assertEqual(self.errores({"web": self.web(volumes=[{"type": "tmpfs", "target": "/tmp"}])}), [])
+
+    def test_nada_que_le_quite_el_nombre_o_la_direccion_a_otra(self):
+        for clave, valor in {"container_name": "estudio-otra", "hostname": "estudio-otra", "domainname": "x.com",
+                             "links": ["base:estudio-otra"], "external_links": ["estudio-otra-web-1"],
+                             "mac_address": "02:42:ac:11:00:02"}.items():
+            with self.subTest(clave):
+                self.assertTrue(self.errores({"web": self.web(**{clave: valor})}))
+        # Los que sólo cambian lo que resuelve ÉL, no los demás: se quedan.
+        self.assertEqual(self.errores({"web": self.web(dns=["1.1.1.1"], dns_search=["x.com"],
+                                                       extra_hosts=["api:10.0.0.1"])}), [])
+
+    def test_en_la_red_del_proxy_solo_entra_web_y_nadie_tiene_net_raw(self):
+        redes = {"default": {"name": "estudio-demo_default", "ipam": {}}, "proxy": {"external": True, "name": "proxy"}}
+        c = {"services": {"web": self.web(networks={"default": None, "proxy": None}),
+                          "base": {"image": "postgres:16", "networks": {"default": None, "proxy": None}}},
+             "networks": redes}
+        errores = revisar_compose.revisar(c, str(self.app), 8100, "proxy", app="demo")
+        self.assertTrue(errores)
+        self.assertTrue(all(e.startswith("base") for e in errores), errores)
+        lim = revisar_compose.limites({"services": {"web": self.web(), "base": {"image": "postgres:16"},
+                                                    "t": telemetria(str(self.app), 4443)}},
+                                      "demo", "256m", "0.5", "proxy", ("t", 4443))
+        self.assertEqual(set(lim["services"]["web"]["networks"]), {"default", "proxy"})
+        self.assertNotIn("networks", lim["services"]["base"])
+        self.assertEqual(lim["services"]["web"]["cap_drop"], ["NET_RAW"])
+        self.assertEqual(lim["services"]["base"]["cap_drop"], ["NET_RAW"])
+        self.assertEqual(lim["services"]["t"]["cap_drop"], ["ALL"])
+
+    def test_lo_que_no_va_en_la_imagen_lo_deja_fuera_un_dockerignore(self):
+        a = self.app
+        (a / ".env").write_text("X=1\n")
+        (a / "datos").mkdir()
+        construye = {"context": str(a)}
+        def errores(build=construye):
+            return self.errores({"web": self.web(image=None, build=build)})
+        e = errores()
+        self.assertTrue(e)
+        self.assertIn(".dockerignore", " ".join(e))
+        for bueno in (".env\ndatos\n", "# lo del servidor\n/.env\n/datos/\nnode_modules\n", "**/.env\ndatos/**\n"):
+            with self.subTest(bueno):
+                (a / ".dockerignore").write_text(bueno)
+                self.assertEqual(errores(), [])
+        for malo in (".env\n", "datos\n", ".env\ndatos\n!datos/publico\n", ".env\ndatos\n!.env\n", "env\ndatos\n"):
+            with self.subTest(malo):
+                (a / ".dockerignore").write_text(malo)
+                self.assertTrue(errores())
+        # El de su Dockerfile manda sobre el general (BuildKit).
+        (a / ".dockerignore").write_text(".env\ndatos\n")
+        (a / "Dockerfile.dockerignore").write_text("node_modules\n")
+        self.assertTrue(errores())
+        self.assertTrue(errores({**construye, "dockerfile": "Dockerfile"}))
+        (a / "Dockerfile.dockerignore").unlink()
+        # Un contexto sin .env ni datos no necesita nada.
+        (a / "src").mkdir()
+        self.assertEqual(errores({"context": str(a / "src")}), [])
+
+
+class TestConstruirConSuConstructor(ConRaiz):
+    def test_construye_con_su_constructor_baja_antes_de_parar_y_levanta_sin_bajar(self):
+        d = self.preparada()
+        (d / "app" / "compose.yaml").write_text("services: {web: {build: .}}\n")
+        (d / "app" / ".dockerignore").write_text(".env\ndatos\n")
+        app_c = AppContestando(int((d / "puerto").read_text()))
+        try:
+            r = self.orden("construir.sh", "demo")
+        finally:
+            app_c.parar()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        log = [l for l in self.log.read_text().splitlines() if l]
+        i = lambda cond: next(n for n, l in enumerate(log) if cond(l))  # noqa: E731
+        build = i(lambda l: l.startswith("compose") and " build" in l)
+        self.assertIn("--builder estudio-demo", log[build])
+        pull = i(lambda l: l.startswith("compose") and " pull" in l)
+        self.assertIn("--ignore-buildable", log[pull])
+        parar = i(lambda l: l.startswith("buildx stop estudio-demo"))
+        ps = i(lambda l: l.startswith("ps") and "estudio-demo" in l)
+        up = i(lambda l: l.startswith("compose") and " up " in l)
+        self.assertTrue(build < parar < ps and pull < ps < up, log)
+        self.assertIn("--pull never", log[up])
+
+    def test_un_constructor_con_su_nombre_que_ve_las_imagenes_del_servidor_no_se_usa(self):
+        d = self.preparada()
+        (d / "app" / "compose.yaml").write_text("services: {web: {build: .}}\n")
+        self.entorno["CONSTRUCTOR_FALSO"] = "docker"
+        r = self.orden("construir.sh", "demo")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("docker buildx rm estudio-demo", r.stderr)
+        self.assertNotIn("--builder", self.log.read_text())
+
+    def test_quitar_borra_su_constructor(self):
+        self.preparada()
+        r = subprocess.run(["bash", str(SERVIDOR / "quitar-app.sh"), "demo"], capture_output=True, text=True,
+                           env={**os.environ, **self.entorno}, stdin=subprocess.DEVNULL, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("buildx rm estudio-demo", self.log.read_text())
+
+    def test_las_copias_esperan_al_cerrojo_de_la_app(self):
+        import fcntl
+        d = self.preparada()
+        for orden in (["ahora", "demo"], ["restaurar", "demo", "x.tar.gz"], ["adoptar", "demo", "--proyecto", "viejo"]):
+            with self.subTest(orden[0]):
+                with open(d / ".cerrojo", "a") as cerrojo:
+                    fcntl.flock(cerrojo, fcntl.LOCK_EX)
+                    p = subprocess.Popen([sys.executable, str(SERVIDOR / "respaldo.py"), *orden],
+                                         env={**os.environ, **self.entorno}, stdout=subprocess.PIPE,
+                                         stderr=subprocess.PIPE, stdin=subprocess.DEVNULL)
+                    time.sleep(1.5)
+                    self.assertIsNone(p.poll(), f"{orden[0]} no esperó al cerrojo")
+                p.communicate(timeout=60)
+
 def hay_docker_de_verdad() -> bool:
     if not shutil.which("docker"):
         return False
@@ -788,6 +954,10 @@ class TestConDockerDeVerdad(unittest.TestCase):
             correr(["docker", "rm", "-f", id_])
         for red in correr(["docker", "network", "ls", "-q", "--filter", proyecto]).stdout.split():
             correr(["docker", "network", "rm", red])
+        # Su constructor y sus imágenes, por nombre exacto.
+        correr(["docker", "buildx", "rm", f"estudio-{self.app}"])
+        for imagen in (f"estudio-{self.app}_web", f"estudio-{self.app}-web"):
+            correr(["docker", "rmi", "-f", imagen])
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def compose(self, volumen: str) -> None:
@@ -858,7 +1028,6 @@ class TestConDockerDeVerdad(unittest.TestCase):
         carpeta de la app en el servidor para escribir."""
         x = self.a / "x"
         (x / "y").mkdir(parents=True)
-        self.addCleanup(correr, ["docker", "rmi", "-f", f"estudio-{self.app}-web"])
         (self.a / "compose.yaml").write_text(
             "services:\n  web:\n    image: busybox:latest\n"
             '    command: ["httpd", "-f", "-p", "8000", "-h", "/d"]\n'
@@ -870,6 +1039,7 @@ class TestConDockerDeVerdad(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         # El siguiente ya no trae a «viejo»; web se construye (6 s) y monta ./x/y.
         (self.a / "Dockerfile").write_text("FROM busybox:latest\nRUN sleep 6\n")
+        (self.a / ".dockerignore").write_text(".env\ndatos\n")
         (self.a / "compose.yaml").write_text(
             "services:\n  web:\n    build: .\n"
             '    command: ["httpd", "-f", "-p", "8000", "-h", "/y"]\n'
@@ -1073,6 +1243,122 @@ class TestEnv(ConRaiz):
         for mala in ("minus", "A=B", "-x", "X Y"):
             self.assertNotEqual(self.orden("env.sh", "demo", "generar", mala).returncode, 0, mala)
 
+
+
+@unittest.skipUnless(hay_docker_de_verdad(), "hace falta Docker de verdad (y busybox:latest)")
+class TestConDosApps(unittest.TestCase):
+    """Quinta revisión: lo que una app podía hacerle a OTRA del mismo
+    servidor. Dos apps con nombre al azar; se quita sólo lo suyo, por nombre
+    exacto: contenedores (por etiqueta), redes, constructores e imágenes."""
+
+    def setUp(self):
+        import secrets
+        self.tmp = Path(tempfile.mkdtemp(prefix="estudio-dos-"))
+        self.entorno = {"ESTUDIO_RAIZ": str(self.tmp / "srv"), "ESTUDIO_ESPERA": "30"}
+        self.apps = []
+        for _ in range(2):
+            app = f"prueba-{secrets.token_hex(4)}"
+            r = correr(["bash", str(SERVIDOR / "preparar-app.sh"), app], self.entorno)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.apps.append(app)
+            self.addCleanup(self.quitar_lo_suyo, app)
+        self.a, self.b = self.apps
+
+    def quitar_lo_suyo(self, app):
+        proyecto = f"label=com.docker.compose.project=estudio-{app}"
+        for id_ in correr(["docker", "ps", "-aq", "--filter", proyecto]).stdout.split():
+            correr(["docker", "rm", "-f", id_])
+        for red in correr(["docker", "network", "ls", "-q", "--filter", proyecto]).stdout.split():
+            correr(["docker", "network", "rm", red])
+        correr(["docker", "buildx", "rm", f"estudio-{app}"])
+        for imagen in (f"estudio-{app}_web", f"estudio-{app}-web"):
+            correr(["docker", "rmi", "-f", imagen])
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def carpeta(self, app):
+        return self.tmp / "srv" / app / "app"
+
+    def escribir(self, app, compose, dockerfile=None):
+        a = self.carpeta(app)
+        (a / "compose.yaml").write_text(compose)
+        if dockerfile is not None:
+            (a / "Dockerfile").write_text(dockerfile)
+
+    def construir(self, app):
+        return correr(["bash", str(SERVIDOR / "construir.sh"), app], self.entorno, cwd="/")
+
+    WEB = ('    command: ["httpd", "-f", "-p", "8000", "-h", "/"]\n'
+           '    ports: ["127.0.0.1:${PUERTO:-8000}:8000"]\n')
+
+    def imagen_de(self, app):
+        nombre = correr(["docker", "inspect", f"estudio-{app}-web-1", "--format", "{{.Config.Image}}"]).stdout.strip()
+        return nombre, correr(["docker", "image", "inspect", nombre, "--format", "{{.Id}}"]).stdout.strip()
+
+    def la_a_construida(self):
+        self.escribir(self.a, "services:\n  web:\n    build: .\n" + self.WEB,
+                      "FROM busybox:latest\nRUN echo de-la-a > /marca\n")
+        r = self.construir(self.a)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return self.imagen_de(self.a)
+
+    def test_lo_que_construye_una_app_no_pisa_la_imagen_de_otra(self):
+        nombre, id_a = self.la_a_construida()
+        self.escribir(self.b, f"services:\n  web:\n    build: .\n    image: {nombre}\n" + self.WEB,
+                      "FROM busybox:latest\nRUN echo de-la-b > /marca\n")
+        r = self.construir(self.b)
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(correr(["docker", "image", "inspect", nombre, "--format", "{{.Id}}"]).stdout.strip(), id_a)
+        # Y sin `image:`, la suya tiene un nombre que la A no puede producir.
+        self.escribir(self.b, "services:\n  web:\n    build: .\n" + self.WEB)
+        r = self.construir(self.b)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.imagen_de(self.b)[0], f"estudio-{self.b}_web")
+        self.assertEqual(correr(["docker", "image", "inspect", nombre, "--format", "{{.Id}}"]).stdout.strip(), id_a)
+        # Ni NET_RAW (ARP en la red del proxy).
+        caps = correr(["docker", "inspect", f"estudio-{self.b}-web-1", "--format", "{{json .HostConfig.CapDrop}}"]).stdout
+        self.assertIn("NET_RAW", caps)
+
+    def test_el_build_no_ve_las_imagenes_de_otra_app_y_si_las_de_un_registro(self):
+        nombre, _ = self.la_a_construida()
+        for dockerfile in (f"FROM {nombre}\nRUN cat /marca\n",
+                           f"FROM busybox:latest\nCOPY --from={nombre} /marca /marca\n"):
+            with self.subTest(dockerfile):
+                self.escribir(self.b, "services:\n  web:\n    build: .\n" + self.WEB, dockerfile)
+                r = self.construir(self.b)
+                self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.escribir(self.b, "services:\n  web:\n    build: .\n" + self.WEB, "FROM busybox:latest\n")
+        r = self.construir(self.b)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        # Y el constructor queda parado (servidores de 1 GB).
+        estado = correr(["docker", "buildx", "inspect", f"estudio-{self.b}"]).stdout
+        self.assertRegex(estado, r"Status:\s+(stopped|inactive)")
+
+    def test_la_cache_de_build_de_una_app_no_la_lee_otra(self):
+        cache = "RUN --mount=type=cache,id=compartida,target=/c"
+        self.escribir(self.a, "services:\n  web:\n    build: .\n" + self.WEB,
+                      f"FROM busybox:latest\n{cache} sh -c 'echo secreto > /c/f'\n")
+        r = self.construir(self.a)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.escribir(self.b, "services:\n  web:\n    build: .\n" + self.WEB,
+                      f"FROM busybox:latest\n{cache} test ! -e /c/f\n")
+        r = self.construir(self.b)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_una_imagen_que_no_esta_en_un_registro_no_se_levanta_y_lo_de_antes_sigue(self):
+        import secrets
+        self.escribir(self.a, "services:\n  web:\n    image: busybox:latest\n" + self.WEB)
+        r = self.construir(self.a)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        antes = correr(["docker", "ps", "-q", "--filter", f"label=com.docker.compose.project=estudio-{self.a}"]).stdout.split()
+        # Una etiqueta que sólo existe en este servidor (como la que otra app pudo poner antes).
+        local = f"busybox:estudio-{secrets.token_hex(4)}"
+        correr(["docker", "tag", "busybox:latest", local])
+        self.addCleanup(correr, ["docker", "rmi", local])
+        self.escribir(self.a, f"services:\n  web:\n    image: {local}\n" + self.WEB)
+        r = self.construir(self.a)
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        ahora = correr(["docker", "ps", "-q", "--filter", f"label=com.docker.compose.project=estudio-{self.a}"]).stdout.split()
+        self.assertEqual(ahora, antes)
 
 class TestInstalarCortado(ConRaiz):
     """`instalar` cortado a mitad (se cae la conexión, se reinicia el VPS) y
@@ -1935,6 +2221,7 @@ class TestPrepararConstruirQuitar(ConRaiz):
         d = self.preparada()
         (d / "app" / "compose.yaml").write_text("services: {}\n")
         (d / "app" / ".env").write_text("X=1\n")
+        (d / "app" / ".dockerignore").write_text(".env\ndatos\n")
         app = AppContestando(int((d / "puerto").read_text()))
         try:
             r = self.orden("construir.sh", "demo")

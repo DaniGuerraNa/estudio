@@ -108,13 +108,42 @@ compose_app() {
     -f - -f "$d/limites.json" "$@" >>"$registro" 2>&1
 }
 revisar_lo_de_ahora
-nota "construyendo (puede tardar unos minutos la primera vez)…"
 # --project-directory: las rutas relativas que queden se leen desde app/.
 # --env-file /dev/null: el revisado ya lleva sus valores, y el .env de app/
 # no puede cambiar nada (ni las variables COMPOSE_* de compose).
-if ! compose_app build; then
-  tail -n 25 "$registro" >&2
-  fallo "no se pudo construir: lo de arriba es lo último que dijo Docker"
+#
+# 🔴 Quinta revisión: un constructor PROPIO por app (BuildKit en su
+# contenedor). El de siempre ve las imágenes locales del servidor (un
+# `FROM estudio-otra_web` o `COPY --from=` leía la de otra app) y comparte su
+# caché (`RUN --mount=type=cache` con el mismo id). Éste sólo ve los
+# registros y su propia caché; al acabar se para (servidores de 1 GB).
+constructor="estudio-$app"
+construye=$(printf '%s' "$revisado" | python3 -c 'import json, sys
+c = json.load(sys.stdin)
+print("si" if any(isinstance(s, dict) and s.get("build") for s in (c.get("services") or {}).values()) else "")')
+if [[ -n "$construye" ]]; then
+  nota "construyendo con su constructor (puede tardar unos minutos la primera vez)…"
+  if ! como=$(docker buildx inspect "$constructor" 2>/dev/null); then
+    docker buildx create --name "$constructor" --driver docker-container >>"$registro" 2>&1 \
+      || fallo "no pude crear su constructor (docker buildx create)"
+  elif ! grep -qE '^Driver:[[:space:]]+docker-container$' <<<"$como"; then
+    # Uno con ese nombre y otro driver (el `docker` de siempre) vería las
+    # imágenes de las demás apps: no se usa.
+    fallo "ya hay un constructor «$constructor» que no es sólo suyo: quítalo a mano (docker buildx rm $constructor)"
+  fi
+  compose_app build --builder "$constructor"; hecho=$?
+  docker buildx stop "$constructor" >>"$registro" 2>&1 || nota "su constructor no se paró solo (docker buildx stop $constructor)"
+  if (( hecho != 0 )); then
+    tail -n 25 "$registro" >&2
+    fallo "no se pudo construir: lo de arriba es lo último que dijo Docker"
+  fi
+fi
+# 🔴 Lo que no se construye, del registro, ANTES de parar nada: una etiqueta
+# local (`postgres:16`) pudo ponerla otra app antes de esta versión, y un
+# registro caído no deja la app parada. Después, `up --pull never`.
+if ! compose_app pull --ignore-buildable; then
+  tail -n 10 "$registro" >&2
+  fallo "no se pudo bajar del registro alguna imagen (sólo se usan las de un registro, o las que se construyen)"
 fi
 # De uno en uno y por id, sólo los de su proyecto (regla dura 12 del hub);
 # parar (con su tiempo para cerrar bien) y quitar, nunca `down -v`.
@@ -134,7 +163,7 @@ else
   bien "compose revisado: memoria $MEMORIA y CPU $CPUS por servicio, puerto $PUERTO sólo en 127.0.0.1"
 fi
 nota "levantando…"
-if ! compose_app up -d --no-build --remove-orphans; then
+if ! compose_app up -d --no-build --pull never --remove-orphans; then
   tail -n 25 "$registro" >&2
   fallo "no se pudo levantar: lo de arriba es lo último que dijo Docker"
 fi

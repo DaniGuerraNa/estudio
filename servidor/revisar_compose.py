@@ -53,6 +53,7 @@ Sólo librería estándar: corre en el servidor, donde no se instala nada para e
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import json
 import os
 import re
@@ -82,8 +83,23 @@ LIMITES_PUBLICO = {"mem_limit": "128m", "cpus": 0.25, "pids_limit": 64, "read_on
 
 #: Las claves de `build` que se admiten; cualquier otra se rechaza (tercera
 #: revisión de la 0.19): cada una nueva de compose era otra puerta.
+#: Sin `tags` (quinta revisión): el nombre de lo construido lo pone el servidor.
 CLAVES_DE_BUILD = {"context", "dockerfile", "dockerfile_inline", "args", "target", "labels", "cache_from",
-                   "cache_to", "platforms", "pull", "no_cache", "tags"}
+                   "cache_to", "platforms", "pull", "no_cache"}
+#: Un trozo de nombre de imagen de Docker. Lo construido se llama
+#: `estudio-<app>_<servicio>`: el nombre de una app no lleva `_`, así que sólo
+#: ESTA app puede producirlo (con `-`, la app `a` y su servicio `b-web`
+#: chocaban con la app `a-b` y su `web`).
+COMPONENTE_DE_IMAGEN = re.compile(r"^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*$")
+#: Montajes admitidos: los de siempre. `image` montaba la imagen de otra app.
+TIPOS_DE_MONTAJE = {"bind", "volume", "tmpfs"}
+#: Lo que le da a un contenedor el nombre o la dirección de otro en una red
+#: compartida (la del proxy): Docker resuelve también el `hostname` (medido
+#: el 9-dic), y Caddy llegaba a la app equivocada. `dns`, `dns_search` y
+#: `extra_hosts` se quedan: sólo cambian lo que resuelve él mismo.
+NOMBRES_DE_OTRO = ("container_name", "hostname", "domainname", "links", "external_links", "mac_address")
+#: Lo que nunca va dentro de una imagen: el .env (sus llaves) y datos/.
+FUERA_DE_LA_IMAGEN = (".env", "datos")
 #: Lo que se admite de una red en el compose resuelto: su nombre y un `ipam`
 #: vacío, que es lo que `config` pone siempre a la suya.
 CLAVES_DE_RED = {"name", "ipam"}
@@ -219,12 +235,87 @@ def _revisar_redes(config: dict, red: str | None, app: str | None, servicio_publ
         suyas = s.get("networks")
         pares = suyas.items() if isinstance(suyas, dict) else ((k, None) for k in suyas) if isinstance(suyas, list) else ()
         for clave, opciones in pares:
-            if clave not in admitidas or (nombre == servicio_publico and clave != "default"):
+            if clave != "default" and clave in admitidas and nombre != "web":
+                # Por regla, no por casualidad: la red del proxy la comparten
+                # las apps del servidor, y en ella sólo está el `web` de cada una.
+                errores.append(f"{nombre}: en la red del proxy sólo entra «web»")
+            elif clave not in admitidas or (nombre == servicio_publico and clave != "default"):
                 errores.append(f"{nombre}: la red «{clave}» no es de esta app" + (" (el público, sólo la suya)"
                                                                                if nombre == servicio_publico else ""))
             elif opciones:
                 errores.append(f"{nombre}: en la red «{clave}», ni IP fija ni alias")
     return errores
+
+
+def imagen_del_estudio(imagen: str) -> bool:
+    """Si un nombre de imagen (con registro, versión o digest) cae en el de
+    las apps del estudio: `estudio-…`, `library/estudio-…`, `docker.io/…`."""
+    ref = str(imagen).split("@", 1)[0]
+    if ":" in ref.rsplit("/", 1)[-1]:
+        ref = ref[:ref.rfind(":")]
+    return any(trozo.startswith("estudio-") for trozo in ref.split("/"))
+
+
+def _lineas_de(ruta: str) -> list[str] | None:
+    try:
+        fd = os.open(ruta, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    with os.fdopen(fd, "rb") as f:
+        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+            return None
+        return f.read(200_000).decode("utf-8", "replace").splitlines()
+
+
+def _excluido(patrones: list[str], nombre: str) -> bool:
+    """Si un .dockerignore deja fuera `nombre` (de la raíz del contexto) y
+    nada lo vuelve a meter: una línea `!…` que pueda tocarlo, aunque sea a un
+    archivo de dentro, lo cuenta como dentro."""
+    fuera = False
+    for linea in patrones:
+        p = linea.strip()
+        if not p or p.startswith("#"):
+            continue
+        negado = p.startswith("!")
+        p = p[1:].strip() if negado else p
+        p = p.strip("/")
+        if p.startswith("**/"):
+            p = p[3:]
+        if negado:
+            primero = p.split("/", 1)[0]
+            if fnmatch.fnmatchcase(nombre, primero) or primero.startswith("**"):
+                fuera = False
+            continue
+        if p.endswith("/**"):
+            p = p[:-3]
+        if "/" not in p and fnmatch.fnmatchcase(nombre, p):
+            fuera = True
+    return fuera
+
+
+def _revisar_lo_que_va_en_la_imagen(nombre: str, construir) -> list[str]:
+    """Un build cuyo contexto tiene .env o datos/ se los llevaría a la imagen
+    (`COPY . .`): hace falta un .dockerignore que los deje fuera. BuildKit
+    usa primero el de su Dockerfile (`<Dockerfile>.dockerignore`)."""
+    contexto = str(construir.get("context") if isinstance(construir, dict) else construir or "")
+    if not contexto or not os.path.isdir(contexto):
+        return []
+    dentro_del_contexto = [n for n in FUERA_DE_LA_IMAGEN if os.path.lexists(os.path.join(contexto, n))]
+    if not dentro_del_contexto:
+        return []
+    dockerfile = str((construir.get("dockerfile") if isinstance(construir, dict) else None) or "Dockerfile")
+    df = dockerfile if os.path.isabs(dockerfile) else os.path.join(contexto, dockerfile)
+    patrones = None
+    for ruta in (df + ".dockerignore", os.path.join(contexto, ".dockerignore")):
+        if os.path.lexists(ruta):
+            patrones = _lineas_de(ruta) or []
+            break
+    faltan = [n for n in dentro_del_contexto if patrones is None or not _excluido(patrones, n)]
+    if not faltan:
+        return []
+    return [f"{nombre}: su build se llevaría {' y '.join(n + ('/' if n == 'datos' else '') for n in faltan)} dentro "
+            f"de la imagen: pon en {contexto}/.dockerignore (y en el de su Dockerfile, si tiene uno) las líneas "
+            "`.env` y `datos`"]
 
 
 def puerto_publico_valido(n: int) -> bool:
@@ -572,6 +663,23 @@ def revisar(config: dict, carpeta: str, puerto: int, red: str | None = None,
             errores.append(f"{nombre}: `volumes_from` monta lo de otro contenedor del servidor")
         if s.get("sysctls"):
             errores.append(f"{nombre}: `sysctls` cambia el núcleo del servidor; una app no lo necesita")
+        for clave in NOMBRES_DE_OTRO:
+            if s.get(clave):
+                errores.append(f"{nombre}: `{clave}` puede darle el nombre o la dirección de otra app del servidor; "
+                               "se llama por el nombre de su servicio")
+        # Quinta revisión: el nombre de lo construido lo ponía el compose, y
+        # `build` + `image: postgres:16` (o la de otra app) pisaba esa etiqueta.
+        if s.get("build"):
+            if s.get("image"):
+                errores.append(f"{nombre}: con `build`, sin `image:`; su imagen la nombra el servidor "
+                               f"(estudio-<app>_{nombre}) para que no pise la de nadie")
+            if not COMPONENTE_DE_IMAGEN.match(f"estudio-{app or 'app'}_{nombre}"):
+                errores.append(f"«{nombre}»: como nombre de servicio que se construye, sólo minúsculas, números "
+                               "y separadores sueltos (- _ .)")
+            errores += _revisar_lo_que_va_en_la_imagen(nombre, s.get("build"))
+        elif s.get("image") and imagen_del_estudio(str(s["image"])):
+            errores.append(f"{nombre}: `image: {s['image']}` es un nombre de las apps del estudio; usa una de un "
+                           "registro (o constrúyela con `build`)")
         errores += _revisar_claves_del_servidor(nombre, s)
         construir = s.get("build")
         contexto = construir.get("context") if isinstance(construir, dict) else construir
@@ -604,6 +712,9 @@ def revisar(config: dict, carpeta: str, puerto: int, red: str | None = None,
         for v in s.get("volumes") or []:
             if not isinstance(v, dict):
                 continue
+            if v.get("type") not in TIPOS_DE_MONTAJE:
+                errores.append(f"{nombre}: un montaje de tipo «{v.get('type')}» no se admite (sólo bind, volume y "
+                               "tmpfs); `image` montaba la imagen de otra app")
             if v.get("type") == "bind":
                 origen = str(v.get("source") or "")
                 if _sus_certificados(nombre, v, servicio_publico, certs):
@@ -688,8 +799,14 @@ def limites(config: dict, app: str, memoria: str, cpus: str, red: str | None = N
     el servicio `web` en la red del proxy con un nombre fijo. Al servicio
     público, sus límites duros (`LIMITES_PUBLICO`)."""
     servicios = {}
-    for nombre in config.get("services") or {}:
-        servicios[nombre] = {"mem_limit": memoria, "cpus": float(cpus), "restart": "unless-stopped"}
+    for nombre, s in (config.get("services") or {}).items():
+        # Sin NET_RAW: en la red del proxy, compartida, un contenedor con
+        # sockets crudos podía mentir por ARP y quedarse el tráfico de otra.
+        servicios[nombre] = {"mem_limit": memoria, "cpus": float(cpus), "restart": "unless-stopped",
+                             "cap_drop": ["NET_RAW"]}
+        if isinstance(s, dict) and s.get("build"):
+            # Un nombre que sólo esta app puede producir (quinta revisión).
+            servicios[nombre]["image"] = f"estudio-{app}_{nombre}"
         if publico and nombre == publico[0]:
             servicios[nombre].update(json.loads(json.dumps(LIMITES_PUBLICO)))
     salida: dict = {"services": servicios}

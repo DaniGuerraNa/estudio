@@ -24,6 +24,8 @@ if command -v docker >/dev/null; then
     docker compose -p "estudio-$app" down --remove-orphans
   fi
   bien "contenedores de estudio-$app parados"
+  # Su constructor (construir.sh), con su caché: es sólo suyo.
+  docker buildx rm "estudio-$app" >/dev/null 2>&1 || true
 fi
 # Su puerta pública, si la tenía (puertos.sh): parada la app, no queda nada
 # escuchando, y al volver a publicarla hace falta otra vez su sí.

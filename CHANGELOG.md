@@ -86,7 +86,14 @@
   en el `.env`. Al publicar, el servidor construye, para y quita los
   contenedores de antes, vuelve a revisar y levanta: la app se corta unos
   segundos en cada publicación. Un volumen suyo que ya existía con otra
-  carpeta no se monta (dice cómo quitarlo a mano). Publicar,
+  carpeta no se monta (dice cómo quitarlo a mano). Lo que se construye,
+  con un constructor sólo de la app (no ve las imágenes ni la caché de las
+  demás) y con un nombre que pone el servidor: sin `image:` ni
+  `build.tags`, y su `.dockerignore` con `.env` y `datos`. Las imágenes que
+  no se construyen se bajan del registro en cada publicación (antes de
+  parar nada). Ni `container_name`, `hostname`, `links` y parecidos, ni
+  montajes de imagen; ningún contenedor tiene `NET_RAW`, y en la red del
+  proxy sólo entra `web`. Las copias esperan al mismo cerrojo. Publicar,
   reconstruir, la puerta y quitar ya no corren a la vez para la misma app.
   Del compose, sólo `.env` como `env_file`, sin `include`, `extends` ni
   `label_file` (donde compose los lee; un `environment` con ese nombre
