@@ -166,6 +166,8 @@ input.secreto { -webkit-text-security: disc; text-security: disc; font-family: i
 .centro-charla .permiso-abierto { margin-left: 28px; margin-right: 28px; }
 .placa-permisos { font-size: 11.5px; padding: 3px 9px; white-space: nowrap; }
 .aviso-permisos { margin-top: 6px; }
+/* El aviso del estudio en la tarjeta de la puerta pública: no es de Claude, y se ve. */
+.tarjeta-confirmar .aviso-puerta { margin: 0; padding: 8px 11px; border-left: 3px solid var(--ambar); background: var(--ambar-suave); border-radius: 8px; font-size: 13.5px; overflow-wrap: anywhere; }
 .aviso-permisos .fila { display: flex; gap: 8px; flex-wrap: wrap; }
 .pub-form { display: grid; gap: 8px; margin-top: 10px; }
 .pub-form label { display: grid; gap: 4px; font-size: 13px; color: var(--texto-2); }

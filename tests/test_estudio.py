@@ -1299,6 +1299,7 @@ class TestPermisos(unittest.TestCase):
                               (f"{sh} instalar docker", "Instalando Docker"),
                               (f"{sh} publicar pedidos", "Subiendo tu app y levantándola"),
                               (f"{sh} reconstruir pedidos", "Levantando tu app"),
+                              (f"{sh} puerto tesla abrir telemetria 4443", "Ocupándome de la puerta pública de tu app"),
                               ("ssh estudio-mi-vps docker ps", "Conectándome a tu servidor")):
             self.assertEqual(estudio.rotulo("Bash", {"command": orden}, Path("/")), rotulo)
 
@@ -1422,6 +1423,92 @@ class TestPermisos(unittest.TestCase):
 
 _PERDIDAS = Path(tempfile.gettempdir()) / f"estudio-sesiones-perdidas-{os.getpid()}"
 
+
+
+# Un DOM mínimo para correr de verdad funciones de ui.js con node: lo justo
+# para las tarjetas (innerHTML de spans y divs con clase, `.x` en querySelector).
+DOM_MINIMO = r"""
+class Nodo {
+  constructor(tag) { this.tag = tag; this.hijos = []; this.padre = null; this.className = ''; this.texto = ''; this.onclick = null; }
+  get classList() { const n = this; return { contains: (c) => n.className.split(/\s+/).includes(c), add: (c) => { n.className += ' ' + c; } }; }
+  set textContent(t) { this.texto = String(t); this.hijos = []; }
+  get textContent() { return this.texto + this.hijos.map((h) => h.textContent).join('\n'); }
+  set innerHTML(h) { this.hijos = []; this.texto = ''; for (const m of h.matchAll(/<(\w+) class="([^"]*)"><\/\1>/g)) { const n = new Nodo(m[1]); n.className = m[2]; this.appendChild(n); } }
+  appendChild(n) { n.padre = this; this.hijos.push(n); return n; }
+  insertBefore(n, ref) { n.padre = this; const i = this.hijos.indexOf(ref); this.hijos.splice(i < 0 ? this.hijos.length : i, 0, n); return n; }
+  after(n) { const p = this.padre; n.padre = p; p.hijos.splice(p.hijos.indexOf(this) + 1, 0, n); }
+  todos() { return this.hijos.flatMap((h) => [h, ...h.todos()]); }
+  querySelector(s) { return this.todos().find((n) => n.className.split(/\s+/).includes(s.slice(1))) || null; }
+}
+const document = { createElement: (t) => new Nodo(t) };
+const $ = (s, r) => r.querySelector(s);
+const mensajes = new Nodo('div');
+function nuevoMsg(clase) { const m = new Nodo('div'); m.className = 'msg ' + clase; mensajes.appendChild(m); return m; }
+const tarjetas = {};
+const llamadas = [];
+async function api(ruta, datos) { llamadas.push([ruta, datos]); return {}; }
+async function sondear() {}
+function alFinal() {}
+function fugaz(t) { throw new Error(t); }
+"""
+
+
+def funcion_de_ui(nombre: str) -> str:
+    """El texto de una función (o constante) de ui.js, contando llaves."""
+    fuente = (RAIZ / "herramientas" / "estudio" / "ui.js").read_text()
+    inicio = fuente.index(f"  function {nombre}(") if f"  function {nombre}(" in fuente else fuente.index(f"  const {nombre} =")
+    nivel, i, abierta = 0, inicio, False
+    while True:
+        c = fuente[i]
+        if c == "{":
+            nivel, abierta = nivel + 1, True
+        elif c == "}":
+            nivel -= 1
+            if abierta and nivel == 0:
+                fin = fuente.index("\n", i)
+                return fuente[inicio:fin]
+        i += 1
+
+
+@unittest.skipUnless(shutil.which("node"), "hace falta node para correr ui.js")
+class TestTarjetaConfirmarEnElNavegador(unittest.TestCase):
+    """C-0549 del hub: la tarjeta de la puerta pública, corrida de verdad."""
+
+    def pintar(self, eventos: list[dict]) -> dict:
+        guion = "\n".join([DOM_MINIMO, funcion_de_ui("parrafo"), funcion_de_ui("boton"),
+                           funcion_de_ui("SI_CONFIRMAR"), funcion_de_ui("pintarConfirmar"), f"""
+(async () => {{
+  const salida = [];
+  for (const ev of {json.dumps(eventos)}) {{
+    pintarConfirmar(ev);
+    const c = tarjetas[ev.n].el;
+    salida.push({{ partes: c.hijos.map((h) => [h.className, h.textContent]),
+                   botones: c.todos().filter((n) => n.tag === 'button').map((b) => b.textContent) }});
+  }}
+  await tarjetas[{eventos[0]['n']}].el.todos().find((n) => n.tag === 'button').onclick();
+  console.log(JSON.stringify({{ salida, llamadas }}));
+}})();
+"""])
+        r = subprocess.run(["node", "-e", guion], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    def test_la_puerta_publica_ensena_el_aviso_del_estudio_bajo_lo_que_dice_claude(self):
+        aviso = estudio.AVISO_PUERTO.format(servicio="telemetria", puerto=4443)
+        puerta = {"n": 7, "tipo": "confirmar", "que": "Te pido un sí", "accion_servidor": "puerto",
+                  "servicio": "telemetria", "puerto": 4443, "titulo": "¿Abro el puerto 4443/tcp a internet para «telemetria»?",
+                  "texto": "Tesla manda los datos del coche a tu servidor.", "aviso": aviso}
+        copia = {"n": 8, "tipo": "confirmar", "que": "Te pido un sí", "accion_servidor": "restaurar",
+                 "titulo": "¿Vuelvo a poner una copia?", "texto": "La de anoche.", "aviso": "no se pinta"}
+        r = self.pintar([puerta, copia])
+        partes = r["salida"][0]["partes"]
+        self.assertEqual([c for c, _ in partes], ["que", "t", "d", "aviso-puerta", "fila"])
+        self.assertEqual(partes[3][1], aviso)
+        self.assertEqual(r["salida"][0]["botones"], ["Sí, ábrela", "No"])
+        # Restaurar, como siempre: sin aviso de puerta.
+        self.assertNotIn("aviso-puerta", [c for c, _ in r["salida"][1]["partes"]])
+        self.assertEqual(r["salida"][1]["botones"], ["Sí, restáurala", "No"])
+        self.assertEqual(r["llamadas"], [["/api/servidor", {"accion": "confirmar", "tarjeta": 7, "si": True}]])
 
 class TestSesionPerdida(ConServidor):
     """Claude Code borra las conversaciones viejas: `--resume` fallaba en cada

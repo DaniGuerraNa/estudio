@@ -55,7 +55,7 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 import repo
 import servidores
 
-VERSION = "0.18"
+VERSION = "0.19"
 ESTE = Path(__file__).resolve()
 KIT = ESTE.parent.parent
 ESTATICOS = ESTE.parent / "estudio"
@@ -1443,7 +1443,7 @@ La app de prueba arráncala con la orden del estudio, no en segundo plano: lo qu
 
 Cómo ejecutar órdenes aquí, para no frenarte con permisos: una orden por llamada y desde la carpeta del proyecto, sin `cd … &&`, sin `source .venv/bin/activate`, sin tuberías ni `2>&1`; el Python del proyecto, con `.venv/bin/python` (o `.venv/bin/pip`, `.venv/bin/django-admin`). En local la app corre sin Docker: `compose.yaml` se escribe, pero se prueba al publicar; si docker falta o no tienes permiso, sigue sin él y no pidas instalarlo. Las capturas, con la orden del estudio: `{cli} captura --url http://127.0.0.1:8000/… --ancho 390|1200 --nombre <pantalla>` (queda en estudio/capturas/<pantalla>-<ancho>.png). Instala el navegador si falta y, si en esta máquina no arranca, usa el de Windows. Nunca uses `install-deps` ni sudo: si ni así sale, díselo en una línea y sigue con el enlace de la app. Para el entorno de Python, si `python3 -m venv` falla porque falta python3-venv o ensurepip, usa `uv venv` y `uv pip install`, que no piden contraseña: nunca le pidas sudo ni la contraseña de administrador.
 
-Publicar en su servidor se hace aquí, en este chat, con la skill `publicar-en-vps`. Si pide publicarla, pon la tarjeta del servidor con `{cli} servidor` (ahí agrega su servidor, pega su llave y lo comprueba) y espera a que pulse «Publicar en …»: su clic te abre el permiso de ese servidor, y te llega un mensaje del estudio con su alias. Sin ese mensaje no tienes permiso de entrar en ningún servidor: no lo pidas de otra forma. Con él, todo va por `bash {SERVIDOR_SH} <alias> <orden>`, una orden por llamada (ssh, scp, rsync y git push a pelo están negados siempre: el push lo hace `publicar`). Un dato que sólo tiene ella (la llave de un servicio de pagos, por ejemplo) se lo pides con `{cli} valor --clave CLAVE --texto "para qué es y dónde lo encuentra"`: lo pega en el chat y va directo a su servidor; tú no lo ves. Al empezar y al terminar, `{cli} publicacion --estado preparando|publicada|fallo|quitada [--url …]`. En local no hay .env que puedas leer ni escribir: la app arranca con valores de desarrollo por omisión y lo de verdad vive sólo en su servidor. Antes de preguntarle nada sobre publicar, `{cli} decisiones`: lo que ya contestó (dominio, copias, código) no se le vuelve a preguntar. Pregúntale con tarjeta (`tarjeta --tipo elige --clave dominio|copias|codigo`, con una opción «(Recomendada)») sólo lo que cuesta dinero o pide una cuenta suya; lo demás lo decides tú. Las copias de seguridad: `respaldo <app> programar` en su servidor, y `{cli} copias` pone la tarjeta donde elige dónde guardarlas fuera y conecta su Google Drive ella misma. Restaurar una copia o pasar al estudio la app que ya tenía piden su sí antes: `{cli} confirmar --que restaurar|adoptar --texto "…"`.
+Publicar en su servidor se hace aquí, en este chat, con la skill `publicar-en-vps`. Si pide publicarla, pon la tarjeta del servidor con `{cli} servidor` (ahí agrega su servidor, pega su llave y lo comprueba) y espera a que pulse «Publicar en …»: su clic te abre el permiso de ese servidor, y te llega un mensaje del estudio con su alias. Sin ese mensaje no tienes permiso de entrar en ningún servidor: no lo pidas de otra forma. Con él, todo va por `bash {SERVIDOR_SH} <alias> <orden>`, una orden por llamada (ssh, scp, rsync y git push a pelo están negados siempre: el push lo hace `publicar`). Un dato que sólo tiene ella (la llave de un servicio de pagos, por ejemplo) se lo pides con `{cli} valor --clave CLAVE --texto "para qué es y dónde lo encuentra"`: lo pega en el chat y va directo a su servidor; tú no lo ves. Al empezar y al terminar, `{cli} publicacion --estado preparando|publicada|fallo|quitada [--url …]`. En local no hay .env que puedas leer ni escribir: la app arranca con valores de desarrollo por omisión y lo de verdad vive sólo en su servidor. Antes de preguntarle nada sobre publicar, `{cli} decisiones`: lo que ya contestó (dominio, copias, código) no se le vuelve a preguntar. Pregúntale con tarjeta (`tarjeta --tipo elige --clave dominio|copias|codigo`, con una opción «(Recomendada)») sólo lo que cuesta dinero o pide una cuenta suya; lo demás lo decides tú. Las copias de seguridad: `respaldo <app> programar` en su servidor, y `{cli} copias` pone la tarjeta donde elige dónde guardarlas fuera y conecta su Google Drive ella misma. Restaurar una copia o pasar al estudio la app que ya tenía piden su sí antes: `{cli} confirmar --que restaurar|adoptar --texto "…"`. Abrir un puerto a internet para un servicio (sólo uno que termina su propio TLS y no puede ir detrás del proxy; nunca para probar) también: `{cli} confirmar --que puerto --servicio S --puerto N --texto "…"` (skill publicar-en-vps, «Una puerta pública»).
 
 Subir los cambios a su repositorio (git push) lo hace ella con su botón «⬆️ Subir cambios al repo», en el bloque «Tu repositorio» (columna de la derecha, debajo de «Publicar»; en el teléfono, encima del chat). Si te pide subirlos, no le digas que no puedes ni que no tienes permiso: guarda lo hecho en un commit con un mensaje que ella entienda y dile que pulse ese botón; el botón le enseña qué se sube y le pide su sí. Si el botón le explica un fallo y te pide ayuda: si el repositorio tiene cambios que aquí no están, tráelos y júntalos (`git pull --no-rebase`, y resuelve los choques); si la rama está protegida, deja sus cambios en una rama nueva (`git switch -c …`) para que la suba con el botón y explícale cómo pedir que se unan; si es la primera vez, el bloque le pide la dirección de su repositorio (que tú no conectas). Nunca subas a la fuerza ni le propongas hacerlo.
 
@@ -1500,6 +1500,7 @@ ROTULOS_SERVIDOR = {
     "reconstruir": "Levantando tu app", "sitio": "Poniéndole tu dominio con HTTPS",
     "estado": "Mirando cómo quedó tu app", "quitar": "Quitando tu app del servidor",
     "respaldo": "Ocupándome de las copias de seguridad", "dns": "Mirando qué poner en tu dominio",
+    "puerto": "Ocupándome de la puerta pública de tu app",
 }
 ROTULOS_INSTALAR = {"docker": "Instalando Docker", "caddy": "Instalando Caddy, el que pone el HTTPS",
                     "cortafuegos": "Preparando el cortafuegos", "swap": "Dándole memoria de reserva",
@@ -2294,15 +2295,17 @@ def permiso_vigente(p: Proyecto) -> dict | None:
         return None
     if permiso.get("que") not in ORDENES_DEL_PERMISO or _momento(permiso.get("hasta")) <= time.time():
         return None
-    return {k: permiso.get(k) for k in ("alias", "que", "desde", "hasta")}
+    return {k: permiso.get(k) for k in ("alias", "que", "desde", "hasta", "detalle")}
 
 
-def abrir_permiso(p: Proyecto, alias: str, que: str) -> dict:
+def abrir_permiso(p: Proyecto, alias: str, que: str, detalle: dict | None = None) -> dict:
+    """`detalle` dice a QUÉ dijo que sí, cuando no basta con el qué: para la
+    puerta pública, {app, servicio, puerto} (C-0549 del hub)."""
     ruta = _ruta_permiso(p)
     if ruta is None:
         raise ValueError("Este proyecto no está registrado en el estudio")
     hasta = datetime.fromtimestamp(time.time() + PERMISO_SERVIDOR_HORAS * 3600).astimezone().isoformat(timespec="seconds")
-    permiso = {"alias": alias, "que": que, "desde": ahora(), "hasta": hasta}
+    permiso = {"alias": alias, "que": que, "desde": ahora(), "hasta": hasta, "detalle": detalle}
     ruta.parent.mkdir(parents=True, exist_ok=True)
     escribir_atomico(ruta, json.dumps(permiso, ensure_ascii=False, indent=2) + "\n")
     return permiso
@@ -2317,21 +2320,68 @@ def cerrar_permiso(p: Proyecto) -> bool:
 
 
 #: Lo que abre cada permiso. «Quitar» es otro clic: el de publicar no la saca.
+#: Cerrar la puerta pública (o mirar cuál hay) nunca pide un sí aparte:
+#: cerrar es lo seguro, y vale con publicar y con quitar.
+_PUBLICAR = {"mirar", "instalar", "preparar", "publicar", "env", "reconstruir", "sitio", "estado", "respaldo", "dns",
+             "puerto-cerrar", "puerto-lista"}
 ORDENES_DEL_PERMISO = {
-    "publicar": {"mirar", "instalar", "preparar", "publicar", "env", "reconstruir", "sitio", "estado", "respaldo", "dns"},
-    "quitar": {"mirar", "estado", "quitar"},
+    "publicar": _PUBLICAR,
+    "quitar": {"mirar", "estado", "quitar", "puerto-cerrar", "puerto-lista"},
     # Con su sí en la tarjeta «confirmar» (486): pisan sus datos o paran su app vieja.
     "restaurar": {"mirar", "estado", "respaldo", "respaldo-restaurar"},
-    "adoptar": {"mirar", "instalar", "preparar", "publicar", "env", "reconstruir", "sitio", "estado", "respaldo", "dns",
-                "respaldo-adoptar", "respaldo-restaurar"},
+    "adoptar": _PUBLICAR | {"respaldo-adoptar", "respaldo-restaurar"},
+    # Con su sí a UNA puerta pública (C-0549 del hub): lo de publicar, y abrir
+    # ésa —el servicio y el puerto exactos que vio en la tarjeta— y ninguna otra.
+    "puerto": _PUBLICAR | {"puerto-abrir"},
 }
-#: Lo que se le pregunta con la tarjeta «confirmar», dicho para ella.
+#: Lo que se le pregunta con la tarjeta «confirmar», dicho para ella. El
+#: título de «puerto» lleva el servicio y el puerto que se abrirán.
 CONFIRMAR = {"restaurar": ("Sí, restáurala", "¿Vuelvo a poner una copia?"),
-             "adoptar": ("Sí, pásala", "¿Pasamos tu app al esquema del estudio?")}
+             "adoptar": ("Sí, pásala", "¿Pasamos tu app al esquema del estudio?"),
+             "puerto": ("Sí, ábrela", "¿Abro el puerto {puerto}/tcp a internet para «{servicio}»?")}
+#: Lo que el estudio le dice SIEMPRE antes de abrir una puerta, con sus
+#: palabras y no con las de Claude: qué significa, qué queda abierto y cómo
+#: se cierra.
+AVISO_PUERTO = ("Abierto a internet quiere decir que cualquiera, desde cualquier sitio, podrá conectarse al "
+                "puerto {puerto}/tcp de tu servidor, no sólo tú. Sólo contestará ahí «{servicio}», y con "
+                "condiciones duras: sin permisos de administrador, sin poder cambiar sus propios archivos y "
+                "con poca memoria. Se cierra cuando quieras: pídeselo a Claude en este chat, o quita la app "
+                "del servidor.")
+SERVICIO_VALIDO = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,62}$")
 
 
-def puede_entrar(p: Proyecto, alias: str, orden: str) -> tuple[bool, str]:
-    """Lo que pregunta `servidor.sh` antes de cada orden que no teclea una persona."""
+def validar_puerta(servicio, puerto) -> tuple[str, int]:
+    """El servicio y el puerto de una puerta pública, o ValueError. Las mismas
+    reglas que `servidor/puertos.sh`, que es quien manda: aquí sólo se
+    adelanta el error para no ponerle una tarjeta que no se podría cumplir."""
+    servicio = str(servicio or "")
+    if not SERVICIO_VALIDO.match(servicio):
+        raise ValueError("--servicio: el nombre que tiene en su compose.yaml (minúsculas, números, _ . -)")
+    texto = str(puerto if puerto is not None else "")
+    if not re.fullmatch(r"[1-9][0-9]{3,4}", texto) or not 1024 <= int(texto) <= 65535:
+        raise ValueError("--puerto: un número entre 1024 y 65535")
+    if 8100 <= int(texto) <= 8999:
+        raise ValueError("--puerto: del 8100 al 8999 son de las apps del estudio, sólo en 127.0.0.1")
+    return servicio, int(texto)
+
+
+def _textos_puerta(servicio: str, puerto: int) -> tuple[str, str]:
+    return CONFIRMAR["puerto"][1].format(servicio=servicio, puerto=puerto), \
+        AVISO_PUERTO.format(servicio=servicio, puerto=puerto)
+
+
+def _misma_puerta(a: dict | None, b: dict | None) -> bool:
+    """Lo que pide `servidor.sh` es exactamente a lo que ella dijo que sí. Se
+    comparan como texto: «04443» no es «4443»."""
+    if not isinstance(a, dict) or not isinstance(b, dict):
+        return False
+    claves = ("app", "servicio", "puerto")
+    return all(str(a.get(k) or "") for k in claves) and all(str(a.get(k)) == str(b.get(k)) for k in claves)
+
+
+def puede_entrar(p: Proyecto, alias: str, orden: str, detalle: dict | None = None) -> tuple[bool, str]:
+    """Lo que pregunta `servidor.sh` antes de cada orden que no teclea una
+    persona. `detalle` es lo que pide «puerto-abrir»: {app, servicio, puerto}."""
     permiso = permiso_vigente(p)
     if not permiso:
         return False, ("no tienes permiso para entrar en su servidor: lo abre ella con su clic en «Publicar» "
@@ -2340,6 +2390,10 @@ def puede_entrar(p: Proyecto, alias: str, orden: str) -> tuple[bool, str]:
     if permiso["alias"] != alias:
         return False, f"el permiso que abrió es para su servidor «{permiso['alias']}», no para «{alias}»"
     if orden not in ORDENES_DEL_PERMISO[permiso["que"]]:
+        if orden == "puerto-abrir":
+            return False, ("abrir una puerta a internet pide su sí a ESA puerta: pon la tarjeta del estudio "
+                           "(`confirmar --que puerto --servicio <servicio> --puerto <N> --texto \"qué es y por qué no "
+                           "puede ir detrás del proxy, en llano\"`) y espera")
         if orden.startswith("respaldo-"):
             que = orden.split("-", 1)[1]
             return False, (f"{que} pisa sus datos o para su app: pídele su sí con la tarjeta del estudio "
@@ -2347,6 +2401,10 @@ def puede_entrar(p: Proyecto, alias: str, orden: str) -> tuple[bool, str]:
         return False, (f"con el permiso de «{permiso['que']}» no se puede «{orden}»: "
                        + ("para quitarla, que pulse «Quitar del servidor»" if orden == "quitar" else
                           "para eso, que pulse «Publicar»"))
+    if orden == "puerto-abrir" and not _misma_puerta(permiso.get("detalle"), detalle):
+        d = permiso.get("detalle") or {}
+        return False, (f"su sí fue a abrir «{d.get('servicio')}» en {d.get('puerto')}/tcp de la app «{d.get('app')}», "
+                       "y nada más: para otra puerta, otra tarjeta `confirmar --que puerto`")
     return True, "sí"
 
 
@@ -2693,15 +2751,24 @@ def vigilar_copias() -> None:
             time.sleep(10)
 
 
-def poner_tarjeta_confirmar(p: Proyecto, que: str, texto: str) -> dict:
+def poner_tarjeta_confirmar(p: Proyecto, que: str, texto: str, detalle: dict | None = None) -> dict:
+    """La tarjeta de su sí. «puerto» exige `detalle` {servicio, puerto}: el
+    título y el aviso los escribe el estudio con ellos, no Claude."""
     if que not in CONFIRMAR:
-        raise ValueError("--que: restaurar o adoptar")
+        raise ValueError("--que: restaurar, adoptar o puerto")
+    extra: dict = {}
+    if que == "puerto":
+        servicio, puerto = validar_puerta(*(((detalle or {}).get(k) for k in ("servicio", "puerto"))))
+        titulo, aviso = _textos_puerta(servicio, puerto)
+        extra = {"servicio": servicio, "puerto": puerto, "aviso": aviso}
+    else:
+        titulo = CONFIRMAR[que][1]
     if not _alias_publicado(p):
         raise ValueError("Este proyecto aún no tiene servidor")
     texto = (texto or "").strip()[:600]
     if not texto:
         raise ValueError("--texto: qué vas a hacer y por qué, en llano")
-    return p.evento("claude", "confirmar", que="Te pido un sí", accion_servidor=que, titulo=CONFIRMAR[que][1], texto=texto)
+    return p.evento("claude", "confirmar", que="Te pido un sí", accion_servidor=que, titulo=titulo, texto=texto, **extra)
 
 
 def confirmar(p: Proyecto, n: int, si: bool) -> dict:
@@ -2713,6 +2780,18 @@ def confirmar(p: Proyecto, n: int, si: bool) -> dict:
     if n in resolucion(p.eventos(), p.respuestas())[1]:
         raise ValueError("Esa ya la contestaste")
     que = original["accion_servidor"]
+    detalle = None
+    if que == "puerto":
+        # 🔴 La conversación vive en el proyecto, donde Claude escribe: una
+        # tarjeta que no dice con las palabras del estudio lo que se abre no
+        # abre nada. Lo que ella vio es lo que se abre.
+        try:
+            servicio, puerto = validar_puerta(original.get("servicio"), original.get("puerto"))
+        except ValueError:
+            raise ValueError("Esa tarjeta no existe") from None
+        if (original.get("titulo"), original.get("aviso")) != _textos_puerta(servicio, puerto):
+            raise ValueError("Esa tarjeta no existe")
+        detalle = {"app": nombre_app(p), "servicio": servicio, "puerto": puerto}
     alias = _alias_publicado(p)
     if si and not alias:
         raise ValueError("Tu app ya no tiene servidor")
@@ -2722,11 +2801,19 @@ def confirmar(p: Proyecto, n: int, si: bool) -> dict:
         encolar(p, {"id": ev["n"], "texto": f"[El estudio: a «{original.get('texto', '')}» dijo que NO. No lo hagas; "
                                             "pregúntale qué prefiere si hace falta.]"})
         return {"ok": True}
-    abrir_permiso(p, alias, que)
+    abrir_permiso(p, alias, que, detalle)
     ev = p.evento("tu", "texto", texto=CONFIRMAR[que][0])
-    encolar(p, {"id": ev["n"], "texto": f"[El estudio: a «{original.get('texto', '')}» dijo que sí. Tienes permiso para "
-                                        f"«{que}» en su servidor ({alias}) durante {PERMISO_SERVIDOR_HORAS} h. Sigue la "
-                                        "skill publicar-en-vps.]"})
+    if detalle:
+        sh = f"bash {SERVIDOR_SH} {alias}"
+        a, s_, n = detalle["app"], detalle["servicio"], detalle["puerto"]
+        para_claude = (f"[El estudio: a «{original.get('texto', '')}» dijo que sí. Tienes permiso durante "
+                       f"{PERMISO_SERVIDOR_HORAS} h para abrir la puerta pública de «{s_}» en {n}/tcp, sólo ésa: "
+                       f"{sh} puerto {a} abrir {s_} {n}, y después {sh} reconstruir {a}. Su compose tiene que "
+                       "cumplir las condiciones de la skill publicar-en-vps («Una puerta pública»).]")
+    else:
+        para_claude = (f"[El estudio: a «{original.get('texto', '')}» dijo que sí. Tienes permiso para «{que}» en su "
+                       f"servidor ({alias}) durante {PERMISO_SERVIDOR_HORAS} h. Sigue la skill publicar-en-vps.]")
+    encolar(p, {"id": ev["n"], "texto": para_claude})
     return {"ok": True}
 
 
@@ -3754,7 +3841,10 @@ def orden_permiso_servidor(a) -> None:
     except SystemExit:
         print("✗ esto se corre en la carpeta de un proyecto del estudio", file=sys.stderr)
         raise SystemExit(1)
-    ok, motivo = puede_entrar(p, a.alias, a.que)
+    detalle = None
+    if a.app is not None or a.servicio is not None or a.puerto is not None:
+        detalle = {"app": a.app, "servicio": a.servicio, "puerto": a.puerto}
+    ok, motivo = puede_entrar(p, a.alias, a.que, detalle)
     if not ok:
         print(f"✗ {motivo}", file=sys.stderr)
         raise SystemExit(1)
@@ -3763,7 +3853,8 @@ def orden_permiso_servidor(a) -> None:
 def orden_confirmar(a) -> None:
     p = proyecto_desde(a.proyecto)
     try:
-        ev = poner_tarjeta_confirmar(p, a.que, a.texto)
+        detalle = {"servicio": a.servicio, "puerto": a.puerto} if a.que == "puerto" else None
+        ev = poner_tarjeta_confirmar(p, a.que, a.texto, detalle)
     except ValueError as exc:
         raise SystemExit(str(exc))
     print(f"Tarjeta n.º {ev['n']}: si dice que sí, te llega un mensaje con el permiso para «{a.que}». Hasta entonces, espera.")
@@ -3845,9 +3936,12 @@ def main(argv=None) -> None:
     s.add_argument("--proyecto")
     s.add_argument("--clave", required=True, help="la clave del .env, p. ej. CLAVE_DE_PAGOS")
     s.add_argument("--texto", help="para qué es y dónde lo encuentra, en llano")
-    s = sub.add_parser("confirmar", help="su sí antes de restaurar una copia o pasar su app vieja al estudio")
+    s = sub.add_parser("confirmar", help="su sí antes de restaurar una copia, pasar su app vieja al estudio "
+                                         "o abrir la puerta pública de un servicio")
     s.add_argument("--proyecto")
     s.add_argument("--que", choices=sorted(CONFIRMAR), required=True)
+    s.add_argument("--servicio", help="con --que puerto: el servicio de su compose que se abre a internet")
+    s.add_argument("--puerto", help="con --que puerto: el puerto (tcp) que se abre, de 1024 a 65535")
     s.add_argument("--texto", required=True, help="qué vas a hacer y por qué, en llano")
     s = sub.add_parser("decisiones", help="lo que ya contestó sobre publicar (dominio, copias, código)")
     s.add_argument("--proyecto")
@@ -3859,6 +3953,10 @@ def main(argv=None) -> None:
     s.add_argument("--proyecto")
     s.add_argument("alias")
     s.add_argument("que")
+    # Lo que pide `puerto-abrir`: tiene que ser exactamente la puerta de su sí.
+    s.add_argument("--app")
+    s.add_argument("--servicio")
+    s.add_argument("--puerto")
     s = sub.add_parser("publicacion", help="dónde quedó publicada la app (la usa Claude al publicar)")
     s.add_argument("--proyecto")
     s.add_argument("--servidor", help="el alias de su servidor (opcional: es el que ella eligió)")

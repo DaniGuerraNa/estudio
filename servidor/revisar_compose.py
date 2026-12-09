@@ -21,6 +21,14 @@ Lo que no deja pasar, cada cosa con su motivo en llano:
 - un puerto publicado fuera de 127.0.0.1 o distinto del suyo;
 - una red de fuera que no sea la del proxy que se le configuró.
 
+La excepción, una sola y decidida por ELLA (C-0549 del hub): la puerta
+pública de un servicio que termina su propio TLS y no puede ir detrás del
+proxy. No la da el compose: la escribe `puertos.sh` como root en
+`<raíz>/<app>/puertos-publicos` («servicio N/tcp») tras su sí en la tarjeta
+«confirmar». Ese servicio publica ese puerto y nada más, y a cambio cumple
+condiciones duras (sin root, sólo lectura, sin permisos, imagen fijada,
+montajes de sólo lectura) y se le imponen límites más bajos.
+
 Sólo librería estándar: corre en el servidor, donde no se instala nada para esto.
 """
 from __future__ import annotations
@@ -28,9 +36,67 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
+import stat
 import sys
 
 LOOPBACK = {"127.0.0.1", "::1"}
+#: Dónde escucha la puerta pública: en todas las direcciones, que es lo que
+#: pide un receptor de internet. Una IP concreta del servidor no se admite:
+#: no hace falta y es otra forma de que el puerto no sea el que se decidió.
+TODAS = {"", "0.0.0.0", "::"}
+SERVICIO_VALIDO = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,62}$")
+LINEA_PUBLICA = re.compile(r"^([a-z0-9][a-z0-9_.-]{0,62}) ([1-9][0-9]{3,4})/tcp\n$")
+USUARIO_NO_ROOT = re.compile(r"^[1-9][0-9]*(:[0-9]+)?$")
+#: Lo que se le impone al servicio público, diga lo que diga su compose: está
+#: en internet, así que si algo sale mal, que tenga poco con qué hacer daño.
+LIMITES_PUBLICO = {"mem_limit": "128m", "cpus": 0.25, "pids_limit": 64, "read_only": True,
+                   "cap_drop": ["ALL"], "security_opt": ["no-new-privileges:true"]}
+
+
+def puerto_publico_valido(n: int) -> bool:
+    """Ni los de sistema (<1024) ni los de las apps del estudio (8100-8999)."""
+    return 1024 <= n <= 65535 and not 8100 <= n <= 8999
+
+
+def leer_publicos(ruta: str) -> tuple[str, int]:
+    """La puerta pública que decidió ella, o ValueError. Falla cerrado: un
+    enlace, algo que no es un archivo, uno que no es de quien revisa (root en
+    el servidor) o que otro puede escribir, o una línea que no es exactamente
+    «servicio N/tcp», no abren nada."""
+    try:
+        st = os.lstat(ruta)
+    except OSError as exc:
+        raise ValueError(f"no se puede leer ({exc.strerror})") from exc
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        raise ValueError("no es un archivo normal")
+    try:
+        fd = os.open(ruta, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError as exc:
+        raise ValueError(f"no se puede leer ({exc.strerror})") from exc
+    with os.fdopen(fd, "rb") as f:
+        # Lo que se lee es lo que se comprueba: el mismo archivo abierto.
+        st = os.fstat(f.fileno())
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError("no es un archivo normal")
+        if st.st_uid != os.geteuid():
+            raise ValueError("no lo escribió el estudio (no es de root)")
+        if st.st_mode & 0o022:
+            raise ValueError("otros lo pueden cambiar")
+        contenido = f.read(200)
+    m = LINEA_PUBLICA.match(contenido.decode("ascii", "replace"))
+    if not m or not puerto_publico_valido(int(m.group(2))):
+        raise ValueError("no es una línea «servicio N/tcp» con un puerto que se pueda abrir")
+    return m.group(1), int(m.group(2))
+
+
+def _imagen_fijada(imagen: str) -> bool:
+    """Con su digest o con una versión que no sea `latest`: lo que corre en
+    internet no cambia solo con un `pull`."""
+    if "@sha256:" in imagen:
+        return True
+    ultima = imagen.rsplit("/", 1)[-1]
+    return ":" in ultima and ultima.rsplit(":", 1)[1] not in ("", "latest")
 
 
 def dentro(ruta: str, carpeta: str) -> bool:
@@ -42,12 +108,50 @@ def dentro(ruta: str, carpeta: str) -> bool:
     return r == c or r.startswith(c.rstrip("/") + "/")
 
 
-def revisar(config: dict, carpeta: str, puerto: int, red: str | None = None) -> list[str]:
-    """Lo que está mal, una frase por cosa; vacío si se puede levantar."""
+def _revisar_publico(nombre: str, s: dict, n: int) -> list[str]:
+    """Las condiciones duras del servicio que ella abrió a internet."""
+    errores: list[str] = []
+    puertos = s.get("ports") or []
+    if len(puertos) != 1 or not isinstance(puertos[0], dict):
+        errores.append(f"{nombre}: está en internet y publica exactamente un puerto, el {n}")
+    else:
+        p = puertos[0]
+        if str(p.get("published") or "") != str(n):
+            errores.append(f"{nombre}: publica el {p.get('published')}, y la puerta que decidiste es el {n}")
+        if str(p.get("protocol") or "tcp") != "tcp":
+            errores.append(f"{nombre}: la puerta es {n}/tcp, no {p.get('protocol')}")
+        if str(p.get("host_ip") or "") not in TODAS:
+            errores.append(f"{nombre}: la puerta va en todas las direcciones (\"{n}:…\"), no en {p.get('host_ip')}")
+    if s.get("read_only") is not True:
+        errores.append(f"{nombre}: está en internet y va con `read_only: true` (que no pueda cambiar sus archivos)")
+    if "ALL" not in [str(c).upper() for c in (s.get("cap_drop") or [])]:
+        errores.append(f"{nombre}: está en internet y va con `cap_drop: [ALL]` (sin permisos de sistema)")
+    if not USUARIO_NO_ROOT.match(str(s.get("user") or "")):
+        errores.append(f"{nombre}: está en internet y no corre como root: `user: \"1000:1000\"` (o el uid de su imagen)")
+    if s.get("build"):
+        errores.append(f"{nombre}: está en internet y usa una imagen publicada (`image:`), no una que se construye aquí")
+    imagen = str(s.get("image") or "")
+    if not imagen:
+        errores.append(f"{nombre}: le falta su `image:`")
+    elif not _imagen_fijada(imagen):
+        errores.append(f"{nombre}: `{imagen}` cambia sola; fíjala con su versión, o mejor con su digest (@sha256:…)")
+    for v in s.get("volumes") or []:
+        # Un tmpfs es memoria, no algo del servidor: no hace falta que sea de sólo lectura.
+        if isinstance(v, dict) and v.get("type") != "tmpfs" and v.get("read_only") is not True:
+            errores.append(f"{nombre}: está en internet y monta {v.get('source') or v.get('target')} "
+                           "para escribir; sólo lectura (`:ro`)")
+    return errores
+
+
+def revisar(config: dict, carpeta: str, puerto: int, red: str | None = None,
+            publico: tuple[str, int] | None = None) -> list[str]:
+    """Lo que está mal, una frase por cosa; vacío si se puede levantar.
+    `publico` es la puerta que ella decidió (`leer_publicos`), o None."""
     errores: list[str] = []
     servicios = config.get("services")
     if not isinstance(servicios, dict) or not servicios:
         return ["el compose no tiene ningún servicio"]
+    servicio_publico, n_publico = publico if publico else (None, None)
     for nombre, s in servicios.items():
         if not isinstance(s, dict):
             errores.append(f"{nombre}: no se entiende su definición")
@@ -65,6 +169,8 @@ def revisar(config: dict, carpeta: str, puerto: int, red: str | None = None) -> 
             valor = str(s.get(clave) or "")
             if valor == "host" or valor.startswith("container:"):
                 errores.append(f"{nombre}: `{clave}: {valor}` comparte el del servidor o el de otro contenedor")
+            elif servicio_publico and nombre != servicio_publico and valor == f"service:{servicio_publico}":
+                errores.append(f"{nombre}: `{clave}: {valor}` lo mete en el servicio que está en internet")
         if s.get("volumes_from"):
             errores.append(f"{nombre}: `volumes_from` monta lo de otro contenedor del servidor")
         if s.get("sysctls"):
@@ -82,13 +188,18 @@ def revisar(config: dict, carpeta: str, puerto: int, red: str | None = None) -> 
                     errores.append(f"{nombre}: montar el socket de Docker es darle el servidor entero")
                 elif not dentro(origen, carpeta):
                     errores.append(f"{nombre}: monta {origen}, fuera de la carpeta de la app")
+        if nombre == servicio_publico:
+            errores += _revisar_publico(nombre, s, n_publico)
+            continue
         for p in s.get("ports") or []:
             if not isinstance(p, dict):
                 errores.append(f"{nombre}: no se entiende el puerto {p}")
                 continue
             host_ip = str(p.get("host_ip") or "")
             publicado = str(p.get("published") or "")
-            if host_ip not in LOOPBACK:
+            if n_publico and publicado == str(n_publico):
+                errores.append(f"{nombre}: publica el {n_publico}, que es la puerta de «{servicio_publico}» y de nadie más")
+            elif host_ip not in LOOPBACK:
                 errores.append(f"{nombre}: publica el puerto {publicado or p.get('target')} a todo internet; "
                                f"va como \"127.0.0.1:${{PUERTO}}:{p.get('target')}\" (Docker se salta el cortafuegos)")
             elif publicado != str(puerto):
@@ -111,12 +222,16 @@ def revisar(config: dict, carpeta: str, puerto: int, red: str | None = None) -> 
     return errores
 
 
-def limites(config: dict, app: str, memoria: str, cpus: str, red: str | None = None) -> dict:
+def limites(config: dict, app: str, memoria: str, cpus: str, red: str | None = None,
+            publico: tuple[str, int] | None = None) -> dict:
     """Lo que se le suma al compose: memoria y CPU por servicio y, con `red`,
-    el servicio `web` en la red del proxy con un nombre fijo."""
+    el servicio `web` en la red del proxy con un nombre fijo. Al servicio
+    público, sus límites duros (`LIMITES_PUBLICO`)."""
     servicios = {}
     for nombre in config.get("services") or {}:
         servicios[nombre] = {"mem_limit": memoria, "cpus": float(cpus), "restart": "unless-stopped"}
+        if publico and nombre == publico[0]:
+            servicios[nombre].update(json.loads(json.dumps(LIMITES_PUBLICO)))
     salida: dict = {"services": servicios}
     if red and "web" in servicios:
         servicios["web"]["networks"] = {"default": {}, red: {"aliases": [f"estudio-{app}"]}}
@@ -132,18 +247,27 @@ def main(argv=None) -> int:
     ap.add_argument("--memoria", default="256m")
     ap.add_argument("--cpus", default="0.5")
     ap.add_argument("--red")
+    ap.add_argument("--publicos", help="el archivo de la puerta pública que ella decidió, si lo hay")
     a = ap.parse_args(argv)
+    publico = None
+    if a.publicos:
+        try:
+            publico = leer_publicos(a.publicos)
+        except ValueError as exc:
+            print(f"✗ la puerta pública de esta app no es de fiar ({exc}): no se levanta. "
+                  "Ciérrala y vuelve a abrirla con su sí.", file=sys.stderr)
+            return 1
     try:
         config = json.load(sys.stdin)
     except (ValueError, OSError):
         print("✗ no se pudo leer el compose resuelto", file=sys.stderr)
         return 1
-    errores = revisar(config, a.carpeta, a.puerto, a.red)
+    errores = revisar(config, a.carpeta, a.puerto, a.red, publico)
     if errores:
         for e in errores:
             print(f"✗ {e}", file=sys.stderr)
         return 1
-    json.dump(limites(config, a.app, a.memoria, a.cpus, a.red), sys.stdout, indent=2)
+    json.dump(limites(config, a.app, a.memoria, a.cpus, a.red, publico), sys.stdout, indent=2)
     print()
     return 0
 

@@ -32,6 +32,16 @@ Tres piezas:
   memoria y el compose revisado, el `.env` escrito sin leerlo, el sitio en
   Caddy y quitarla—. En el servidor sólo hace falta root por SSH, Ubuntu
   22.04+ o Debian 12, git y python3.
+- **Una puerta pública, decidida por ella** (`servidor/puertos.sh`, 0.19):
+  para un servicio que termina su propio TLS y no puede ir detrás del proxy
+  (un receptor con mTLS, por ejemplo), un puerto TCP abierto a internet. No
+  la da el compose ni Claude: la abre su «Sí, ábrela» en la tarjeta
+  `confirmar --que puerto`, con el servicio y el puerto exactos y el aviso
+  del estudio. El servidor la apunta (de root, en 600, una línea) y sólo
+  levanta ese servicio si cumple condiciones duras —imagen fijada, sin
+  root, `read_only`, `cap_drop: [ALL]`, montajes de sólo lectura— y con
+  128 MB y un cuarto de CPU. Sin ufw: Docker publica por encima. Se cierra
+  desde el chat o quitando la app. Todo lo demás, sólo en 127.0.0.1.
 - **Subir los cambios a su repositorio, con su botón** (`herramientas/repo.py`,
   0.17): «⬆️ Subir cambios al repo», en el bloque «Tu repositorio». Le enseña
   qué se sube y a dónde, guarda lo que falte con un mensaje propuesto, pide

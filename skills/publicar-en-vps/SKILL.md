@@ -49,6 +49,9 @@ sobre ese alias **sin volver a preguntarle**. Su clic es su sí. `ssh`, `scp`,
   copia, pasar al estudio la app que ya tenía— no cuesta dinero, pero pide su
   sí con `estudio confirmar --que restaurar|adoptar --texto "<qué y por qué>"`.
   Hasta que diga que sí, `servidor.sh` no te deja hacerlo.
+- **Abrir un puerto a internet** para un servicio también pide su sí, a esa
+  puerta exacta: `estudio confirmar --que puerto --servicio <S> --puerto <N>
+  --texto "…"`. Es raro: ver «Una puerta pública», abajo.
 
 ## 1. Antes de su clic: dejarlo listo y su servidor
 
@@ -61,8 +64,11 @@ sobre ese alias **sin volver a preguntarle**. Su clic es su sí. `ssh`, `scp`,
      - su puerto se publica **sólo en 127.0.0.1**:
        `ports: ["127.0.0.1:${PUERTO:-8000}:8000"]` (Docker se salta el
        cortafuegos: un `8000:8000` la abriría a internet);
-     - los datos en un volumen con nombre o en `./datos`;
-     - el `.env` con `env_file: .env`;
+     - los datos en un volumen con nombre o en `./datos`; **todo lo que se
+       monta, dentro de la carpeta del proyecto** (nada de `../` ni rutas del
+       servidor: no se levanta);
+     - el `.env` con `env_file: .env` (y ni `.env` ni `.env.ejemplo` pueden
+       ser enlaces a otro archivo: no se levanta);
      - nada de `privileged`, `cap_add`, `devices`, `network_mode: host`, ni
        el socket de Docker. La memoria y la CPU las pone el servidor.
    - **`.env.ejemplo`**: cada clave que la app lee, con un valor de ejemplo
@@ -128,6 +134,9 @@ Al empezar: `estudio publicacion --estado preparando`.
 | `respaldo <app> adoptar --proyecto <compose>` | Tras su sí en `estudio confirmar --que adoptar`: la app que ya corría en otro compose (ver «convivir»). Si sus datos están fuera de su carpeta, no la toca y lo dice: eso se pasa a mano. |
 | `instalar rclone` | Antes de que ella conecte su Google Drive. |
 | `dns <dominio>` | El registro exacto que tiene que poner en el panel de su dominio (tipo, nombre, la IP de su servidor) y si ya apunta. No hace falta que ella sepa su IP. |
+| `puerto <app> lista` | Si la app tiene una puerta pública, y cuál. |
+| `puerto <app> abrir <servicio> <N>` | Sólo tras su sí en `estudio confirmar --que puerto` a ESE servicio y ESE puerto (ver «Una puerta pública»). Después, `reconstruir`. |
+| `puerto <app> cerrar <servicio> <N>` | La cierra y para ese servicio. Vale con el permiso de publicar o el de quitar: cerrar no pide un sí aparte. |
 
 **Un valor que sólo tiene ella** (la llave de un servicio de pagos o de
 correo): pídeselo con `estudio valor --clave <CLAVE> --texto "<para qué es y
@@ -212,6 +221,69 @@ iba, con el mismo permiso mientras dure.
   El siguiente `publicar` lo llena, y entre publicaciones ella puede subir
   sus cambios con ese mismo botón.
 
+### Una puerta pública (sólo si de verdad hace falta)
+
+Todo lo de su app sale por el proxy (Caddy), con HTTPS, y ningún puerto de
+la app se abre a internet. **La única excepción** es un servicio que
+**termina su propio TLS** —por ejemplo, un receptor que pide certificado al
+que se conecta (mTLS), como el de la telemetría de un coche— y por eso **no
+puede ir detrás del proxy**. Ahí, y sólo ahí, se le propone una puerta
+pública: **un servicio, un puerto TCP**, decidido por ella.
+
+- **Nunca «para probar»**, ni para un panel, una base de datos o algo que
+  sí puede ir por el proxy. Si dudas, va por el proxy.
+- Se lo explicas en llano (qué es ese servicio, por qué no puede ir por el
+  proxy y que el puerto quedará abierto a cualquiera) y le pides su sí:
+  `estudio confirmar --que puerto --servicio <S> --puerto <N> --texto "…"`.
+  La tarjeta lleva además el aviso del estudio, con sus palabras. El puerto,
+  de 1024 a 65535 y fuera del 8100-8999 (son de las apps, en 127.0.0.1).
+- Con su sí te llega el permiso de **esa** puerta: `puerto <app> abrir <S>
+  <N>` y después `reconstruir <app>`. Cualquier otro servicio o puerto, no.
+- **Su compose tiene que cumplir esto**, o no se levanta (el servidor dice
+  qué falta):
+  - ese servicio publica **exactamente ese puerto**, TCP y en todas las
+    direcciones (`"N:N"`); ningún otro servicio publica ese puerto ni usa
+    `network_mode`, `pid` o `ipc` de `service:<S>`;
+  - `image:` publicada y fijada (con su versión, mejor con su digest
+    `@sha256:…`), nunca `latest` y nunca `build:`;
+  - `user:` con un uid numérico que no sea 0 (`"1000:1000"`, o el que use la
+    imagen: `docker image inspect` lo dice);
+  - `read_only: true` y `cap_drop: [ALL]`;
+  - todo lo que monta, **de sólo lectura** (`:ro`): sus certificados y,
+    si la lee de un archivo, su configuración. Nada de escribir en el
+    servidor.
+  - El servidor le pone además 128 MB, un cuarto de CPU, 64 procesos y
+    `no-new-privileges`, diga lo que diga el compose.
+- **Si su proveedor tiene un cortafuegos en su panel** (muchos lo tienen,
+  aparte del del servidor), dile que abra allí ese puerto TCP: desde aquí
+  no se llega. El cortafuegos del servidor (ufw) no se toca: Docker publica
+  por encima de él.
+- Para cerrarla, cuando ella lo pida o ya no haga falta: quita ese puerto del
+  `compose.yaml` y `puerto <app> cerrar <S> <N>`. Quitar la app también la
+  cierra.
+
+Así queda el servicio, para un receptor de telemetría que escucha en el 4443:
+
+```yaml
+services:
+  web:
+    build: .
+    ports: ["127.0.0.1:${PUERTO:-8000}:8000"]
+    env_file: .env
+  telemetria:
+    # La versión que corresponda, y mejor fijada por su digest:
+    # tesla/fleet-telemetry:<versión>@sha256:<digest>
+    image: tesla/fleet-telemetry:<versión>
+    user: "1000:1000"          # o el uid de su imagen; nunca 0
+    read_only: true
+    cap_drop: [ALL]
+    ports: ["4443:4443"]       # el único: el que ella abrió, en su config también 4443
+    volumes:
+      - ./certs:/certs:ro      # sus certificados, de sólo lectura
+```
+
+`<versión>` no se deja así: la pones tú, la que se use hoy.
+
 ### Publicar los cambios
 
 Ella pulsa «🚀 Publicar los cambios». Con el código guardado (commit),
@@ -230,7 +302,8 @@ desde el chat**: si lo pide, dile que se hace a mano y que se pierden.
 - Kubernetes, balanceadores, «la nube» por piezas, servidores de más: un VPS
   basta (reglas de alcance).
 - Abrir puertos «para probar», túneles, tocar Tailscale o apagar el
-  cortafuegos.
+  cortafuegos. La única puerta a internet que no es la del proxy es la de
+  «Una puerta pública», con su sí.
 - `ssh`, `scp`, `rsync` o `git push` a pelo: están negados; todo por
   `servidor.sh`.
 - Leer, enseñar o copiar el `.env` (el del servidor o uno local) o la llave

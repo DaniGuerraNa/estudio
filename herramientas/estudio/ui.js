@@ -1258,7 +1258,9 @@
     caja.hidden = !pm;
     if (!pm) return;
     $('span', caja).textContent = '🔓 Claude puede entrar en «' + nombreServidor(pm.alias) + '» hasta las ' + hora(pm.hasta)
-      + (pm.que === 'quitar' ? ' para quitar tu app' : ' para publicar tu app');
+      + (pm.que === 'quitar' ? ' para quitar tu app'
+        : pm.que === 'puerto' && pm.detalle ? ' para publicar tu app y abrir a internet «' + pm.detalle.servicio + '» en ' + pm.detalle.puerto + '/tcp'
+          : ' para publicar tu app');
   }
   $('#cerrar-permiso').onclick = () => api('/api/servidor', { accion: 'cerrar' }).then(() => { fugaz('Permiso cerrado'); sondear(); }).catch((e) => fugaz(e.message));
 
@@ -1561,7 +1563,10 @@
     t.firma = null; pintarCopiasCuerpo(t); sondear();
   }
 
-  // Su sí antes de algo que pisa sus datos o para su app (restaurar, adoptar).
+  // Su sí antes de algo que pisa sus datos o para su app (restaurar, adoptar)
+  // o que abre un puerto a internet (puerto). En «puerto», debajo de lo que
+  // dice Claude va el aviso del estudio: qué queda abierto y cómo se cierra.
+  const SI_CONFIRMAR = { restaurar: 'Sí, restáurala', adoptar: 'Sí, pásala', puerto: 'Sí, ábrela' };
   function pintarConfirmar(ev) {
     const m = nuevoMsg('claude');
     const c = document.createElement('div'); c.className = 'revisa decide tarjeta-servidor tarjeta-confirmar';
@@ -1569,10 +1574,11 @@
     $('.que', c).textContent = ev.que || 'Te pido un sí';
     $('.t', c).textContent = ev.titulo || '¿Lo hago?';
     if (ev.texto) $('.t', c).after(parrafo(ev.texto));
+    if (ev.accion_servidor === 'puerto' && ev.aviso) c.insertBefore(parrafo(ev.aviso, 'aviso-puerta'), $('.fila', c));
     const responder_ = (si) => async () => {
       try { await api('/api/servidor', { accion: 'confirmar', tarjeta: ev.n, si }); await sondear(); alFinal(); } catch (e) { fugaz(e.message); }
     };
-    $('.fila', c).appendChild(boton(ev.accion_servidor === 'adoptar' ? 'Sí, pásala' : 'Sí, restáurala', 'cta', responder_(true)));
+    $('.fila', c).appendChild(boton(SI_CONFIRMAR[ev.accion_servidor] || 'Sí', 'cta', responder_(true)));
     $('.fila', c).appendChild(boton('No', 'boton', responder_(false)));
     m.appendChild(c);
     tarjetas[ev.n] = { ev, el: c };

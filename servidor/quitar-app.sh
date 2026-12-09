@@ -24,6 +24,12 @@ if command -v docker >/dev/null; then
   fi
   bien "contenedores de estudio-$app parados"
 fi
+# Su puerta pública, si la tenía (puertos.sh): parada la app, no queda nada
+# escuchando, y al volver a publicarla hace falta otra vez su sí.
+if [[ -e "$d/puertos-publicos" || -L "$d/puertos-publicos" ]]; then
+  rm -f -- "$d/puertos-publicos"
+  bien "su puerta pública queda cerrada"
+fi
 
 if [[ -f "$d/sitio" ]]; then
   archivo=$(sed -n 's/^archivo=//p' "$d/sitio")

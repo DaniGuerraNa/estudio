@@ -12,6 +12,8 @@
 #   bash servidor.sh <alias> respaldo <app> ahora|programar|estado|lista|restaurar <copia>|adoptar --proyecto <compose>
 #   bash servidor.sh <alias> dns <dominio>            qué registro poner en el panel de su dominio, y si ya apunta
 #   bash servidor.sh <alias> quitar <app> [--borrar-datos]
+#   bash servidor.sh <alias> puerto <app> lista | abrir <servicio> <N> | cerrar <servicio> <N>
+#                                                     la puerta pública de UN servicio (abrir: con su sí a esa puerta)
 #
 # <alias> es el de ~/.ssh/config que dejó «Agregar mi servidor» en el chat
 # del estudio: la dirección y la llave viven ahí, no aquí. Lo de cada orden en
@@ -27,7 +29,7 @@ set -euo pipefail
 KIT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 RAIZ=${ESTUDIO_SERVIDOR_RAIZ:-/srv/estudio}
 alias_="${1:-}"; orden="${2:-}"
-shift 2 || { sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+shift 2 || { sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 
 [[ "$alias_" =~ ^[a-z0-9][a-z0-9._-]{0,63}$ ]] || { echo "✗ «$alias_» no es un alias de ~/.ssh/config" >&2; exit 2; }
 [[ "$RAIZ" =~ ^/[A-Za-z0-9/._-]+$ ]] || { echo "✗ ESTUDIO_SERVIDOR_RAIZ no es una ruta absoluta limpia" >&2; exit 2; }
@@ -52,9 +54,16 @@ remoto() {
 if [[ ! -t 0 || -n "${ESTUDIO_TURNO:-}" ]]; then
   # Restaurar una copia o adoptar la app vieja pisan o paran algo suyo: piden
   # su sí a ESO (estudio.py confirmar), no les basta el de publicar.
-  que_pide="$orden"
+  que_pide="$orden"; detalle=()
   [[ "$orden" == respaldo && "${2:-}" =~ ^(restaurar|adoptar)$ ]] && que_pide="respaldo-$2"
-  "${ESTUDIO_PYTHON:-python3}" "$KIT/herramientas/estudio.py" permiso-servidor "$alias_" "$que_pide" || exit 1
+  # La puerta pública: abrirla pide su sí a ESA puerta, así que al estudio
+  # se le dice cuál (la app, el servicio y el puerto, tal cual van a ir).
+  if [[ "$orden" == puerto ]]; then
+    que_pide="puerto-${2:-}"
+    detalle=(--app "${1:-}" --servicio "${3:-}" --puerto "${4:-}")
+  fi
+  "${ESTUDIO_PYTHON:-python3}" "$KIT/herramientas/estudio.py" permiso-servidor "$alias_" "$que_pide" \
+    ${detalle[@]+"${detalle[@]}"} || exit 1
   for a in "$@"; do
     [[ "$a" != --borrar-datos ]] || { echo "✗ borrar los datos de su app no se hace desde el chat: lo hace ella a mano en una terminal" >&2; exit 1; }
   done
@@ -170,6 +179,18 @@ case "$orden" in
     remoto bash -c 'cut -d" " -f2- "$0/estado" 2>/dev/null || echo "no está en este servidor"; tail -n 20 "$0/ultimo.log" 2>/dev/null; true' "$RAIZ/$1" ;;
   quitar)
     app_valida "${1:-}"; subir; remoto bash "$RAIZ/_kit/quitar-app.sh" "$@" ;;
+  puerto)
+    # Lo de verdad lo comprueba puertos.sh en el servidor; aquí, que la forma
+    # sea ésa antes de entrar.
+    app_valida "${1:-}"
+    case "${2:-}:$#" in
+      lista:2) ;;
+      abrir:4|cerrar:4)
+        [[ "$3" =~ ^[a-z0-9][a-z0-9_.-]{0,62}$ && "$4" =~ ^[1-9][0-9]{3,4}$ ]] || {
+          echo "✗ puerto $1 ${2} <servicio> <N>: el servicio como en su compose.yaml y un puerto de 1024 a 65535" >&2; exit 2; } ;;
+      *) echo "✗ puerto <app> lista | abrir <servicio> <N> | cerrar <servicio> <N>" >&2; exit 2 ;;
+    esac
+    subir; remoto bash "$RAIZ/_kit/puertos.sh" "$@" ;;
   respaldo)
     app_valida "${1:-}"
     sub="${2:-estado}"
@@ -232,5 +253,5 @@ else:
 DNS
     ;;
   *)
-    echo "✗ orden desconocida: mirar, instalar, preparar, publicar, env, reconstruir, sitio, estado, quitar, respaldo o dns" >&2; exit 2 ;;
+    echo "✗ orden desconocida: mirar, instalar, preparar, publicar, env, reconstruir, sitio, estado, quitar, respaldo, dns o puerto" >&2; exit 2 ;;
 esac

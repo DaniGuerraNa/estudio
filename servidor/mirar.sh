@@ -70,6 +70,9 @@ if [[ -d "$RAIZ" ]]; then
     [[ -f "$d/puerto" ]] || continue
     a=$(basename "$d")
     linea "app" "$a puerto $(cat "$d/puerto") · $(cut -d' ' -f2- "$d/estado" 2>/dev/null || echo '?')"
+    # La puerta pública que ella abrió (puertos.sh): lo único del estudio
+    # que escucha fuera de 127.0.0.1 sin pasar por el proxy.
+    [[ -f "$d/puertos-publicos" && ! -L "$d/puertos-publicos" ]] && linea "puerta-publica" "$a: $(head -1 "$d/puertos-publicos") (abierta a internet)"
     if [[ -f "$d/respaldos/ultimo.json" ]]; then
       linea "copias" "$a: la última $(sed -nE 's/.*"fecha": "([^"]+)".*/\1/p' "$d/respaldos/ultimo.json" | head -1)$(
         [[ -f /etc/systemd/system/estudio-respaldo-$a.timer ]] && echo ', cada noche' || echo ', sin programar')"

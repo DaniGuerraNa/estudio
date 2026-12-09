@@ -19,6 +19,12 @@ fallo() { mal "$*"; apuntar_estado "$d" "fallo $*"; exit 1; }
 
 [[ -d "$a" ]] || fallo "la app aún no tiene código: publica primero"
 f=$(compose_de "$a") || fallo "no hay compose.yaml en el código: sin él no se sabe cómo levantarla"
+# 🔴 Un .env (o .env.ejemplo) que llega como enlace desviaría lo que root
+# hace con él —el chmod de abajo, lo que escribe env.sh— a otro archivo del
+# servidor (C-0549 del hub).
+for e in .env .env.ejemplo; do
+  [[ -L "$a/$e" ]] && fallo "$e es un enlace a otro archivo: tiene que ser un archivo de verdad (quítalo del repositorio)"
+done
 if [[ -f "$a/.env.ejemplo" && ! -f "$a/.env" ]]; then
   apuntar_estado "$d" "falta-env"
   mal "falta su .env: se escribe con la orden env (desde-ejemplo y generar) y después reconstruir"
@@ -33,16 +39,29 @@ MEMORIA=256m; CPUS=0.5
 # shellcheck disable=SC1091
 [[ -f "$d/limites" ]] && . "$d/limites"
 red=$(cat "$d/red-proxy" 2>/dev/null || true)
+# La puerta pública que ella decidió, si la hay (puertos.sh). Si hay algo con
+# ese nombre, aunque sea un enlace, se le pasa al revisor: él falla cerrado.
+publicos=""
+[[ -e "$d/puertos-publicos" || -L "$d/puertos-publicos" ]] && publicos="$d/puertos-publicos"
 
 # 🔴 El compose resuelto lleva los valores del .env dentro: va por la tubería
 # al revisor y no se escribe en ningún archivo ni se enseña.
+# Los montajes, sólo dentro de app/ (C-0549 del hub): su carpeta de arriba
+# guarda el repositorio, el puerto y la puerta pública, y un contenedor que
+# la montara podría cambiarlos.
 if ! limites=$(docker compose -p "estudio-$app" -f "$f" config --format json 2>>"$registro" \
-     | python3 "$KIT_SERVIDOR/revisar_compose.py" --carpeta "$d" --puerto "$PUERTO" --app "$app" \
-         --memoria "$MEMORIA" --cpus "$CPUS" ${red:+--red "$red"}); then
+     | python3 "$KIT_SERVIDOR/revisar_compose.py" --carpeta "$a" --puerto "$PUERTO" --app "$app" \
+         --memoria "$MEMORIA" --cpus "$CPUS" ${red:+--red "$red"} ${publicos:+--publicos "$publicos"}); then
   fallo "el compose no se puede levantar así (lo de arriba dice por qué)"
 fi
 printf '%s\n' "$limites" > "$d/limites.json"
-bien "compose revisado: memoria $MEMORIA y CPU $CPUS por servicio, puerto $PUERTO sólo en 127.0.0.1"
+if [[ -n "$publicos" ]]; then
+  # Ya revisada por revisar_compose.py: una línea «servicio N/tcp».
+  read -r pub_servicio pub_puerto < "$publicos"
+  bien "compose revisado: memoria $MEMORIA y CPU $CPUS por servicio, puerto $PUERTO sólo en 127.0.0.1; y «$pub_servicio» abierto a internet en $pub_puerto (128m, 0.25 CPU, sólo lectura y sin permisos)"
+else
+  bien "compose revisado: memoria $MEMORIA y CPU $CPUS por servicio, puerto $PUERTO sólo en 127.0.0.1"
+fi
 
 nota "construyendo y levantando (puede tardar unos minutos la primera vez)…"
 if ! docker compose -p "estudio-$app" -f "$f" -f "$d/limites.json" up -d --build --remove-orphans \

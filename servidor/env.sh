@@ -22,6 +22,11 @@ d=$(carpeta_app "$app")
 [[ -d "$d/app" ]] || { mal "la app «$app» no está preparada"; exit 1; }
 f="$d/app/.env"
 umask 077
+# 🔴 Ni el .env ni el .env.ejemplo pueden ser enlaces: llegan con el código, y
+# root escribiría (o leería) a través de ellos otro archivo del servidor.
+for e in "$f" "$d/app/.env.ejemplo"; do
+  [[ -L "$e" ]] && { mal "$(basename "$e") es un enlace a otro archivo: no se toca (tiene que ser un archivo de verdad)"; exit 1; }
+done
 
 validar_clave() {
   [[ "$clave" =~ ^[A-Z_][A-Z0-9_]{0,63}$ ]] || { mal "«$clave» no sirve como clave: MAYÚSCULAS, números y _"; exit 2; }

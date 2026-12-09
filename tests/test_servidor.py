@@ -16,7 +16,9 @@ propio known_hosts temporal.
 """
 from __future__ import annotations
 
+import contextlib
 import http.server
+import io
 import json
 import os
 import shutil
@@ -1210,6 +1212,514 @@ class TestPrepararConstruirQuitar(ConRaiz):
         self.raiz.mkdir()
         self.assertNotEqual(self.orden("quitar-app.sh", "nada").returncode, 0)
         self.assertEqual(self.docker(), [])
+
+
+# ── C-0549 del hub: una puerta pública decidida por ella ────────────────────
+#
+# El caso real: la app «tesla» necesita su servicio «telemetria» (un receptor
+# con mTLS terminado en el propio servicio, que no puede ir detrás de Caddy)
+# en 0.0.0.0:<N>/tcp. Lo decide ELLA con la tarjeta «confirmar»; el compose y
+# Claude no pueden darse la puerta.
+
+DOCKER_PUERTAS = r'''#!/usr/bin/env python3
+# Un docker que apunta lo que se le pide y tiene dos contenedores de
+# «telemetria» de estudio-tesla, y otro de «web» que no se toca.
+import sys
+args = sys.argv[1:]
+with open(@LOG@, "a") as f:
+    f.write(" ".join(args) + "\n")
+if args[:1] == ["--version"]:
+    print("Docker version 0-falso"); sys.exit(0)
+if args[:1] == ["ps"]:
+    if "label=com.docker.compose.project=estudio-tesla" in args and "label=com.docker.compose.service=telemetria" in args:
+        print("aaaaaaaaaaaa\nbbbbbbbbbbbb")
+    sys.exit(0)
+if args[:2] == ["compose", "version"]:
+    print("v0-falso")
+sys.exit(0)
+'''
+
+
+def telemetria(carpeta: str, puerto: int, **cambios) -> dict:
+    """El servicio público tal como lo pide la skill: imagen fijada, sin
+    root, sólo lectura, sin permisos y los certificados en solo lectura."""
+    s = {"image": "tesla/fleet-telemetry:v0.7.0", "user": "1000:1000", "read_only": True, "cap_drop": ["ALL"],
+         "ports": [{"mode": "ingress", "host_ip": "", "target": 4443, "published": str(puerto), "protocol": "tcp"}],
+         "volumes": [{"type": "bind", "source": f"{carpeta}/certs", "target": "/certs", "read_only": True}]}
+    s.update(cambios)
+    return s
+
+
+class TestPuertaPublicaEnElCompose(unittest.TestCase):
+    CARPETA = "/srv/estudio/tesla/app"
+
+    def config(self, publico=None, **otros):
+        web = {"build": {"context": self.CARPETA},
+               "ports": [{"host_ip": "127.0.0.1", "target": 8000, "published": "8100"}]}
+        servicios = {"web": web, "telemetria": publico or telemetria(self.CARPETA, 4443)}
+        servicios.update(otros)
+        return {"services": servicios}
+
+    def errores(self, config, publico=("telemetria", 4443)):
+        return revisar_compose.revisar(config, self.CARPETA, 8100, None, publico)
+
+    def test_el_servicio_publico_que_cumple_todo_pasa_y_se_le_imponen_sus_limites(self):
+        self.assertEqual(self.errores(self.config()), [])
+        # También con el digest, que es lo que se recomienda.
+        fijada = telemetria(self.CARPETA, 4443, image="tesla/fleet-telemetry@sha256:" + "a" * 64)
+        self.assertEqual(self.errores(self.config(fijada)), [])
+        lim = revisar_compose.limites(self.config(), "tesla", "256m", "0.5", None, ("telemetria", 4443))
+        t = lim["services"]["telemetria"]
+        self.assertEqual((t["mem_limit"], t["cpus"], t["pids_limit"]), ("128m", 0.25, 64))
+        self.assertIs(t["read_only"], True)
+        self.assertEqual(t["cap_drop"], ["ALL"])
+        self.assertEqual(t["security_opt"], ["no-new-privileges:true"])
+        self.assertEqual(lim["services"]["web"]["mem_limit"], "256m")
+        self.assertNotIn("read_only", lim["services"]["web"])
+
+    def test_sin_su_puerta_decidida_un_puerto_a_internet_sigue_sin_pasar(self):
+        self.assertTrue(any("internet" in e for e in self.errores(self.config(), publico=None)))
+        # Decidida para otro servicio o para otro puerto, tampoco.
+        self.assertTrue(self.errores(self.config(), publico=("otro", 4443)))
+        self.assertTrue(self.errores(self.config(), publico=("telemetria", 4444)))
+
+    def test_cada_condicion_dura_que_falta_la_frena(self):
+        c = self.CARPETA
+        puerto = lambda **p: [{"mode": "ingress", "host_ip": "", "target": 4443, "published": "4443", "protocol": "tcp", **p}]  # noqa: E731
+        casos = {
+            "sin read_only": {"read_only": False},
+            "sin cap_drop": {"cap_drop": None},
+            "cap_drop sin ALL": {"cap_drop": ["NET_RAW"]},
+            "sin user": {"user": None},
+            "user root": {"user": "0:0"},
+            "user root sin grupo": {"user": "0"},
+            "user por nombre": {"user": "telemetria"},
+            "construida": {"build": {"context": c}},
+            "latest": {"image": "tesla/fleet-telemetry:latest"},
+            "sin etiqueta": {"image": "tesla/fleet-telemetry"},
+            "sin imagen": {"image": None},
+            "montaje escribible": {"volumes": [{"type": "bind", "source": f"{c}/certs", "target": "/certs"}]},
+            "volumen escribible": {"volumes": [{"type": "volume", "source": "datos", "target": "/datos", "read_only": False}]},
+            "dos puertos": {"ports": puerto() + puerto(published="4444")},
+            "otro puerto": {"ports": puerto(published="4444")},
+            "un rango": {"ports": puerto(published="4443-4444")},
+            "udp": {"ports": puerto(protocol="udp")},
+            "una ip concreta": {"ports": puerto(host_ip="203.0.113.7")},
+            "privileged": {"privileged": True},
+            "cap_add": {"cap_add": ["NET_ADMIN"]},
+        }
+        for nombre, cambios in casos.items():
+            with self.subTest(nombre):
+                self.assertTrue(self.errores(self.config(telemetria(c, 4443, **cambios))), nombre)
+        # Sólo en 0.0.0.0, en :: o sin decir (que es lo mismo): todas valen.
+        for ip in ("", "0.0.0.0", "::"):
+            self.assertEqual(self.errores(self.config(telemetria(c, 4443, ports=puerto(host_ip=ip)))), [], ip)
+
+    def test_ningun_otro_servicio_publica_su_puerto_ni_se_mete_en_su_red(self):
+        abre = {"image": "x:1", "ports": [{"host_ip": "127.0.0.1", "target": 1, "published": "4443"}]}
+        self.assertTrue(any("4443" in e for e in self.errores(self.config(otro=abre))))
+        for clave in ("network_mode", "pid", "ipc"):
+            with self.subTest(clave):
+                colado = {"image": "x:1", clave: "service:telemetria"}
+                self.assertTrue(self.errores(self.config(otro=colado)), clave)
+        # Compartir la de otro servicio que no es el público sigue como antes.
+        self.assertEqual(self.errores(self.config(otro={"image": "x:1", "network_mode": "service:web"})), [])
+
+    def test_el_archivo_de_la_puerta_falla_cerrado(self):
+        with tempfile.TemporaryDirectory() as t:
+            ruta = Path(t) / "puertos-publicos"
+            ruta.write_text("telemetria 4443/tcp\n")
+            ruta.chmod(0o600)
+            self.assertEqual(revisar_compose.leer_publicos(str(ruta)), ("telemetria", 4443))
+            ruta.chmod(0o644)   # que lo lean no es problema; que lo escriban, sí
+            self.assertEqual(revisar_compose.leer_publicos(str(ruta)), ("telemetria", 4443))
+            malos = {"dos líneas": "telemetria 4443/tcp\nweb 4444/tcp\n", "udp": "telemetria 4443/udp\n",
+                     "sin protocolo": "telemetria 4443\n", "reservado": "telemetria 443/tcp\n",
+                     "de las apps": "telemetria 8100/tcp\n", "nombre raro": "Tele 4443/tcp\n",
+                     "vacío": "", "espacios de más": "telemetria  4443/tcp\n"}
+            for nombre, contenido in malos.items():
+                with self.subTest(nombre):
+                    ruta.write_text(contenido)
+                    with self.assertRaises(ValueError):
+                        revisar_compose.leer_publicos(str(ruta))
+            ruta.write_text("telemetria 4443/tcp\n")
+            for modo in (0o620, 0o602, 0o666):
+                with self.subTest(oct(modo)):
+                    ruta.chmod(modo)
+                    with self.assertRaises(ValueError):
+                        revisar_compose.leer_publicos(str(ruta))
+            ruta.chmod(0o600)
+            with unittest.mock.patch.object(revisar_compose.os, "geteuid", return_value=os.geteuid() + 1):
+                with self.assertRaises(ValueError):
+                    revisar_compose.leer_publicos(str(ruta))
+            enlace = Path(t) / "enlace"
+            enlace.symlink_to(ruta)
+            with self.assertRaises(ValueError):
+                revisar_compose.leer_publicos(str(enlace))
+            with self.assertRaises(ValueError):
+                revisar_compose.leer_publicos(t)
+
+
+class TestPuertas(ConRaiz):
+    """`puertos.sh`, como root en su servidor: una línea por app, sin ufw."""
+
+    def setUp(self):
+        super().setUp()
+        (self.bin / "docker").write_text(DOCKER_PUERTAS.replace("@LOG@", repr(str(self.log))))
+        self.ufw_log = self.tmp / "ufw.log"
+        (self.bin / "ufw").write_text(f'#!/bin/sh\necho "$*" >> {self.ufw_log}\nexit 0\n')
+        (self.bin / "ufw").chmod(0o755)
+        self.n = puerto_libre()
+        while 8100 <= self.n <= 8999:
+            self.n = puerto_libre()
+
+    def puerta(self, *args):
+        return self.orden("puertos.sh", *args)
+
+    def test_abrir_deja_una_sola_linea_suya_en_600_y_no_toca_ufw(self):
+        d = self.preparada("tesla")
+        self.assertIn("ninguna", self.puerta("tesla", "lista").stdout)
+        r = self.puerta("tesla", "abrir", "telemetria", str(self.n))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        archivo = d / "puertos-publicos"
+        self.assertEqual(archivo.read_text(), f"telemetria {self.n}/tcp\n")
+        st = archivo.lstat()
+        self.assertEqual(stat.S_IMODE(st.st_mode), 0o600)
+        self.assertEqual(st.st_uid, os.geteuid())
+        self.assertIn(f"telemetria {self.n}/tcp", self.puerta("tesla", "lista").stdout)
+        # Docker publica por encima del cortafuegos: una regla de ufw abriría
+        # el puerto a todo el servidor, y borrarla pisaría una del admin.
+        self.assertFalse(self.ufw_log.exists(), self.ufw_log.read_text() if self.ufw_log.exists() else "")
+        # La misma otra vez no cambia nada; otra con una puesta, no.
+        self.assertEqual(self.puerta("tesla", "abrir", "telemetria", str(self.n)).returncode, 0)
+        r = self.puerta("tesla", "abrir", "otro", str(self.n + 1))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("ciérrala antes", r.stderr)
+        self.assertEqual(archivo.read_text(), f"telemetria {self.n}/tcp\n")
+
+    def test_un_servicio_o_un_puerto_que_no_toca_no_se_abre(self):
+        d = self.preparada("tesla")
+        for servicio, puerto in (("telemetria", "80"), ("telemetria", "1023"), ("telemetria", "8100"),
+                                 ("telemetria", "8999"), ("telemetria", "65536"), ("telemetria", "4443x"),
+                                 ("Telemetria", "4443"), ("../x", "4443"), ("-x", "4443"), ("", "4443")):
+            with self.subTest(f"{servicio} {puerto}"):
+                self.assertNotEqual(self.puerta("tesla", "abrir", servicio, puerto).returncode, 0)
+                self.assertFalse((d / "puertos-publicos").exists())
+        self.assertNotEqual(self.puerta("no-esta", "abrir", "telemetria", str(self.n)).returncode, 0)
+
+    def test_un_puerto_ocupado_o_de_otra_app_no_se_abre(self):
+        self.preparada("tesla")
+        otra = self.preparada("otra")
+        (otra / "puertos-publicos").write_text(f"receptor {self.n}/tcp\n")
+        r = self.puerta("tesla", "abrir", "telemetria", str(self.n))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("otra", r.stderr)
+        if not shutil.which("ss"):
+            self.skipTest("sin ss no se mira quién escucha")
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            s.listen()
+            ocupado = s.getsockname()[1]
+            r = self.puerta("tesla", "abrir", "telemetria", str(ocupado))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("ocupado", r.stderr)
+
+    def test_cerrar_quita_la_linea_y_para_sus_contenedores_por_etiqueta_y_de_uno_en_uno(self):
+        d = self.preparada("tesla")
+        self.puerta("tesla", "abrir", "telemetria", str(self.n))
+        # Otra que no es la abierta no cierra nada.
+        self.assertNotEqual(self.puerta("tesla", "cerrar", "web", str(self.n)).returncode, 0)
+        self.assertTrue((d / "puertos-publicos").exists())
+        self.assertEqual([l for l in self.docker() if l.startswith(("stop", "rm"))], [])
+        r = self.puerta("tesla", "cerrar", "telemetria", str(self.n))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse((d / "puertos-publicos").exists())
+        ordenes = self.docker()
+        ps = [l for l in ordenes if l.startswith("ps")]
+        self.assertEqual(ps, ["ps -aq --filter label=com.docker.compose.project=estudio-tesla "
+                              "--filter label=com.docker.compose.service=telemetria"])
+        self.assertEqual([l for l in ordenes if l.startswith(("stop", "rm"))],
+                         ["stop aaaaaaaaaaaa", "rm aaaaaaaaaaaa", "stop bbbbbbbbbbbb", "rm bbbbbbbbbbbb"])
+        self.assertFalse(any("compose" in l and " down" in l for l in ordenes))
+        self.assertFalse(self.ufw_log.exists())
+
+    def test_quitar_la_app_cierra_su_puerta_y_mirar_la_ensena(self):
+        d = self.preparada("tesla")
+        self.puerta("tesla", "abrir", "telemetria", str(self.n))
+        r = correr(["bash", str(SERVIDOR / "mirar.sh")], {**self.entorno, "ESTUDIO_BUSCAR_GIT": str(self.tmp / "nada")})
+        self.assertIn(f"puerta-publica: tesla: telemetria {self.n}/tcp", r.stdout)
+        r = self.orden("quitar-app.sh", "tesla")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse((d / "puertos-publicos").exists())
+
+
+class TestConstruirConPuerta(ConRaiz):
+    def compose(self, d: Path, *, publico: dict | None = None, web_extra: dict | None = None) -> None:
+        a = d / "app"
+        (a / "compose.yaml").write_text("services: {}\n")
+        web = {"build": {"context": str(a)},
+               "ports": [{"host_ip": "127.0.0.1", "target": 8000, "published": (d / "puerto").read_text().strip()}]}
+        web.update(web_extra or {})
+        servicios = {"web": web}
+        if publico:
+            servicios["telemetria"] = publico
+        (a / "config-falsa.json").write_text(json.dumps({"services": servicios}))
+
+    def construir(self, d: Path):
+        app = AppContestando(int((d / "puerto").read_text()))
+        try:
+            return self.orden("construir.sh", d.name)
+        finally:
+            app.parar()
+
+    def test_un_montaje_fuera_de_app_ya_no_se_levanta_aunque_quede_en_su_carpeta(self):
+        """Su carpeta del servidor guarda el repositorio, el puerto y la
+        puerta pública: montarla dejaba al contenedor cambiarlos."""
+        d = self.preparada("tesla")
+        self.compose(d, web_extra={"volumes": [{"type": "bind", "source": str(d), "target": "/srv"}]})
+        r = self.construir(d)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("fuera de la carpeta", r.stderr)
+        self.assertFalse(any(" up " in f" {l} " for l in self.docker()))
+        # Dentro de app/, como siempre.
+        self.compose(d, web_extra={"volumes": [{"type": "bind", "source": str(d / "app" / "datos"), "target": "/d"}]})
+        self.assertEqual(self.construir(d).returncode, 0)
+
+    def test_con_su_puerta_se_levanta_con_sus_limites_y_lo_dice(self):
+        d = self.preparada("tesla")
+        n = 4443
+        self.compose(d, publico=telemetria(str(d / "app"), n))
+        r = self.construir(d)
+        self.assertNotEqual(r.returncode, 0)            # sin su sí, no
+        self.assertIn("internet", r.stderr)
+        r = self.orden("puertos.sh", "tesla", "abrir", "telemetria", str(n))
+        if r.returncode != 0 and "ocupado" in r.stderr:
+            self.skipTest(f"el {n} está ocupado en esta máquina")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = self.construir(d)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(f"«telemetria» abierto a internet en {n}/tcp", r.stdout)
+        t = json.loads((d / "limites.json").read_text())["services"]["telemetria"]
+        self.assertEqual((t["mem_limit"], t["cpus"], t["read_only"]), ("128m", 0.25, True))
+
+    def test_una_puerta_que_no_es_de_fiar_no_se_levanta(self):
+        d = self.preparada("tesla")
+        self.compose(d, publico=telemetria(str(d / "app"), 4443))
+        archivo = d / "puertos-publicos"
+        archivo.write_text("telemetria 4443/tcp\n")
+        archivo.chmod(0o666)
+        r = self.construir(d)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("puerta pública", r.stderr)
+        archivo.unlink()
+        fuera = self.tmp / "de-otro"
+        fuera.write_text("telemetria 4443/tcp\n")
+        fuera.chmod(0o600)
+        archivo.symlink_to(fuera)
+        r = self.construir(d)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("puerta pública", r.stderr)
+        self.assertFalse(any(" up " in f" {l} " for l in self.docker()))
+
+
+class TestEnvEnlazado(ConRaiz):
+    """Un `.env` o un `.env.ejemplo` que llegan con el código como enlace
+    desviaban lo que root escribe (o lee) a otro archivo del servidor."""
+
+    def test_un_env_enlazado_no_se_escribe_ni_se_le_cambian_los_permisos(self):
+        d = self.preparada()
+        fuera = self.tmp / "de-root.conf"
+        fuera.write_text("ALGO=suyo\n")
+        fuera.chmod(0o644)
+        (d / "app" / ".env").symlink_to(fuera)
+        (d / "app" / ".env.ejemplo").write_text("SECRET_KEY=\n")
+        for args in (("generar", "SECRET_KEY"), ("desde-ejemplo",), ("fijar", "SITIO", "x.com"), ("claves",)):
+            with self.subTest(args[0]):
+                r = self.orden("env.sh", "demo", *args, entrada="x\n")
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("enlace", r.stderr)
+        self.assertTrue((d / "app" / ".env").is_symlink())
+        self.assertEqual(fuera.read_text(), "ALGO=suyo\n")
+        self.assertEqual(stat.S_IMODE(fuera.stat().st_mode), 0o644)
+        (d / "app" / "compose.yaml").write_text("services: {}\n")
+        r = self.orden("construir.sh", "demo")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("enlace", r.stderr)
+        self.assertEqual(stat.S_IMODE(fuera.stat().st_mode), 0o644)
+        self.assertFalse(any(" up " in f" {l} " for l in self.docker()))
+
+    def test_un_env_ejemplo_enlazado_no_se_lee(self):
+        d = self.preparada()
+        secreto = self.tmp / "secreto"
+        secreto.write_text("CLAVE_DE_ROOT=no-debe-salir\n")
+        (d / "app" / ".env.ejemplo").symlink_to(secreto)
+        r = self.orden("env.sh", "demo", "desde-ejemplo")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertFalse((d / "app" / ".env").exists() and "no-debe-salir" in (d / "app" / ".env").read_text())
+        (d / "app" / "compose.yaml").write_text("services: {}\n")
+        self.assertNotEqual(self.orden("construir.sh", "demo").returncode, 0)
+
+
+SSH_LOCAL = """#!/bin/sh
+# Un ssh que no sale de aquí: lo que iría al servidor corre en esta máquina.
+for a; do ultimo=$a; done
+exec bash -c "$ultimo"
+"""
+
+
+class TestPuertaPorElEnvoltorio(unittest.TestCase):
+    """`servidor.sh <alias> puerto …` con un ssh que corre aquí: le pasa al
+    estudio la app, el servicio y el puerto, y sólo entra lo que ella dijo."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="estudio-puerta-"))
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        (self.bin / "ssh").write_text(SSH_LOCAL)
+        (self.bin / "docker").write_text(DOCKER_PUERTAS.replace("@LOG@", repr(str(self.tmp / "docker.log"))))
+        for f in self.bin.iterdir():
+            f.chmod(0o755)
+        self.raiz = self.tmp / "srv"
+        self.casa = self.tmp / "estudio-home"
+        self.entorno = {"PATH": f"{self.bin}:{os.environ['PATH']}", "ESTUDIO_SERVIDOR_RAIZ": str(self.raiz),
+                        "ESTUDIO_HOME": str(self.casa)}
+        self.proyecto = self.tmp / "tesla"
+        self.proyecto.mkdir()
+        r = correr([sys.executable, str(ESTUDIO), "registrar", str(self.proyecto), "--nombre", "Tesla"], self.entorno)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.pid = r.stdout.strip()
+        self.n = puerto_libre()
+        while 8100 <= self.n <= 8999:
+            self.n = puerto_libre()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def permiso(self, que, detalle=None):
+        with unittest.mock.patch.dict(os.environ, {"ESTUDIO_HOME": str(self.casa)}):
+            import estudio
+            estudio.abrir_permiso(estudio.proyecto_por_id(self.pid), "estudio-mi-vps", que, detalle)
+
+    def s(self, *args):
+        return subprocess.run(["bash", str(ENVOLTORIO), "estudio-mi-vps", *args], capture_output=True, text=True,
+                              timeout=120, env={**os.environ, **self.entorno}, cwd=self.proyecto,
+                              stdin=subprocess.DEVNULL)
+
+    def test_abrir_solo_entra_con_su_si_a_ese_servicio_y_ese_puerto(self):
+        self.assertNotEqual(self.s("puerto", self.pid, "lista").returncode, 0)
+        self.permiso("publicar")
+        self.assertEqual(self.s("preparar", self.pid).returncode, 0)
+        r = self.s("puerto", self.pid, "lista")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("ninguna", r.stdout)
+        r = self.s("puerto", self.pid, "abrir", "telemetria", str(self.n))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("confirmar --que puerto", r.stderr)
+        self.permiso("puerto", {"app": self.pid, "servicio": "telemetria", "puerto": self.n})
+        for otro in (("abrir", "telemetria", str(self.n + 1)), ("abrir", "web", str(self.n))):
+            with self.subTest(otro):
+                self.assertEqual(self.s("puerto", self.pid, *otro).returncode, 1)
+        self.assertFalse((self.raiz / self.pid / "puertos-publicos").exists())
+        r = self.s("puerto", self.pid, "abrir", "telemetria", str(self.n))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((self.raiz / self.pid / "puertos-publicos").read_text(), f"telemetria {self.n}/tcp\n")
+        # Cerrarla vale con el de publicar y con el de quitar.
+        self.permiso("quitar")
+        r = self.s("puerto", self.pid, "cerrar", "telemetria", str(self.n))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse((self.raiz / self.pid / "puertos-publicos").exists())
+        # Lo que no tiene la forma no sale de aquí; lo que no es una orden, ni
+        # pasa del cerrojo.
+        self.assertEqual(self.s("puerto", self.pid, "cerrar", "telemetria", "x").returncode, 2)
+        self.assertEqual(self.s("puerto", self.pid, "lista", "de-mas").returncode, 2)
+        self.assertEqual(self.s("puerto", self.pid, "otra-cosa").returncode, 1)
+
+
+class TestPuertaPublicaEnElEstudio(unittest.TestCase):
+    """La tarjeta «confirmar --que puerto»: su sí abre esa puerta y ninguna otra."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="estudio-puerta-sí-"))
+        self.parche = unittest.mock.patch.dict(os.environ, {"ESTUDIO_HOME": str(self.tmp / "home")})
+        self.parche.start()
+        import estudio
+        self.e = estudio
+        (self.tmp / "tesla").mkdir()
+        self.p = estudio.proyecto_por_id(estudio.registrar(str(self.tmp / "tesla"), "Tesla"))
+        self.alias = "estudio-x"
+        self.p.cambiar(lambda st: st.update(servidor=self.alias,
+                                            publicacion={"servidor": self.alias, "estado": "publicada"}))
+        self.de = unittest.mock.patch.object(estudio.servidores, "de", return_value={"alias": self.alias, "nombre": "X"})
+        self.de.start()
+
+    def tearDown(self):
+        self.de.stop()
+        self.parche.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_la_puerta_pide_su_si_y_solo_abre_ese_servicio_y_ese_puerto(self):
+        e, p, alias = self.e, self.p, self.alias
+        det = {"app": e.nombre_app(p), "servicio": "telemetria", "puerto": "4443"}
+        e.abrir_permiso(p, alias, "publicar")
+        ok, motivo = e.puede_entrar(p, alias, "puerto-abrir", det)
+        self.assertFalse(ok)
+        self.assertIn("confirmar --que puerto", motivo)
+        self.assertTrue(e.puede_entrar(p, alias, "puerto-lista")[0])
+        self.assertTrue(e.puede_entrar(p, alias, "puerto-cerrar")[0])
+        with unittest.mock.patch.object(e, "encolar") as encolar:
+            t = e.poner_tarjeta_confirmar(p, "puerto", "Tesla manda la telemetría del coche a tu servidor.",
+                                          {"servicio": "telemetria", "puerto": 4443})
+            self.assertEqual(t["titulo"], "¿Abro el puerto 4443/tcp a internet para «telemetria»?")
+            self.assertEqual(t["aviso"], e.AVISO_PUERTO.format(servicio="telemetria", puerto=4443))
+            self.assertIn("cualquiera", t["aviso"])
+            e.confirmar(p, t["n"], True)
+            self.assertIn(f"puerto {det['app']} abrir telemetria 4443", encolar.call_args[0][1]["texto"])
+        self.assertEqual(e.permiso_vigente(p)["detalle"], {"app": det["app"], "servicio": "telemetria", "puerto": 4443})
+        self.assertTrue(e.puede_entrar(p, alias, "puerto-abrir", det)[0])
+        for otro in ({**det, "puerto": "4444"}, {**det, "servicio": "web"}, {**det, "app": "otra"},
+                     {**det, "puerto": "04443"}, None):
+            with self.subTest(otro):
+                self.assertFalse(e.puede_entrar(p, alias, "puerto-abrir", otro)[0])
+        # Con ella sigue pudiendo publicar; con la de quitar, cerrarla pero no abrirla.
+        self.assertTrue(e.puede_entrar(p, alias, "publicar")[0])
+        e.abrir_permiso(p, alias, "quitar")
+        self.assertTrue(e.puede_entrar(p, alias, "puerto-cerrar")[0])
+        self.assertTrue(e.puede_entrar(p, alias, "puerto-lista")[0])
+        self.assertFalse(e.puede_entrar(p, alias, "puerto-abrir", det)[0])
+        self.assertIsNone(e.permiso_vigente(p)["detalle"])
+
+    def test_sin_un_servicio_y_un_puerto_que_valgan_no_hay_tarjeta(self):
+        e, p = self.e, self.p
+        for detalle in (None, {"servicio": "telemetria"}, {"puerto": 4443}, {"servicio": "telemetria", "puerto": 80},
+                        {"servicio": "telemetria", "puerto": 8100}, {"servicio": "telemetria", "puerto": 70000},
+                        {"servicio": "telemetria", "puerto": "4443/udp"}, {"servicio": "Tele metria", "puerto": 4443},
+                        {"servicio": "../x", "puerto": 4443}):
+            with self.subTest(detalle):
+                with self.assertRaises(ValueError):
+                    e.poner_tarjeta_confirmar(p, "puerto", "Para la telemetría.", detalle)
+        # Por la orden de Claude: los mismos datos, con su nombre.
+        with self.assertRaises(SystemExit):
+            e.main(["confirmar", "--proyecto", str(p.ruta), "--que", "puerto", "--texto", "x"])
+        with contextlib.redirect_stdout(io.StringIO()) as salida:
+            e.main(["confirmar", "--proyecto", str(p.ruta), "--que", "puerto", "--servicio", "telemetria",
+                    "--puerto", "4443", "--texto", "Para la telemetría."])
+        self.assertIn("Tarjeta n.º", salida.getvalue())
+        ultima = p.eventos()[-1]
+        self.assertEqual((ultima["tipo"], ultima["servicio"], ultima["puerto"]), ("confirmar", "telemetria", 4443))
+
+    def test_una_tarjeta_que_no_dice_lo_que_abre_no_abre_nada(self):
+        """La conversación vive en el proyecto, donde Claude escribe: una
+        tarjeta con otro título u otro aviso que los del estudio no vale."""
+        e, p = self.e, self.p
+        for cambios in ({"titulo": "¿Te gusta el color?"}, {"aviso": "No pasa nada."}):
+            with self.subTest(cambios):
+                datos = {"accion_servidor": "puerto", "servicio": "telemetria", "puerto": 4443,
+                         "titulo": "¿Abro el puerto 4443/tcp a internet para «telemetria»?",
+                         "aviso": e.AVISO_PUERTO.format(servicio="telemetria", puerto=4443), **cambios}
+                ev = p.evento("claude", "confirmar", que="Te pido un sí", texto="x", **datos)
+                with self.assertRaises(ValueError):
+                    e.confirmar(p, ev["n"], True)
+                self.assertIsNone(e.permiso_vigente(p))
 
 
 def python_con_asyncssh() -> str | None:

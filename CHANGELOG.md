@@ -1,5 +1,50 @@
 # Cambios del kit estudio
 
+## 0.19 — 2026-12-09
+
+### Qué tienes que hacer
+
+- Actualizar el estudio desde el hub (pantalla Estudio, «Preparar con
+  Claude»), o reiniciarlo si ya tienes la versión nueva
+  (`systemctl --user restart estudio`).
+- Si tu app ya está publicada, nada más: la próxima vez que Claude publique
+  sube las órdenes nuevas a tu servidor solo. Si su `compose.yaml` monta
+  algo de fuera de la carpeta del proyecto, o su `.env` es un enlace, esa
+  publicación lo dirá y no la levantará (abajo).
+
+### Nuevo
+
+- **Una puerta pública para un servicio, decidida por ti.** Algunos
+  servicios tienen que recibir conexiones de internet directamente, con su
+  propio certificado (por ejemplo, el que recibe la telemetría de un coche),
+  y no pueden ir detrás de Caddy. Ahora Claude te lo puede proponer con una
+  tarjeta: «¿Abro el puerto N/tcp a internet para «servicio»?», con un aviso
+  del estudio que dice qué queda abierto y cómo se cierra. Sólo con tu «Sí,
+  ábrela» se abre, y sólo ese servicio en ese puerto.
+- **Ese servicio va con condiciones duras**, o no se levanta: una imagen
+  fijada (nunca `latest`), sin root, sin poder cambiar sus archivos, sin
+  permisos de sistema y con sus certificados en sólo lectura. El servidor le
+  pone además poca memoria (128 MB) y un cuarto de CPU.
+- **Se cierra cuando quieras**: pídeselo a Claude en el chat, o quita la app
+  del servidor. «Mirar» tu servidor enseña las puertas abiertas.
+- Si tu proveedor tiene un cortafuegos en su panel, Claude te dirá que abras
+  allí ese puerto: desde el servidor no se llega.
+
+### Qué cambia en lo que ya usabas
+
+- 🔴 **Un `compose.yaml` que monte algo de fuera de la carpeta del proyecto
+  ya no se levanta.** Antes se aceptaba lo que estuviera en la carpeta de la
+  app en el servidor, que también guarda su repositorio, su puerto y su
+  puerta pública; un contenedor que la montara podía cambiarlos. Ahora sólo
+  vale lo que está dentro del proyecto (`./datos`, por ejemplo) o un volumen
+  con nombre. Si te pasa, el servidor dice qué montaje es; Claude lo arregla.
+- **Un `.env` o un `.env.ejemplo` que sea un enlace a otro archivo se
+  rechaza**: el servidor escribía a través de él. Tienen que ser archivos de
+  verdad (el `.env` ni siquiera va en el repositorio).
+- **Si tienes el hub y activaste los informes de fallos, el estudio también
+  manda los suyos**: Claude que no arranca, un fallo en un turno y un corte
+  por silencio. Nunca lo que escribes ni lo que contesta Claude.
+
 ## 0.18 — 2026-12-09
 
 ### Qué tienes que hacer
