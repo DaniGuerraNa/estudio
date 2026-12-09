@@ -27,6 +27,11 @@ Lo que no deja pasar, cada cosa con su motivo en llano:
 - montar para escribir la carpeta entera de la app o una que contiene el
   origen de otro montaje, y un origen que es (o pasa por) un enlace (C-0553):
   Docker resuelve los enlaces al montar, no al revisar;
+- en el compose ORIGINAL (`--original`, leído con yaml): `include`,
+  `extends`, `label_file` y un `env_file` que no sea `.env`, que `config` ya
+  resolvió y no dejan rastro en lo resuelto (tercera revisión);
+- redes y `build`, por lista de ADMITIDOS: sólo su red y la del proxy, tal
+  cual; del build, sólo las claves de `CLAVES_DE_BUILD` y sin caché local;
 - lo que da el servidor por otras claves (revisión de seguridad de la 0.19,
   y lo que se vio llegar en `docker compose config` 5.0): el socket de Docker
   (`use_api_socket`), un programa del servidor (`provider`), la red del
@@ -73,6 +78,94 @@ REDES_DE_BUILD = {"", "default", "none"}
 #: en internet, así que si algo sale mal, que tenga poco con qué hacer daño.
 LIMITES_PUBLICO = {"mem_limit": "128m", "cpus": 0.25, "pids_limit": 64, "read_only": True,
                    "cap_drop": ["ALL"], "security_opt": ["no-new-privileges:true"]}
+
+
+#: Las claves de `build` que se admiten; cualquier otra se rechaza (tercera
+#: revisión de la 0.19): cada una nueva de compose era otra puerta.
+CLAVES_DE_BUILD = {"context", "dockerfile", "dockerfile_inline", "args", "target", "labels", "cache_from",
+                   "cache_to", "platforms", "pull", "no_cache", "tags"}
+#: Lo que se admite de una red en el compose resuelto: su nombre y un `ipam`
+#: vacío, que es lo que `config` pone siempre a la suya.
+CLAVES_DE_RED = {"name", "ipam"}
+#: Lo que `config` ya resolvió y no deja rastro: se busca en el original.
+PROHIBIDAS_EN_EL_ORIGINAL = ("include", "extends", "label_file")
+
+
+def revisar_original(ruta: str) -> list[str]:
+    """El compose tal como lo escribió Claude, leído con yaml (anclas y
+    escapes resueltos), clave por clave a cualquier profundidad. `config`
+    ya ha metido en lo resuelto lo que traían `include`, `extends`,
+    `label_file` y `env_file`, y desde ahí no se puede saber de dónde vino."""
+    try:
+        import yaml
+    except ImportError:
+        return ["falta python3-yaml en el servidor, y sin él no se puede revisar el compose: "
+                "`instalar docker` lo pone (o apt install python3-yaml)"]
+    try:
+        fd = os.open(ruta, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                return ["el compose no es un archivo normal"]
+            datos = yaml.safe_load(f.read(2_000_000))
+    except (OSError, yaml.YAMLError) as exc:
+        return [f"no se pudo leer el compose original ({exc.__class__.__name__})"]
+    errores: list[str] = []
+
+    def env_file_admitido(valor) -> bool:
+        if isinstance(valor, list) and len(valor) == 1:
+            valor = valor[0]
+        if isinstance(valor, dict):
+            return set(valor) <= {"path", "required"} and valor.get("path") == ".env"
+        return valor == ".env"
+
+    def recorrer(nodo, camino: str) -> None:
+        if isinstance(nodo, dict):
+            for clave, valor in nodo.items():
+                aqui = f"{camino}.{clave}" if camino else str(clave)
+                if clave in PROHIBIDAS_EN_EL_ORIGINAL:
+                    errores.append(f"`{aqui}`: trae algo de otro archivo; todo va en el compose.yaml de la app")
+                elif clave == "env_file" and not env_file_admitido(valor):
+                    errores.append(f"`{aqui}`: el único env_file es `.env`")
+                recorrer(valor, aqui)
+        elif isinstance(nodo, list):
+            for i, valor in enumerate(nodo):
+                recorrer(valor, f"{camino}[{i}]")
+
+    recorrer(datos, "")
+    return errores
+
+
+def _revisar_redes(config: dict, red: str | None, app: str | None, servicio_publico: str | None) -> list[str]:
+    """Lista de admitidos: arriba, sólo `default` (la suya, tal como la pone
+    `config`) y, si se le configuró, la del proxy como `external` con su
+    nombre. Los servicios, sólo esas, sin IP ni alias; el público, sólo la suya."""
+    errores: list[str] = []
+    redes = config.get("networks") or {}
+    if not isinstance(redes, dict):
+        return ["no se entienden las redes del compose"]
+    for nombre, n in redes.items():
+        n = n or {}
+        if nombre == "default" and isinstance(n, dict):
+            propio = f"estudio-{app}_default" if app else None
+            if set(n) - CLAVES_DE_RED or n.get("ipam") or (n.get("name") and n.get("name") != propio):
+                errores.append("red «default»: va tal cual, sin nombre, driver ni opciones")
+        elif red and isinstance(n, dict) and n == {"external": True, "name": red}:
+            continue
+        else:
+            errores.append(f"red «{nombre}»: la app sólo usa su red y, si va detrás de un proxy en contenedor, la de ése")
+    admitidas = {"default"} | ({k for k, n in redes.items() if red and n == {"external": True, "name": red}})
+    for nombre, s in (config.get("services") or {}).items():
+        if not isinstance(s, dict):
+            continue
+        suyas = s.get("networks")
+        pares = suyas.items() if isinstance(suyas, dict) else ((k, None) for k in suyas) if isinstance(suyas, list) else ()
+        for clave, opciones in pares:
+            if clave not in admitidas or (nombre == servicio_publico and clave != "default"):
+                errores.append(f"{nombre}: la red «{clave}» no es de esta app" + (" (el público, sólo la suya)"
+                                                                               if nombre == servicio_publico else ""))
+            elif opciones:
+                errores.append(f"{nombre}: en la red «{clave}», ni IP fija ni alias")
+    return errores
 
 
 def puerto_publico_valido(n: int) -> bool:
@@ -215,6 +308,14 @@ def _revisar_claves_del_servidor(nombre: str, s: dict) -> list[str]:
                 errores.append(f"{nombre}: `{gancho}` con `privileged` le da el servidor entero")
     construir = s.get("build")
     if isinstance(construir, dict):
+        for clave in sorted(set(construir) - CLAVES_DE_BUILD):
+            errores.append(f"{nombre}: `build.{clave}` no se admite aquí")
+        for clave in ("cache_from", "cache_to"):
+            valores = construir.get(clave) or []
+            for v in [valores] if isinstance(valores, str) else valores:
+                texto = str(v)
+                if "type=local" in texto or re.search(r"(^|,)\s*(src|dest)=", texto):
+                    errores.append(f"{nombre}: `build.{clave}: {texto}` lee o escribe en una carpeta del servidor")
         if str(construir.get("network") or "") not in REDES_DE_BUILD:
             errores.append(f"{nombre}: `build.network: {construir.get('network')}` deja al build llegar a lo de "
                            "este servidor (127.0.0.1 y otras apps); va la de siempre")
@@ -294,7 +395,7 @@ def _origenes(config: dict, carpeta: str) -> list[tuple[tuple, str, str, bool]]:
     return origenes
 
 
-def _revisar_montajes(config: dict, carpeta: str) -> list[str]:
+def _revisar_montajes(config: dict, carpeta: str, publico: str | None = None) -> list[str]:
     """Que ningún contenedor pueda cambiar un origen por un enlace (C-0553 y
     segunda revisión de la 0.19). Docker resuelve los enlaces al levantar y
     al reiniciar, no al revisar: si un contenedor escribe en una carpeta que
@@ -313,6 +414,12 @@ def _revisar_montajes(config: dict, carpeta: str) -> list[str]:
             errores.append(f"{quien}: usa {ruta}, y {enlace} es un enlace; todo lo que se monta o se lee, "
                            "archivos y carpetas de verdad")
     for clave, quien, ruta, escribe in origenes:
+        # certs/ sólo lo monta el público (y él, de sólo lectura): nadie más
+        # la monta, ni una carpeta que la contenga, ni para leer.
+        o = os.path.normpath(ruta)
+        if clave[0] in ("bind", "vol") and quien != publico and (o == certs or certs.startswith(o.rstrip("/") + "/")):
+            errores.append(f"{quien}: monta {o}, y ahí están los certificados (certs/): sólo los monta el servicio "
+                           "de la puerta pública")
         if not escribe:
             continue
         origen = os.path.normpath(ruta)
@@ -443,7 +550,8 @@ def revisar(config: dict, carpeta: str, puerto: int, red: str | None = None,
             elif publicado != str(puerto):
                 errores.append(f"{nombre}: publica el {publicado}, y el de esta app es el {puerto} "
                                "(\"127.0.0.1:${PUERTO}:…\")")
-    errores += _revisar_montajes(config, carpeta)
+    errores += _revisar_montajes(config, carpeta, servicio_publico)
+    errores += _revisar_redes(config, red, app, servicio_publico)
     # `$` en una ruta: `config` la deja como `$$` y `up -f -` la vuelve a
     # interpolar, así que se revisaba una y se montaba otra (reproducido con
     # Docker de verdad el 9-dic). Ninguna ruta lleva `$`.
@@ -455,9 +563,6 @@ def revisar(config: dict, carpeta: str, puerto: int, red: str | None = None,
         errores.append(f"{ruta}: una ruta con `$` no se puede revisar (compose la vuelve a leer); cámbiale el nombre")
     if config.get("models"):
         errores.append("`models` hace que el servidor descargue y corra modelos; una app no lo necesita aquí")
-    for nombre, n in (config.get("networks") or {}).items():
-        if isinstance(n, dict) and n.get("external") and (n.get("name") or nombre) != red:
-            errores.append(f"red «{n.get('name') or nombre}»: es de fuera de la app")
     # Las puertas de atrás: montan algo del servidor sin pasar por los
     # `volumes` del servicio (lo vio el revisor de C-0517).
     # Un volumen `external` es uno que ya existe en el servidor: si no es de
@@ -525,6 +630,7 @@ def main(argv=None) -> int:
     ap.add_argument("--cpus", default="0.5")
     ap.add_argument("--red")
     ap.add_argument("--publicos", help="el archivo de la puerta pública que ella decidió, si lo hay")
+    ap.add_argument("--original", required=True, help="el compose.yaml tal como está, para lo que `config` ya resolvió")
     a = ap.parse_args(argv)
     publico = None
     if a.publicos:
@@ -539,7 +645,7 @@ def main(argv=None) -> int:
     except (ValueError, OSError):
         print("✗ no se pudo leer el compose resuelto", file=sys.stderr)
         return 1
-    errores = revisar(config, a.carpeta, a.puerto, a.red, publico, a.app)
+    errores = revisar_original(a.original) + revisar(config, a.carpeta, a.puerto, a.red, publico, a.app)
     if errores:
         for e in errores:
             print(f"✗ {e}", file=sys.stderr)

@@ -15,6 +15,7 @@ validar_app "$app"
 [[ -z "$borrar" || "$borrar" == --borrar-datos ]] || { mal "opción desconocida: $borrar"; exit 2; }
 d=$(carpeta_app "$app")
 [[ -d "$d" ]] || { mal "no hay ninguna app «$app» en este servidor"; exit 1; }
+tomar_cerrojo "$d" "$app"
 
 if command -v docker >/dev/null; then
   if [[ -n "$borrar" ]]; then

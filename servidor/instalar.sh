@@ -116,7 +116,17 @@ ocupado() {  # quién escucha en un puerto, o nada
 
 case "$pieza" in
   docker)
+    # El revisor del compose lee el original con yaml (python3-yaml): Ubuntu
+    # y Debian lo traen con cloud-init; si falta, va con Docker.
+    poner_yaml() {
+      python3 -c 'import yaml' 2>/dev/null && return 0
+      preparar_apt
+      "${APT[@]}" install -y python3-yaml
+      python3 -c 'import yaml' 2>/dev/null || { mal "no se pudo instalar python3-yaml: sin él no se revisa ningún compose"; exit 1; }
+      bien "python3-yaml instalado (para revisar los compose)"
+    }
     if docker compose version >/dev/null 2>&1; then
+      poner_yaml
       bien "Docker y compose ya están: $(docker --version)"; exit 0
     fi
     if command -v docker >/dev/null && ! es_del_kit docker; then
@@ -142,6 +152,7 @@ case "$pieza" in
       "${APT[@]}" install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
     fi
     systemctl enable --now docker >/dev/null 2>&1 || true
+    poner_yaml
     docker compose version >/dev/null && bien "Docker instalado: $(docker --version)" ;;
 
   caddy)

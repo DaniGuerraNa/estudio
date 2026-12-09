@@ -29,6 +29,9 @@ validar_app "$app"
 d=$(carpeta_app "$app")
 [[ -d "$d" ]] || { mal "la app «$app» no está preparada en este servidor"; exit 1; }
 archivo="$d/puertos-publicos"
+# Lo que cambia algo, dentro del cerrojo de la app (comun.sh): un push no
+# puede cambiar app/ entre lo que se comprueba aquí y lo que se escribe.
+[[ "$sub" == lista ]] || tomar_cerrojo "$d" "$app"
 
 # La que tiene ahora, o nada. Un enlace o algo raro no se lee ni se pisa.
 actual() {
@@ -159,7 +162,8 @@ case "$sub" in
     # 🔴 Antes de nada: ningún enlace ni nada raro donde se va a escribir o
     # leer. Root escribiría (y chown cambiaría) a través de un enlace que
     # llegó con el código.
-    for x in "$d/app" "$certs" "$ca_dir"; do
+    # Cada trozo de la ruta, bajo el cerrojo: ninguno es un enlace.
+    for x in "$d" "$d/app" "$certs" "$ca_dir"; do
       [[ ! -L "$x" ]] || { mal "$x es un enlace: no se toca"; exit 1; }
       [[ ! -e "$x" || -d "$x" ]] || { mal "$x no es una carpeta: no se toca"; exit 1; }
     done

@@ -32,6 +32,23 @@ compose_de() {
   return 1
 }
 
+# 🔴 El cerrojo de una app (tercera revisión de la 0.19): el gancho (checkout
+# y construir), construir.sh, puertos.sh (abrir, cerrar, certificado) y
+# quitar-app.sh no corren a la vez para la misma app. Sin él, un push podía
+# cambiar app/ entre lo que se comprueba y lo que se escribe. Lo hereda quien
+# lo llama (ESTUDIO_CERROJO_DE): construir.sh dentro del gancho no lo vuelve
+# a pedir, que se esperaría a sí mismo.
+tomar_cerrojo() {
+  local d="$1" app="$2"
+  [[ "${ESTUDIO_CERROJO_DE:-}" == "$app" ]] && return 0
+  [[ -d "$d" && ! -L "$d" ]] || { mal "la app «$app» no está preparada en este servidor"; exit 1; }
+  [[ ! -L "$d/.cerrojo" ]] || { mal "$d/.cerrojo es un enlace: no se toca"; exit 1; }
+  command -v flock >/dev/null || { mal "falta flock en el servidor (util-linux)"; exit 1; }
+  exec 9>>"$d/.cerrojo"
+  flock 9
+  export ESTUDIO_CERROJO_DE="$app"
+}
+
 # Lo que se ve desde el hub con `estado`: una línea, sin secretos.
 apuntar_estado() {
   local d="$1"; shift

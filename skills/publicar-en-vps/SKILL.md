@@ -75,7 +75,16 @@ sobre ese alias **sin volver a preguntarle**. Su clic es su sí. `ssh`, `scp`,
        `label_file` y `dockerfile`, dentro del proyecto; sin `build.ssh` y
        sin `name:` en los volúmenes (el servidor les pone el suyo). Ninguna
        ruta con `$` en el nombre. Los volúmenes con nombre, sin `driver` (o
-       `local`) y sin `driver_opts`; `certs/` nunca se monta para escribir;
+       `local`) y sin `driver_opts`; `certs/` sólo la monta el servicio de
+       la puerta pública, de sólo lectura (nadie más, ni `./`);
+     - `env_file` sólo `.env`; nada de `include`, `extends` ni `label_file`
+       (todo en el compose.yaml); sin `networks:` propias (la suya basta);
+       del `build`, sólo `context`, `dockerfile`, `args`, `target`,
+       `labels`, `platforms`, `pull`, `no_cache`, `tags` y una caché que no
+       sea una carpeta (`type=registry` o `inline`);
+     - **en el repositorio, ningún enlace** (symlink), y ni `certs/` ni
+       `datos/`: van en el `.gitignore` (son del servidor; si llegan, no se
+       publica);
      - nada de `privileged`, `cap_add`, `devices`, `network_mode: host`, ni
        el socket de Docker. La memoria y la CPU las pone el servidor.
    - **`.env.ejemplo`**: cada clave que la app lee, con un valor de ejemplo

@@ -10,13 +10,13 @@ app="${1:-}"
 validar_app "$app"
 d=$(carpeta_app "$app")
 
-main=0
-while read -r _ nuevo ref; do
+main=0; viejo=""; nuevo_main=""
+while read -r antes nuevo ref; do
   if [[ "$ref" == refs/heads/main ]]; then
     if [[ "$nuevo" =~ ^0+$ ]]; then
       mal "se borró la rama main: la app sigue como estaba"
     else
-      main=1
+      main=1; viejo=$antes; nuevo_main=$nuevo
     fi
   fi
 done
@@ -25,15 +25,27 @@ if [[ "$main" == 0 ]]; then
   exit 0
 fi
 
-# 🔴 Los certificados se hacen en el servidor (puertos.sh certificado) y no
-# se suben nunca: si main trae alguno de esos archivos, `checkout -f` pisaría
-# la llave de aquí con la del repositorio. No se publica.
-subidos=$(git --git-dir="$d/repo.git" ls-tree -r --name-only main -- certs/ca.crt certs/servidor.crt certs/servidor.key 2>/dev/null || true)
-if [[ -n "$subidos" ]]; then
-  mal "el repositorio trae certificados ($(tr '\n' ' ' <<<"$subidos")): no se suben nunca, se hacen en el servidor. Quítalos (y añade certs/ al .gitignore); la app sigue como estaba"
+# Checkout y construir, dentro del cerrojo de la app: nada más la toca a la vez.
+tomar_cerrojo "$d" "$app"
+git_app() { git --git-dir="$d/repo.git" "$@"; }
+
+# 🔴 Antes del checkout (tercera revisión de la 0.19). Un enlace versionado
+# lo crea git en app/, y Docker lo seguiría al montar; `certs` y `datos` son
+# del servidor (sus certificados y sus datos), no del repositorio: git
+# borraría la carpeta no seguida al cambiar de una versión a otra (probado:
+# borró certs/servidor.key). Si llega algo así, main vuelve a donde estaba y
+# app/ no se toca.
+rechazar() {
+  mal "$1: no se publica. La app sigue como estaba; quítalo del repositorio y vuelve a publicar"
+  if [[ "$viejo" =~ ^0+$ ]]; then git_app update-ref -d refs/heads/main "$nuevo_main"
+  else git_app update-ref refs/heads/main "$viejo" "$nuevo_main"; fi
   exit 1
-fi
+}
+enlaces=$(git_app ls-tree -r "$nuevo_main" 2>/dev/null | awk '$1 == "120000" {sub(/^[^\t]*\t/, ""); print}' | head -5 || true)
+[[ -z "$enlaces" ]] || rechazar "el repositorio trae enlaces ($(tr '\n' ' ' <<<"$enlaces")), y el servidor no los sigue"
+suyos=$(git_app ls-tree --name-only "$nuevo_main" -- certs datos 2>/dev/null || true)
+[[ -z "$suyos" ]] || rechazar "el repositorio trae $(tr '\n' ' ' <<<"$suyos")(sus certificados y sus datos viven en el servidor; añade certs/ y datos/ al .gitignore)"
 # `checkout -f` y no un clon: el .env (fuera de git) se queda donde está.
-git --git-dir="$d/repo.git" --work-tree="$d/app" checkout -q -f main
+git_app --work-tree="$d/app" checkout -q -f main
 bien "código de main en $d/app ($(git --git-dir="$d/repo.git" rev-parse --short main))"
 bash "$KIT_SERVIDOR/construir.sh" "$app"

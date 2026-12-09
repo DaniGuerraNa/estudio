@@ -69,7 +69,7 @@ if args[:1] == ["compose"]:
             "build": {"context": carpeta},
             "ports": [{"host_ip": "127.0.0.1", "target": 8000, "published": os.environ["PUERTO"]}],
             "volumes": [{"type": "bind", "source": os.path.join(carpeta, "datos"), "target": "/datos"}]}},
-            "networks": {"default": {"name": "x_default"}}}))
+            "networks": {"default": {"name": args[args.index("-p") + 1] + "_default", "ipam": {}}}}))
         sys.exit(0)
     sys.exit(0)
 sys.exit(0)
@@ -237,9 +237,10 @@ class TestComposeQueSeLlevaLoDeOtro(unittest.TestCase):
                                   "con ../": {"x": f"{self.CARPETA}/../../otra/app"}}.items():
             with self.subTest(nombre):
                 self.assertTrue(self.errores(self.config(additional_contexts=contextos)), nombre)
-        dentro = {"assets": f"{self.CARPETA}/assets", "base": "docker-image://python:3.12-slim",
-                  "otro": "service:base", "remoto": "https://github.com/ella/tema.git"}
-        self.assertEqual(self.errores(self.config(additional_contexts=dentro)), [])
+        # Desde la tercera revisión, `build` va por lista de admitidos y
+        # `additional_contexts` no está: tampoco los de dentro.
+        dentro = {"assets": f"{self.CARPETA}/assets", "base": "docker-image://python:3.12-slim"}
+        self.assertTrue(self.errores(self.config(additional_contexts=dentro)))
 
 
 
@@ -316,10 +317,10 @@ class TestComposeQueLeeLoDeFuera(unittest.TestCase):
             with self.subTest(nombre):
                 self.assertTrue(self.errores(self.config(web)), nombre)
         self.assertTrue(self.errores({**self.config(), "include": ["/root/otro.yaml"]}))
-        bien = {"build": {"context": c, "network": "none"}, "oom_score_adj": 100,
-                "post_start": [{"command": ["true"]}]}
+        bien = {"build": {"context": c}, "oom_score_adj": 100, "post_start": [{"command": ["true"]}]}
         self.assertEqual(self.errores(self.config(bien)), [])
-        self.assertEqual(self.errores(self.config({"build": {"context": c, "network": "default"}})), [])
+        # `build.network` ya no está en la lista de admitidos (tercera revisión): ni `none`.
+        self.assertTrue(self.errores(self.config({"build": {"context": c, "network": "none"}})))
 
 
 class TestMontajesQueSeCambianPorUnEnlace(unittest.TestCase):
@@ -360,7 +361,8 @@ class TestMontajesQueSeCambianPorUnEnlace(unittest.TestCase):
 
     def test_la_carpeta_entera_de_la_app_no_se_monta_para_escribir(self):
         self.assertTrue(self.errores({"web": {"image": "x:1", "volumes": [self.bind(self.app, "/srv")]}}))
-        self.assertEqual(self.errores({"web": {"image": "x:1", "volumes": [self.bind(self.app, "/srv", ro=True)]}}), [])
+        # La entera, ni de sólo lectura: contiene certs/, que sólo monta el público.
+        self.assertTrue(self.errores({"web": {"image": "x:1", "volumes": [self.bind(self.app, "/srv", ro=True)]}}))
         self.assertEqual(self.errores({"web": {"image": "x:1", "volumes": [self.bind(self.app / "datos", "/d")]}}), [])
 
     def test_un_origen_que_es_o_pasa_por_un_enlace_no_se_monta(self):
@@ -484,7 +486,10 @@ class TestSegundaRevision(unittest.TestCase):
         for origen in (a / "certs", a / "certs" / "sub"):
             with self.subTest(str(origen)):
                 self.assertTrue(self.errores({"web": self.web(volumes=[self.bind(origen)])}))
-        self.assertEqual(self.errores({"web": self.web(volumes=[self.bind(a / "certs", ro=True)])}), [])
+        # De sólo lectura, sólo el público (tercera revisión).
+        self.assertTrue(self.errores({"web": self.web(volumes=[self.bind(a / "certs", ro=True)])}))
+        t = telemetria(str(a), 4443)
+        self.assertEqual(self.errores({"telemetria": t, "web": self.web()}, publico=("telemetria", 4443)), [])
 
     def test_el_publico_no_se_llama_web_ni_entra_en_la_red_del_proxy(self):
         t = telemetria(str(self.app), 4443)
@@ -504,6 +509,85 @@ class TestSegundaRevision(unittest.TestCase):
         t = telemetria(str(self.app), 4443, user="1000:1000", group_add=["1001", 1002])
         self.assertEqual(self.errores({"telemetria": t, "web": self.web()}, publico=("telemetria", 4443)), [])
 
+
+
+class TestTerceraRevision(unittest.TestCase):
+    """Listas de ADMITIDOS donde la segunda revisión aún prohibía caso a caso."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="estudio-revision3-"))
+        self.app = self.tmp / "app"
+        (self.app / "certs").mkdir(parents=True)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def web(self, **cambios):
+        w = {"image": "x:1", "ports": [{"host_ip": "127.0.0.1", "target": 8000, "published": "8100"}],
+             "networks": {"default": None}}
+        w.update(cambios)
+        return w
+
+    def errores(self, servicios, redes=None, red=None, publico=None):
+        c = {"services": servicios, "networks": redes if redes is not None else
+             {"default": {"name": "estudio-demo_default", "ipam": {}}}}
+        return revisar_compose.revisar(c, str(self.app), 8100, red, publico, app="demo")
+
+    def test_las_redes_solo_la_suya_y_la_del_proxy_tal_cual(self):
+        self.assertEqual(self.errores({"web": self.web()}), [])
+        proxy = {"default": {"name": "estudio-demo_default", "ipam": {}}, "web": {"external": True, "name": "web"}}
+        self.assertEqual(self.errores({"web": self.web(networks={"default": None, "web": None})}, proxy, red="web"), [])
+        malas = {
+            "otro nombre para la suya": {"default": {"name": "estudio-otra_default", "ipam": {}}},
+            "con driver": {"default": {"name": "estudio-demo_default", "driver": "macvlan", "ipam": {}}},
+            "con driver_opts": {"default": {"name": "estudio-demo_default", "driver_opts": {"parent": "eth0"}, "ipam": {}}},
+            "con ipam": {"default": {"name": "estudio-demo_default", "ipam": {"config": [{"subnet": "172.17.0.0/16"}]}}},
+            "attachable": {"default": {"name": "estudio-demo_default", "ipam": {}, "attachable": True}},
+            "una red más": {"default": {"name": "estudio-demo_default", "ipam": {}}, "interna": {"name": "estudio-demo_interna", "ipam": {}}},
+            "la del proxy sin proxy": proxy,
+            "otra de fuera": {"default": {"name": "estudio-demo_default", "ipam": {}}, "x": {"external": True, "name": "estudio-otra_default"}},
+        }
+        for nombre, redes in malas.items():
+            with self.subTest(nombre):
+                self.assertTrue(self.errores({"web": self.web()}, redes), nombre)
+        for nombre, en_servicio in {"una ip": {"default": {"ipv4_address": "172.18.0.9"}},
+                                     "alias": {"default": {"aliases": ["estudio-otra"]}},
+                                     "una que no está": {"otra": None}}.items():
+            with self.subTest(nombre):
+                self.assertTrue(self.errores({"web": self.web(networks=en_servicio)}), nombre)
+
+    def test_el_publico_solo_en_su_red(self):
+        t = telemetria(str(self.app), 4443, networks={"default": None})
+        proxy = {"default": {"name": "estudio-demo_default", "ipam": {}}, "web": {"external": True, "name": "web"}}
+        self.assertEqual(self.errores({"web": self.web(), "telemetria": t}, publico=("telemetria", 4443)), [])
+        t["networks"] = {"default": None, "web": None}
+        self.assertTrue(self.errores({"web": self.web(), "telemetria": t}, proxy, red="web", publico=("telemetria", 4443)))
+
+    def test_build_solo_con_sus_claves_y_sin_cache_local(self):
+        a = str(self.app)
+        bien = {"context": a, "dockerfile": "Dockerfile", "dockerfile_inline": None, "args": {"A": "1"}, "target": "prod",
+                "labels": {"x": "y"}, "cache_from": ["type=registry,ref=ghcr.io/ella/app:cache"],
+                "cache_to": ["type=inline"], "platforms": ["linux/amd64"], "pull": True, "no_cache": False,
+                "tags": ["app:1"]}
+        bien = {k: v for k, v in bien.items() if v is not None}
+        self.assertEqual(self.errores({"web": self.web(build=bien)}), [])
+        for nombre, cambios in {"secrets": {"secrets": ["s"]}, "extra_hosts": {"extra_hosts": ["x:1.2.3.4"]},
+                                "shm_size": {"shm_size": "2g"}, "isolation": {"isolation": "hyperv"},
+                                "ulimits": {"ulimits": {"nofile": 1}}, "additional_contexts": {"additional_contexts": {"x": a}},
+                                "cache_from local": {"cache_from": ["type=local,src=/root"]},
+                                "cache_to local": {"cache_to": ["type=local,dest=/srv/estudio/otra"]},
+                                "cache_from con src": {"cache_from": ["src=/root/cache"]},
+                                "cache_to con dest": {"cache_to": ["dest=/tmp/x"]}}.items():
+            with self.subTest(nombre):
+                self.assertTrue(self.errores({"web": self.web(build={"context": a, **cambios})}), nombre)
+
+    def test_solo_el_publico_monta_sus_certificados(self):
+        for origen in (self.app / "certs", self.app):
+            with self.subTest(str(origen)):
+                ro = {"type": "bind", "source": str(origen), "target": "/c", "read_only": True}
+                self.assertTrue(self.errores({"web": self.web(volumes=[ro])}))
+        t = telemetria(str(self.app), 4443, networks={"default": None})
+        self.assertEqual(self.errores({"web": self.web(), "telemetria": t}, publico=("telemetria", 4443)), [])
 
 def hay_docker_de_verdad() -> bool:
     if not shutil.which("docker"):
@@ -563,6 +647,41 @@ class TestConDockerDeVerdad(unittest.TestCase):
                          [(str(self.a / "datos"), "/d", False)])
         self.assertEqual(correr(["docker", "exec", f"estudio-{self.app}-web-1", "cat", "/d/LEEME"]).stdout,
                          "lo de la app\n")
+
+    def revisar_de_verdad(self, compose: str, otros: dict | None = None):
+        """`docker compose config` de verdad sobre archivos de verdad, y el
+        revisor como lo llama construir.sh: con el compose original."""
+        (self.a / "compose.yaml").write_text(compose)
+        (self.a / ".env").write_text("X=1\n")
+        for nombre, texto in (otros or {}).items():
+            (self.a / nombre).write_text(texto)
+        config = correr(["docker", "compose", "-p", f"estudio-{self.app}", "-f", str(self.a / "compose.yaml"),
+                         "config", "--format", "json"], {"PUERTO": "8100"})
+        self.assertEqual(config.returncode, 0, config.stderr)
+        return correr([sys.executable, str(SERVIDOR / "revisar_compose.py"), "--carpeta", str(self.a), "--puerto", "8100",
+                       "--app", self.app, "--original", str(self.a / "compose.yaml")], entrada=config.stdout)
+
+    def test_lo_que_config_ya_resolvio_se_mira_en_el_compose_original(self):
+        base = ('services:\n  web:\n    image: busybox:latest\n    ports: ["127.0.0.1:${PUERTO:-8000}:8000"]\n')
+        otro = {"otro.yaml": "services:\n  base:\n    image: busybox:latest\n", "etiquetas": "a=b\n"}
+        casos = {
+            "env_file de fuera": base + "    env_file: [/etc/hostname]\n",
+            "env_file con dos": base + "    env_file: [.env, .env]\n",
+            "env_file largo de fuera": base + "    env_file:\n      - path: /etc/hostname\n",
+            "include": "include: [otro.yaml]\n" + base,
+            "extends": base + "    extends: {file: otro.yaml, service: base}\n",
+            "label_file": base + "    label_file: etiquetas\n",
+            "con un ancla": "x-malo: &malo\n  env_file: /etc/hostname\n" + base + "    <<: *malo\n",
+        }
+        for nombre, compose in casos.items():
+            with self.subTest(nombre):
+                r = self.revisar_de_verdad(compose, otro)
+                self.assertNotEqual(r.returncode, 0, nombre)
+        for compose in (base + "    env_file: .env\n", base + "    env_file: [.env]\n",
+                        base + "    env_file:\n      - path: .env\n", base):
+            with self.subTest(compose):
+                r = self.revisar_de_verdad(compose)
+                self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_un_enlace_con_dolar_en_el_nombre_ya_no_se_monta(self):
         """Reproducido el 9-dic: se revisaba `datos$${X}` (no existe) y se
@@ -779,6 +898,25 @@ exit 0""",
         r = self.orden("instalar.sh", "docker")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("ya están", r.stdout)
+
+    def test_instalar_docker_pone_python3_yaml_si_falta(self):
+        """El revisor lee el compose original con yaml: Ubuntu y Debian lo
+        traen (cloud-init), y si no, `instalar docker` lo pone."""
+        (self.bin / "docker").write_text('#!/bin/sh\necho "Docker version 0-falso"\nexit 0\n')
+        (self.bin / "docker").chmod(0o755)
+        (self.bin / "python3").write_text(f'#!/bin/sh\ncase "$*" in *"import yaml"*) [ -f {self.tmp}/yaml ] || exit 1 ;; esac\n'
+                                          f'exec {sys.executable} "$@"\n')
+        (self.bin / "python3").chmod(0o755)
+        (self.bin / "apt-get").write_text(f'#!/bin/sh\necho "apt-get $*" >> {self.apt_log}\n'
+                                          f'case "$*" in *python3-yaml*) touch {self.tmp}/yaml ;; esac\nexit 0\n')
+        r = self.orden("instalar.sh", "docker")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("install -y python3-yaml", self.apt())
+        self.assertIn("python3-yaml instalado", r.stdout)
+        (self.tmp / "yaml").touch()
+        self.apt_log.unlink()
+        self.assertEqual(self.orden("instalar.sh", "docker").returncode, 0)
+        self.assertNotIn("python3-yaml", self.apt())
 
     def test_un_docker_suyo_sin_compose_no_se_toca(self):
         (self.bin / "docker").write_text('#!/bin/sh\n[ "$1" = compose ] && exit 1\necho "Docker version 1-suyo"\n')
@@ -1788,9 +1926,9 @@ class TestPuertaPublicaEnElCompose(unittest.TestCase):
         c = self.config()
         c["networks"] = {"default": {"name": "estudio-tesla_default"}, "web": {"external": True, "name": "web"}}
         c["services"]["telemetria"]["networks"] = {"default": None, "web": None}
-        self.assertTrue(revisar_compose.revisar(c, self.CARPETA, 8100, "web", ("telemetria", 4443)))
+        self.assertTrue(revisar_compose.revisar(c, self.CARPETA, 8100, "web", ("telemetria", 4443), app="tesla"))
         c["services"]["telemetria"]["networks"] = {"default": None}
-        self.assertEqual(revisar_compose.revisar(c, self.CARPETA, 8100, "web", ("telemetria", 4443)), [])
+        self.assertEqual(revisar_compose.revisar(c, self.CARPETA, 8100, "web", ("telemetria", 4443), app="tesla"), [])
         for cambios in ({"user": "1000:0"}, {"user": "1000:00"}, {"group_add": [0]}, {"group_add": ["root"]},
                         {"group_add": ["0"]}):
             with self.subTest(cambios):
@@ -2013,6 +2151,74 @@ class TestPuertas(ConRaiz):
                 r = subprocess.run(["bash", str(SERVIDOR / "puertos.sh"), "tesla", "certificado", *args],
                                    capture_output=True, text=True, timeout=10, env={**os.environ, **self.entorno})
                 self.assertEqual(r.returncode, 2)
+
+    def push(self, d, archivos: dict, enlaces: dict | None = None):
+        local = self.tmp / "local"
+        if not local.exists():
+            correr(["git", "init", "-q", "-b", "main", str(local)])
+        for nombre, texto in archivos.items():
+            (local / nombre).parent.mkdir(parents=True, exist_ok=True)
+            (local / nombre).write_text(texto)
+        for nombre, destino in (enlaces or {}).items():
+            (local / nombre).symlink_to(destino)
+        e = {"GIT_AUTHOR_NAME": "p", "GIT_AUTHOR_EMAIL": "p@x", "GIT_COMMITTER_NAME": "p", "GIT_COMMITTER_EMAIL": "p@x",
+             **self.entorno}
+        correr(["git", "-C", str(local), "add", "-A"], e)
+        correr(["git", "-C", str(local), "commit", "-q", "-m", "x"], e)
+        return correr(["git", "-C", str(local), "push", str(d / "repo.git"), "HEAD:main"], e)
+
+    def test_un_push_con_un_enlace_o_con_certs_o_datos_no_llega_a_app(self):
+        d = self.preparada("tesla")
+        r = self.push(d, {"LEEME.md": "uno\n"})
+        bueno = correr(["git", "--git-dir", str(d / "repo.git"), "rev-parse", "main"]).stdout.strip()
+        self.assertTrue((d / "app" / "LEEME.md").exists())
+        (d / "app" / "datos").mkdir()
+        (d / "app" / "datos" / "base.db").write_text("suya\n")
+        for nombre, (archivos, enlaces) in {"un enlace": ({}, {"atajo": str(d)}),
+                                            "un enlace dentro": ({}, {"sub/atajo": "../LEEME.md"}),
+                                            "certs": ({"certs/servidor.key": "del repo\n"}, {}),
+                                            "datos": ({"datos": "un archivo\n"}, {})}.items():
+            with self.subTest(nombre):
+                if nombre == "un enlace dentro":
+                    (self.tmp / "local" / "sub").mkdir(exist_ok=True)
+                r = self.push(d, archivos, enlaces)
+                self.assertIn("no se publica", r.stdout + r.stderr)
+                # Rechazado ANTES del checkout: app/ sigue como estaba y main vuelve atrás.
+                self.assertFalse((d / "app" / "atajo").exists() or (d / "app" / "atajo").is_symlink())
+                self.assertFalse((d / "app" / "sub").exists())
+                self.assertFalse((d / "app" / "certs" / "servidor.key").exists())
+                self.assertEqual((d / "app" / "datos" / "base.db").read_text(), "suya\n")
+                self.assertEqual(correr(["git", "--git-dir", str(d / "repo.git"), "rev-parse", "main"]).stdout.strip(), bueno)
+                # Lo quita del todo antes de la siguiente.
+                correr(["git", "-C", str(self.tmp / "local"), "reset", "-q", "--hard", bueno])
+
+    def test_un_cerrojo_por_app_y_nada_corre_a_la_vez(self):
+        import fcntl
+        d = self.preparada("tesla")
+        (d / "app" / "compose.yaml").write_text("services: {}\n")
+        ordenes = {"abrir": ["puertos.sh", "tesla", "abrir", "telemetria", str(self.n)],
+                   "certificado": ["puertos.sh", "tesla", "certificado", "--dominio", "t.ejemplo.com", "--uid", str(os.getuid())],
+                   "construir": ["construir.sh", "tesla"], "quitar": ["quitar-app.sh", "tesla"]}
+        for nombre, orden in ordenes.items():
+            with self.subTest(nombre):
+                with open(d / ".cerrojo", "a") as cerrojo:
+                    fcntl.flock(cerrojo, fcntl.LOCK_EX)
+                    p = subprocess.Popen(["bash", str(SERVIDOR / orden[0]), *orden[1:]], env={**os.environ, **self.entorno},
+                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL)
+                    time.sleep(1.5)
+                    self.assertIsNone(p.poll(), f"{nombre} no esperó al cerrojo")
+                p.communicate(timeout=60)
+        # Y el gancho, que hace checkout y construir dentro del mismo cerrojo.
+        with open(d / ".cerrojo", "a") as cerrojo:
+            fcntl.flock(cerrojo, fcntl.LOCK_EX)
+            p = subprocess.Popen(["bash", str(SERVIDOR / "post-receive"), "tesla"], env={**os.environ, **self.entorno},
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            p.stdin.write(b"0000000000000000000000000000000000000000 1111111111111111111111111111111111111111 refs/heads/main\n")
+            p.stdin.close()
+            time.sleep(1.5)
+            self.assertIsNone(p.poll(), "el gancho no esperó al cerrojo")
+        p.wait(timeout=60)
+        p.stdout.close(); p.stderr.close()
 
     def test_publicar_no_borra_los_certificados_y_no_deja_subirlos(self):
         if not shutil.which("openssl"):

@@ -76,6 +76,13 @@
   `certs/` nunca se monta para escribir; y el servicio con puerta pública no
   puede ser `web`, va con `user: "uid:gid"` (los dos, ninguno 0) y sus
   certificados no se le dan a un usuario de verdad del servidor.
+- **No se publica un repositorio con enlaces (symlinks) ni con `certs/` o
+  `datos/`** (van en el `.gitignore`: son del servidor), y publicar,
+  reconstruir, la puerta y quitar ya no corren a la vez para la misma app.
+  Del compose, sólo `.env` como `env_file`, sin `include`, `extends` ni
+  `label_file`, sólo su red (y la del proxy), y del `build` sólo sus claves
+  de siempre, sin caché en una carpeta. El servidor necesita python3-yaml
+  para revisarlo: Ubuntu y Debian lo traen, y si no, `instalar docker` lo pone.
 - **Si tienes el hub y activaste los informes de fallos, el estudio también
   manda los suyos**: Claude que no arranca, un fallo en un turno y un corte
   por silencio. Nunca lo que escribes ni lo que contesta Claude.
