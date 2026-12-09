@@ -64,6 +64,11 @@
   `gpus`), un cgroup o un runtime propios, quitarse el límite de memoria
   (`oom_kill_disable`, `oom_score_adj` negativo), ganchos privilegiados o un
   `include`.
+- **Se levanta exactamente lo que se revisó**: si el `compose.yaml` o el
+  `.env` cambian mientras se publica, no cuenta. Y ningún servicio puede
+  montar para escribir la carpeta entera del proyecto (`./`) ni una que
+  contenga lo que monta otro, ni montar algo que sea un enlace: los datos,
+  en `./datos`.
 - **Si tienes el hub y activaste los informes de fallos, el estudio también
   manda los suyos**: Claude que no arranca, un fallo en un turno y un corte
   por silencio. Nunca lo que escribes ni lo que contesta Claude.

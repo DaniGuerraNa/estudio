@@ -64,7 +64,9 @@ sobre ese alias **sin volver a preguntarle**. Su clic es su sí. `ssh`, `scp`,
      - su puerto se publica **sólo en 127.0.0.1**:
        `ports: ["127.0.0.1:${PUERTO:-8000}:8000"]` (Docker se salta el
        cortafuegos: un `8000:8000` la abriría a internet);
-     - los datos en un volumen con nombre o en `./datos`; **todo lo que se
+     - los datos en un volumen con nombre o en `./datos` (monta `./datos`,
+       nunca `./` para escribir, ni una carpeta que contenga lo que monta
+       otro servicio; y nada que sea un enlace); **todo lo que se
        monta, dentro de la carpeta del proyecto** (nada de `../`, rutas del
        servidor, volúmenes `external` de otra app ni `additional_contexts`
        de fuera: no se levanta);

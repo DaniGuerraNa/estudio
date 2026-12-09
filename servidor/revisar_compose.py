@@ -24,6 +24,9 @@ Lo que no deja pasar, cada cosa con su motivo en llano:
   un `build.additional_contexts` con una carpeta de fuera;
 - un volumen con `name:` de otro, un `env_file` o un `label_file` de fuera
   de la app, `build.ssh` y un `build.dockerfile` de fuera (C-0551);
+- montar para escribir la carpeta entera de la app o una que contiene el
+  origen de otro montaje, y un origen que es (o pasa por) un enlace (C-0553):
+  Docker resuelve los enlaces al montar, no al revisar;
 - lo que da el servidor por otras claves (revisión de seguridad de la 0.19,
   y lo que se vio llegar en `docker compose config` 5.0): el socket de Docker
   (`use_api_socket`), un programa del servidor (`provider`), la red del
@@ -219,6 +222,56 @@ def _revisar_claves_del_servidor(nombre: str, s: dict) -> list[str]:
     return errores
 
 
+def _enlace_en_el_camino(origen: str, carpeta: str) -> str | None:
+    """El primer trozo del camino de `origen`, desde la carpeta de la app
+    hacia abajo, que es un enlace (lstat), o None. Lo que aún no existe no es
+    un enlace: lo crea Docker, como carpeta de verdad."""
+    c = os.path.normpath(carpeta)
+    o = os.path.normpath(origen)
+    if o != c and not o.startswith(c.rstrip("/") + "/"):
+        return None          # de fuera: eso ya lo dice `dentro`
+    partes = [p for p in os.path.relpath(o, c).split(os.sep) if p not in ("", ".")]
+    ruta = c
+    for trozo in [""] + partes:
+        ruta = os.path.join(ruta, trozo) if trozo else ruta
+        try:
+            if stat.S_ISLNK(os.lstat(ruta).st_mode):
+                return ruta
+        except OSError:
+            return None
+    return None
+
+
+def _revisar_montajes(servicios: dict, carpeta: str) -> list[str]:
+    """Que ningún contenedor pueda cambiar el origen de un montaje por un
+    enlace (C-0553 del hub). Docker sigue los enlaces al montar: si un
+    contenedor escribe en una carpeta que contiene el origen de otro montaje,
+    puede cambiar ese origen por un enlace a <raíz>/<app>/ entre la revisión
+    y el `up`, y otro contenedor (root) escribiría allí."""
+    errores: list[str] = []
+    binds = []      # (servicio, origen normalizado, de escritura)
+    for nombre, s in servicios.items():
+        for v in (s.get("volumes") or []) if isinstance(s, dict) else []:
+            if isinstance(v, dict) and v.get("type") == "bind" and v.get("source"):
+                binds.append((nombre, os.path.normpath(str(v["source"])), v.get("read_only") is not True))
+    c = os.path.normpath(carpeta)
+    for i, (nombre, origen, escribe) in enumerate(binds):
+        enlace = _enlace_en_el_camino(origen, carpeta)
+        if enlace:
+            errores.append(f"{nombre}: monta {origen}, y {enlace} es un enlace; los montajes, carpetas de verdad")
+        if not escribe:
+            continue
+        if origen == c:
+            errores.append(f"{nombre}: monta la carpeta entera de la app para escribir; monta sólo la de sus datos "
+                           "(./datos), o la entera con `:ro`")
+        for j, (otro, suyo, _) in enumerate(binds):
+            if j != i and suyo.startswith(origen.rstrip("/") + "/"):
+                errores.append(f"{nombre}: monta {origen} para escribir, y esa carpeta contiene lo que monta "
+                               f"«{otro}» ({suyo}); sepáralas o móntala con `:ro`")
+                break
+    return errores
+
+
 def _contexto_local(valor: str) -> bool:
     """Si un contexto extra del build es una carpeta de este servidor. Una
     imagen (`docker-image://`), otro servicio (`service:`) o una dirección
@@ -327,6 +380,7 @@ def revisar(config: dict, carpeta: str, puerto: int, red: str | None = None,
             elif publicado != str(puerto):
                 errores.append(f"{nombre}: publica el {publicado}, y el de esta app es el {puerto} "
                                "(\"127.0.0.1:${PUERTO}:…\")")
+    errores += _revisar_montajes(servicios, carpeta)
     for nombre, n in (config.get("networks") or {}).items():
         if isinstance(n, dict) and n.get("external") and (n.get("name") or nombre) != red:
             errores.append(f"red «{n.get('name') or nombre}»: es de fuera de la app")

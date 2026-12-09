@@ -320,6 +320,59 @@ class TestComposeQueLeeLoDeFuera(unittest.TestCase):
         self.assertEqual(self.errores(self.config(bien)), [])
         self.assertEqual(self.errores(self.config({"build": {"context": c, "network": "default"}})), [])
 
+
+class TestMontajesQueSeCambianPorUnEnlace(unittest.TestCase):
+    """C-0553 del hub: Docker resuelve los enlaces al montar, no al revisar.
+    Un contenedor que escribe en una carpeta que contiene el origen de otro
+    montaje puede cambiar ese origen por un enlace entre la revisión y el
+    `up`; y un origen que ya es (o pasa por) un enlace no se monta."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="estudio-enlaces-"))
+        self.app = self.tmp / "app"
+        (self.app / "datos").mkdir(parents=True)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def bind(self, origen, destino, ro=False):
+        v = {"type": "bind", "source": str(origen), "target": destino}
+        if ro:
+            v["read_only"] = True
+        return v
+
+    def errores(self, servicios):
+        return revisar_compose.revisar({"services": servicios}, str(self.app), 8100, app="demo")
+
+    def test_nadie_escribe_en_una_carpeta_que_contiene_el_origen_de_otro_montaje(self):
+        servicios = {"web": {"image": "x:1", "volumes": [self.bind(self.app, "/srv")]},
+                     "base": {"image": "y:1", "volumes": [self.bind(self.app / "datos", "/datos")]}}
+        self.assertTrue(any("/srv" in e or "contiene" in e for e in self.errores(servicios)), self.errores(servicios))
+        # También dentro del mismo servicio, y con una carpeta de en medio.
+        (self.app / "todo" / "datos").mkdir(parents=True)
+        mismo = {"web": {"image": "x:1", "volumes": [self.bind(self.app / "todo", "/t"),
+                                                     self.bind(self.app / "todo" / "datos", "/d", ro=True)]}}
+        self.assertTrue(self.errores(mismo))
+        # De sólo lectura no puede cambiar nada: pasa.
+        servicios["web"]["volumes"] = [self.bind(self.tmp / "app" / "todo", "/srv", ro=True)]
+        self.assertEqual(self.errores(servicios), [])
+
+    def test_la_carpeta_entera_de_la_app_no_se_monta_para_escribir(self):
+        self.assertTrue(self.errores({"web": {"image": "x:1", "volumes": [self.bind(self.app, "/srv")]}}))
+        self.assertEqual(self.errores({"web": {"image": "x:1", "volumes": [self.bind(self.app, "/srv", ro=True)]}}), [])
+        self.assertEqual(self.errores({"web": {"image": "x:1", "volumes": [self.bind(self.app / "datos", "/d")]}}), [])
+
+    def test_un_origen_que_es_o_pasa_por_un_enlace_no_se_monta(self):
+        (self.app / "de-verdad").mkdir()
+        (self.app / "atajo").symlink_to(self.app / "de-verdad")      # se queda dentro, y aun así no
+        (self.app / "datos" / "base").symlink_to(self.app / "de-verdad")
+        for origen in (self.app / "atajo", self.app / "atajo" / "sub", self.app / "datos" / "base"):
+            with self.subTest(str(origen)):
+                e = self.errores({"web": {"image": "x:1", "volumes": [self.bind(origen, "/d", ro=True)]}})
+                self.assertTrue(any("enlace" in x for x in e), e)
+        # Uno que aún no existe (Docker lo crea) no es un enlace.
+        self.assertEqual(self.errores({"web": {"image": "x:1", "volumes": [self.bind(self.app / "nueva", "/n")]}}), [])
+
 class TestCortafuegos(ConRaiz):
     """`instalar cortafuegos` con `id`, `ufw`, `ss` y `sshd` falsos: lo que
     haría en un servidor de verdad se apunta en un registro y no se hace."""
@@ -1301,6 +1354,41 @@ class TestPrepararConstruirQuitar(ConRaiz):
         self.assertIn("privileged", r.stderr)
         self.assertIn("fallo", (d / "estado").read_text())
         self.assertFalse(any(" up " in f" {l} " for l in self.docker()))
+
+    def test_up_levanta_exactamente_lo_que_se_reviso_por_stdin_y_sin_dejarlo_en_un_archivo(self):
+        """C-0553 del hub: `up` leía otra vez compose.yaml y .env; si
+        cambiaban entre `config` y `up`, se levantaba lo que nadie revisó."""
+        d = self.preparada()
+        a = d / "app"
+        (a / "compose.yaml").write_text("services: {}\n")
+        (a / ".env").write_text("X=1\n")
+        puerto = (d / "puerto").read_text().strip()
+        revisado = {"services": {"web": {"image": "x:1", "environment": {"CLAVE": "valor-secreto-de-prueba"},
+                                         "ports": [{"host_ip": "127.0.0.1", "target": 8000, "published": puerto}]}}}
+        (a / "config-falsa.json").write_text(json.dumps(revisado))
+        stdin_up = self.tmp / "stdin-del-up"
+        (self.bin / "docker").write_text(DOCKER_FALSO.replace("@LOG@", repr(str(self.log))).replace(
+            'if args[:1] == ["compose"]:',
+            'if args[:1] == ["compose"] and "up" in args and "-" in args:\n'
+            f'    open({str(stdin_up)!r}, "w").write(sys.stdin.read()); sys.exit(0)\n'
+            'if args[:1] == ["compose"]:', 1))
+        app = AppContestando(int(puerto))
+        try:
+            r = self.orden("construir.sh", "demo")
+        finally:
+            app.parar()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        up = [l for l in self.docker() if " up " in f" {l} "][0]
+        self.assertIn("-f - ", up)
+        self.assertIn(f"--project-directory {a}", up)
+        self.assertIn("--env-file /dev/null", up)
+        self.assertIn("-p estudio-demo", up)
+        self.assertNotIn("compose.yaml", up)
+        self.assertEqual(json.loads(stdin_up.read_text()), revisado)
+        # El revisado lleva los valores del .env: no se queda en ningún archivo.
+        for f in d.rglob("*"):
+            if f.is_file() and f.name != "config-falsa.json":
+                self.assertNotIn(b"valor-secreto-de-prueba", f.read_bytes(), f)
 
     def test_una_app_que_no_contesta_no_se_da_por_publicada(self):
         d = self.preparada()

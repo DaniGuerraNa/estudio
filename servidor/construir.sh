@@ -49,7 +49,16 @@ publicos=""
 # Los montajes, sólo dentro de app/ (C-0549 del hub): su carpeta de arriba
 # guarda el repositorio, el puerto y la puerta pública, y un contenedor que
 # la montara podría cambiarlos.
-if ! limites=$(docker compose -p "estudio-$app" -f "$f" config --format json 2>>"$registro" \
+# 🔴 `up` levanta EXACTAMENTE lo revisado (C-0553 del hub): el compose
+# resuelto se queda en una variable y va por stdin al revisor y después a
+# `up -f -`. Si no, `up` volvía a leer compose.yaml y .env, y lo que
+# cambiara entre medias se levantaba sin revisar. Nunca en un archivo: lleva
+# los valores del .env dentro.
+if ! revisado=$(docker compose -p "estudio-$app" -f "$f" config --format json 2>>"$registro"); then
+  tail -n 5 "$registro" >&2
+  fallo "docker compose no entiende el compose.yaml (lo de arriba dice por qué)"
+fi
+if ! limites=$(printf '%s' "$revisado" \
      | python3 "$KIT_SERVIDOR/revisar_compose.py" --carpeta "$a" --puerto "$PUERTO" --app "$app" \
          --memoria "$MEMORIA" --cpus "$CPUS" ${red:+--red "$red"} ${publicos:+--publicos "$publicos"}); then
   fallo "el compose no se puede levantar así (lo de arriba dice por qué)"
@@ -64,8 +73,11 @@ else
 fi
 
 nota "construyendo y levantando (puede tardar unos minutos la primera vez)…"
-if ! docker compose -p "estudio-$app" -f "$f" -f "$d/limites.json" up -d --build --remove-orphans \
-     >>"$registro" 2>&1; then
+# --project-directory: las rutas relativas que queden se leen desde app/.
+# --env-file /dev/null: el revisado ya lleva sus valores, y el .env de app/
+# no puede cambiar nada (ni las variables COMPOSE_* de compose).
+if ! printf '%s' "$revisado" | docker compose -p "estudio-$app" --project-directory "$a" --env-file /dev/null \
+     -f - -f "$d/limites.json" up -d --build --remove-orphans >>"$registro" 2>&1; then
   tail -n 25 "$registro" >&2
   fallo "no se pudo levantar: lo de arriba es lo último que dijo Docker"
 fi
