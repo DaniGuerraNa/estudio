@@ -45,6 +45,12 @@
   `external` que no es de esta app) **ni uno cuyo build lea carpetas de fuera
   del proyecto** (`build.additional_contexts`). Los datos de tu app van en
   sus volúmenes o en `./datos`, como hasta ahora.
+- **Ni uno que lea del servidor por otras puertas**: un volumen con el nombre
+  de otro (`name:`), un `env_file` o un `label_file` de fuera del proyecto,
+  `build.ssh` (las llaves del servidor en la construcción) o un Dockerfile
+  de fuera. Y una tarjeta «¿Me das tu sí?» sólo vale si la puso el estudio:
+  si tenías una sin contestar de antes de actualizar, Claude te la vuelve a
+  poner.
 - **Si tienes el hub y activaste los informes de fallos, el estudio también
   manda los suyos**: Claude que no arranca, un fallo en un turno y un corte
   por silencio. Nunca lo que escribes ni lo que contesta Claude.

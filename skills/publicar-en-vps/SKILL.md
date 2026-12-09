@@ -69,7 +69,9 @@ sobre ese alias **sin volver a preguntarle**. Su clic es su sí. `ssh`, `scp`,
        servidor, volúmenes `external` de otra app ni `additional_contexts`
        de fuera: no se levanta);
      - el `.env` con `env_file: .env` (y ni `.env` ni `.env.ejemplo` pueden
-       ser enlaces a otro archivo: no se levanta);
+       ser enlaces a otro archivo: no se levanta). Todo `env_file`,
+       `label_file` y `dockerfile`, dentro del proyecto; sin `build.ssh` y
+       sin `name:` en los volúmenes (el servidor les pone el suyo);
      - nada de `privileged`, `cap_add`, `devices`, `network_mode: host`, ni
        el socket de Docker. La memoria y la CPU las pone el servidor.
    - **`.env.ejemplo`**: cada clave que la app lee, con un valor de ejemplo

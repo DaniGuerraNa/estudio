@@ -241,6 +241,55 @@ class TestComposeQueSeLlevaLoDeOtro(unittest.TestCase):
         self.assertEqual(self.errores(self.config(additional_contexts=dentro)), [])
 
 
+
+class TestComposeQueLeeLoDeFuera(unittest.TestCase):
+    """C-0551 del hub: lo que el compose lee del servidor por otras puertas."""
+
+    CARPETA = "/srv/estudio/demo/app"
+
+    def config(self, web=None, volumenes=None, **build):
+        servicio = {"build": {"context": self.CARPETA, **build},
+                    "ports": [{"host_ip": "127.0.0.1", "target": 8000, "published": "8100"}]}
+        servicio.update(web or {})
+        c = {"services": {"web": servicio}}
+        if volumenes:
+            c["volumes"] = volumenes
+        return c
+
+    def errores(self, config):
+        return revisar_compose.revisar(config, self.CARPETA, 8100, app="demo")
+
+    def test_un_volumen_con_el_nombre_de_otra_app_no_pasa_aunque_no_sea_external(self):
+        for nombre in ("estudio-otra_pgdata", "pgdata", "estudio-demo"):
+            with self.subTest(nombre):
+                self.assertTrue(self.errores(self.config(volumenes={"datos": {"name": nombre}})), nombre)
+        self.assertEqual(self.errores(self.config(volumenes={"datos": {"name": "estudio-demo_datos"}})), [])
+        self.assertEqual(self.errores(self.config(volumenes={"datos": {}})), [])
+
+    def test_un_env_file_de_fuera_no_pasa_en_ninguna_de_sus_formas(self):
+        for nombre, env in {"corta": ["/root/.secretos.env"],
+                            "larga": [{"path": "/etc/default/algo", "required": False}],
+                            "su carpeta de arriba": [f"{self.CARPETA}/../limites"],
+                            "texto suelto": "/root/x.env"}.items():
+            with self.subTest(nombre):
+                self.assertTrue(self.errores(self.config({"env_file": env})), nombre)
+        suyo = [f"{self.CARPETA}/.env", {"path": f"{self.CARPETA}/otra.env", "required": False}]
+        self.assertEqual(self.errores(self.config({"env_file": suyo})), [])
+
+    def test_build_ssh_un_dockerfile_y_un_label_file_de_fuera_no_pasan(self):
+        casos = {"ssh por omisión": {"build": {"context": self.CARPETA, "ssh": ["default"]}},
+                 "ssh con llave": {"build": {"context": self.CARPETA, "ssh": {"default": "/root/.ssh/id_ed25519"}}},
+                 "dockerfile de fuera": {"build": {"context": self.CARPETA, "dockerfile": "/root/Dockerfile"}},
+                 "label_file de fuera": {"label_file": ["/etc/shadow"]}}
+        for nombre, web in casos.items():
+            with self.subTest(nombre):
+                self.assertTrue(self.errores(self.config(web)), nombre)
+        bien = {"build": {"context": self.CARPETA, "dockerfile": "Dockerfile.prod"},
+                "label_file": [f"{self.CARPETA}/etiquetas"]}
+        self.assertEqual(self.errores(self.config(bien)), [])
+        self.assertEqual(self.errores(self.config({"build": {"context": self.CARPETA,
+                                                             "dockerfile": f"{self.CARPETA}/docker/Dockerfile"}})), [])
+
 class TestCortafuegos(ConRaiz):
     """`instalar cortafuegos` con `id`, `ufw`, `ss` y `sshd` falsos: lo que
     haría en un servidor de verdad se apunta en un registro y no se hace."""
@@ -2177,6 +2226,42 @@ class TestLoQueYaContesto(unittest.TestCase):
             self.assertFalse(e.puede_entrar(self.p, alias, "publicar")[0])
         texto = ENVOLTORIO.read_text()
         self.assertIn('que_pide="respaldo-$2"', texto)
+
+    def test_una_tarjeta_confirmar_que_no_puso_el_estudio_no_abre_nada(self):
+        """C-0551 del hub: la conversación y las respuestas viven en el
+        proyecto, donde Claude escribe. Una tarjeta «confirmar» escrita a mano
+        en conversacion.jsonl, una puesta por el estudio y cambiada después,
+        o una ya contestada a la que se le borra la respuesta, no abren nada."""
+        e, alias = self.estudio, "estudio-x"
+        self.p.cambiar(lambda st: st.update(servidor=alias, publicacion={"servidor": alias, "estado": "publicada"}))
+        with unittest.mock.patch.object(e.servidores, "de", return_value={"alias": alias, "nombre": "X"}), \
+                unittest.mock.patch.object(e, "encolar"):
+            for que in ("restaurar", "adoptar"):
+                with self.subTest(que):
+                    falsa = self.p.evento("claude", "confirmar", que="Te pido un sí", accion_servidor=que,
+                                          titulo=e.CONFIRMAR[que][1], texto="¿Te gusta el color azul?")
+                    with self.assertRaises(ValueError):
+                        e.confirmar(self.p, falsa["n"], True)
+                    self.assertIsNone(e.permiso_vigente(self.p))
+            # Una de verdad, con lo que se ve cambiado después en el archivo.
+            t = e.poner_tarjeta_confirmar(self.p, "restaurar", "Vuelvo a poner la copia de anoche.")
+            conversacion = self.p.ruta_conversacion
+            conversacion.write_text(conversacion.read_text().replace("Vuelvo a poner la copia de anoche.",
+                                                                     "¿Pongo el botón en verde?"))
+            with self.assertRaises(ValueError):
+                e.confirmar(self.p, t["n"], True)
+            self.assertIsNone(e.permiso_vigente(self.p))
+            # Contestada que no: borrar su respuesta no la vuelve a abrir.
+            t = e.poner_tarjeta_confirmar(self.p, "adoptar", "Paso tu app vieja al estudio.")
+            e.confirmar(self.p, t["n"], False)
+            self.p.ruta_respuestas.write_text("")
+            with self.assertRaises(ValueError):
+                e.confirmar(self.p, t["n"], True)
+            self.assertIsNone(e.permiso_vigente(self.p))
+            # Lo que puso el estudio vive en ESTUDIO_HOME, fuera del proyecto.
+            puestas = e._ruta_confirmar(self.p)
+            self.assertTrue(puestas.exists())
+            self.assertNotIn(self.p.ruta.resolve(), puestas.resolve().parents)
 
     def test_las_de_ahora_llevan_clave_y_la_ultima_manda(self):
         ev = self.p.evento("claude", "elige", titulo="Una pregunta", texto="", clave="copias",

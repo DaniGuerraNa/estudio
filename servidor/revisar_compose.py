@@ -21,7 +21,9 @@ Lo que no deja pasar, cada cosa con su motivo en llano:
 - un puerto publicado fuera de 127.0.0.1 o distinto del suyo;
 - una red de fuera que no sea la del proxy que se le configuró;
 - un volumen `external` que no es de esta app (los datos de otra, C-0550) y
-  un `build.additional_contexts` con una carpeta de fuera.
+  un `build.additional_contexts` con una carpeta de fuera;
+- un volumen con `name:` de otro, un `env_file` o un `label_file` de fuera
+  de la app, `build.ssh` y un `build.dockerfile` de fuera (C-0551).
 
 La excepción, una sola y decidida por ELLA (C-0549 del hub): la puerta
 pública de un servicio que termina su propio TLS y no puede ir detrás del
@@ -152,6 +154,16 @@ def _contexto_local(valor: str) -> bool:
     return not (re.match(r"^[a-z][a-z0-9+.-]*://", valor) or valor.startswith("service:"))
 
 
+def _rutas(valor) -> list[str]:
+    """Las rutas de `env_file` o `label_file`: un texto, una lista de textos
+    o, en la forma larga, de `{path: …}`."""
+    if isinstance(valor, (str, dict)):
+        valor = [valor]
+    if not isinstance(valor, list):
+        return []
+    return [str(v.get("path") or "") if isinstance(v, dict) else str(v) for v in valor]
+
+
 def revisar(config: dict, carpeta: str, puerto: int, red: str | None = None,
             publico: tuple[str, int] | None = None, app: str | None = None) -> list[str]:
     """Lo que está mal, una frase por cosa; vacío si se puede levantar.
@@ -198,6 +210,21 @@ def revisar(config: dict, carpeta: str, puerto: int, red: str | None = None,
         for clave, valor in pares:
             if _contexto_local(str(valor)) and not dentro(str(valor), carpeta):
                 errores.append(f"{nombre}: su build lee «{clave}» de {valor}, fuera de la carpeta de la app")
+        # Lo que root lee del servidor y le pasa al contenedor (C-0551 del
+        # hub): `env_file: /root/…` le metía en su entorno un archivo de root.
+        for clave in ("env_file", "label_file"):
+            for ruta in _rutas(s.get(clave)):
+                if not ruta or not dentro(ruta, carpeta):
+                    errores.append(f"{nombre}: `{clave}` lee {ruta or '?'}, fuera de la carpeta de la app")
+        if isinstance(construir, dict):
+            if construir.get("ssh"):
+                errores.append(f"{nombre}: `build.ssh` le pasa al build el acceso SSH del servidor (sus llaves); "
+                               "una app no lo necesita")
+            dockerfile = construir.get("dockerfile")
+            if dockerfile:
+                ruta = dockerfile if os.path.isabs(str(dockerfile)) else os.path.join(str(contexto or carpeta), str(dockerfile))
+                if not dentro(ruta, carpeta):
+                    errores.append(f"{nombre}: su Dockerfile ({dockerfile}) está fuera de la carpeta de la app")
         for v in s.get("volumes") or []:
             if not isinstance(v, dict):
                 continue
@@ -234,7 +261,10 @@ def revisar(config: dict, carpeta: str, puerto: int, red: str | None = None,
     # otra (C-0550 del hub).
     propios = f"estudio-{app}_" if app else None
     for nombre, v in (config.get("volumes") or {}).items():
-        if isinstance(v, dict) and v.get("external"):
+        # Uno que no es `external` pero lleva `name:` también reutiliza el que
+        # ya exista con ese nombre (C-0551 del hub). Sin `name`, compose le
+        # pone `estudio-<app>_<nombre>`: suyo.
+        if isinstance(v, dict) and (v.get("external") or v.get("name")):
             real = str(v.get("name") or nombre)
             if not propios or not real.startswith(propios):
                 errores.append(f"volumen «{real}»: es de fuera de esta app (otra app o el servidor); "

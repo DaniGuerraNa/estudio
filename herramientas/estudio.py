@@ -2311,6 +2311,20 @@ def abrir_permiso(p: Proyecto, alias: str, que: str, detalle: dict | None = None
     return permiso
 
 
+def _ruta_confirmar(p: Proyecto) -> Path | None:
+    """🔴 Las tarjetas «confirmar» que puso el estudio (C-0551 del hub). Junto
+    al permiso, en SU carpeta y no en el proyecto: conversacion.jsonl y
+    respuestas.jsonl están en el proyecto, donde Claude escribe, y una tarjeta
+    escrita a mano allí abriría un permiso con su clic a otra cosa."""
+    pid = pid_de(p)
+    return home() / "confirmar" / f"{pid}.json" if pid and ID_VALIDO.match(pid) else None
+
+
+#: Lo que ella ve de una tarjeta «confirmar» y lo que abre: se apunta tal
+#: cual al ponerla, y su sí sólo vale si el evento sigue diciendo lo mismo.
+LO_QUE_VE = ("accion_servidor", "titulo", "texto", "aviso", "servicio", "puerto")
+
+
 def cerrar_permiso(p: Proyecto) -> bool:
     ruta = _ruta_permiso(p)
     if ruta is None or not ruta.exists():
@@ -2768,34 +2782,54 @@ def poner_tarjeta_confirmar(p: Proyecto, que: str, texto: str, detalle: dict | N
     texto = (texto or "").strip()[:600]
     if not texto:
         raise ValueError("--texto: qué vas a hacer y por qué, en llano")
-    return p.evento("claude", "confirmar", que="Te pido un sí", accion_servidor=que, titulo=titulo, texto=texto, **extra)
+    ruta = _ruta_confirmar(p)
+    if ruta is None:
+        raise ValueError("Este proyecto no está registrado en el estudio")
+    # El evento y su apunte, bajo el mismo cerrojo: el n es el de esta tarjeta.
+    with p.cerrojo():
+        ev = p.evento("claude", "confirmar", que="Te pido un sí", accion_servidor=que, titulo=titulo, texto=texto,
+                      **extra)
+        puestas = leer_json(ruta, {})
+        puestas = puestas if isinstance(puestas, dict) else {}
+        puestas[str(ev["n"])] = {k: ev.get(k) for k in LO_QUE_VE}
+        ruta.parent.mkdir(parents=True, exist_ok=True)
+        escribir_atomico(ruta, json.dumps(puestas, ensure_ascii=False, indent=2) + "\n")
+    return ev
 
 
 def confirmar(p: Proyecto, n: int, si: bool) -> dict:
     """Su sí (o su no) en la tarjeta «confirmar»: con el sí se abre el permiso
     de ESO en su servidor, como «Publicar» abre el de publicar."""
-    original = next((x for x in p.eventos(n - 1) if x["n"] == n), None) if n else None
-    if not original or original.get("tipo") != "confirmar" or original.get("accion_servidor") not in CONFIRMAR:
-        raise ValueError("Esa tarjeta no existe")
-    if n in resolucion(p.eventos(), p.respuestas())[1]:
-        raise ValueError("Esa ya la contestaste")
-    que = original["accion_servidor"]
-    detalle = None
-    if que == "puerto":
-        # 🔴 La conversación vive en el proyecto, donde Claude escribe: una
-        # tarjeta que no dice con las palabras del estudio lo que se abre no
-        # abre nada. Lo que ella vio es lo que se abre.
-        try:
-            servicio, puerto = validar_puerta(original.get("servicio"), original.get("puerto"))
-        except ValueError:
-            raise ValueError("Esa tarjeta no existe") from None
-        if (original.get("titulo"), original.get("aviso")) != _textos_puerta(servicio, puerto):
+    ruta = _ruta_confirmar(p)
+    with p.cerrojo():
+        original = next((x for x in p.eventos(n - 1) if x["n"] == n), None) if n else None
+        puestas = leer_json(ruta, {}) if ruta else {}
+        puesta = puestas.get(str(n)) if isinstance(puestas, dict) else None
+        # 🔴 Sólo una que puso el estudio (C-0551 del hub), y diciendo todavía
+        # lo mismo que cuando la puso: lo que ella ve es lo que se abre. Una
+        # escrita o cambiada a mano en conversacion.jsonl no abre nada.
+        if (not original or original.get("tipo") != "confirmar" or not isinstance(puesta, dict)
+                or puesta.get("accion_servidor") not in CONFIRMAR
+                or {k: original.get(k) for k in LO_QUE_VE} != {k: puesta.get(k) for k in LO_QUE_VE}):
             raise ValueError("Esa tarjeta no existe")
-        detalle = {"app": nombre_app(p), "servicio": servicio, "puerto": puerto}
-    alias = _alias_publicado(p)
-    if si and not alias:
-        raise ValueError("Tu app ya no tiene servidor")
-    anadir_respuesta(p, {"tarjeta": n, "accion": "elige", "texto": "sí" if si else "no"})
+        # Contestada se apunta allí también: borrar su respuesta del proyecto
+        # no la vuelve a abrir.
+        if puesta.get("contestada") or n in resolucion(p.eventos(), p.respuestas())[1]:
+            raise ValueError("Esa ya la contestaste")
+        que = puesta["accion_servidor"]
+        detalle = None
+        if que == "puerto":
+            try:
+                servicio, puerto = validar_puerta(puesta.get("servicio"), puesta.get("puerto"))
+            except ValueError:
+                raise ValueError("Esa tarjeta no existe") from None
+            detalle = {"app": nombre_app(p), "servicio": servicio, "puerto": puerto}
+        alias = _alias_publicado(p)
+        if si and not alias:
+            raise ValueError("Tu app ya no tiene servidor")
+        puesta["contestada"] = "sí" if si else "no"
+        escribir_atomico(ruta, json.dumps(puestas, ensure_ascii=False, indent=2) + "\n")
+        anadir_respuesta(p, {"tarjeta": n, "accion": "elige", "texto": "sí" if si else "no"})
     if not si:
         ev = p.evento("tu", "texto", texto="No, déjalo así")
         encolar(p, {"id": ev["n"], "texto": f"[El estudio: a «{original.get('texto', '')}» dijo que NO. No lo hagas; "
