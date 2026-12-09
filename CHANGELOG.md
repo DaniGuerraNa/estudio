@@ -1,5 +1,27 @@
 # Cambios del kit estudio
 
+## 0.18 — 2026-12-09
+
+### Qué tienes que hacer
+
+- Actualizar el estudio desde el hub (pantalla Estudio, «Preparar con
+  Claude»), o reiniciarlo si ya tienes la versión nueva
+  (`systemctl --user restart estudio`).
+
+### Qué cambia en lo que ya usabas
+
+- **Se acabó el «No se pudo arrancar Claude (No such file or directory)»
+  cada pocos mensajes.** Pasaba cuando Claude Code se estaba actualizando
+  justo al empezar un turno: mientras se actualiza, su archivo no está. Ahora:
+  - los turnos del estudio ya no actualizan Claude por su cuenta (se sigue
+    actualizando cuando lo abres en la terminal);
+  - si al empezar un turno no está, el chat dice «Esperando a Claude, que se
+    está actualizando» y lo espera hasta 2 minutos en vez de cortar;
+  - si se instaló en otro sitio (por ejemplo, pasó de npm al instalador
+    propio), usa el que encuentre.
+- Si aun así no arranca, el aviso dice qué ruta buscó y cuánto esperó.
+  Tu mensaje sigue sin perderse: «Retomar» lo vuelve a mandar.
+
 ## 0.17 — 2026-12-08
 
 ### Qué tienes que hacer

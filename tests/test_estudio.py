@@ -13,6 +13,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import urllib.error
@@ -329,6 +330,13 @@ class TestTurnos(ConServidor):
         self.esperar_fin_de_turno(2)
         self.assertIsNone(self.srv.llamadas()[1]["autocompact"])
 
+    def test_los_turnos_no_actualizan_claude_por_su_cuenta(self):
+        # Una actualización a mitad de la conversación quita el archivo de
+        # claude justo cuando arranca el turno siguiente (C-0547 del hub).
+        self.mandar("uno")
+        self.esperar_fin_de_turno(1)
+        self.assertEqual(self.srv.llamadas()[0]["sin_autoactualizar"], "1")
+
     def test_sin_autocompactar_al_50_sugiere_una_vez(self):
         self.srv.post(self.api("ajustes"), {"autocompactar": False})
         # El falso deja la memoria al 31 %: se baja el umbral para no tener
@@ -482,14 +490,64 @@ class TestCortes(ConServidor):
         self.assertTrue(any("Lo paraste" in (x.get("texto") or "") for x in self.eventos()))
 
 
+def _bin_minimo() -> str:
+    """Un PATH con python3 y git y sin ningún `claude`: en una máquina puede
+    haber uno en /usr/bin (lo hay en la del dueño, y viejo)."""
+    d = Path(tempfile.mkdtemp(prefix="estudio-bin-"))
+    for nombre, ruta in (("python3", sys.executable), ("git", shutil.which("git"))):
+        if ruta:
+            os.symlink(ruta, d / nombre)
+    return str(d)
+
+
+#: Sin otro `claude` a mano: ni en el PATH ni en ~/.local/bin, que el estudio
+#: pone delante. Así la prueba no encuentra el claude real de esta máquina.
+SIN_OTRO_CLAUDE = {"PATH": _bin_minimo(), "HOME": "/no/existe/home-estudio"}
+
+
 class TestSinClaude(ConServidor):
     CLAUDE = Path("/no/existe/claude")
+    EXTRA = {**SIN_OTRO_CLAUDE, "ESTUDIO_ESPERA_CLAUDE_S": "1"}
 
     def test_si_claude_no_arranca_el_mensaje_queda_para_retomar(self):
         self.mandar("mi mensaje importante")
         esperar(lambda: self.estado()["interrumpido"])
         self.assertIn("mi mensaje importante", self.proyecto.leer_estado()["interrumpido"]["texto"])
-        self.assertTrue(any("No se pudo arrancar Claude" in (x.get("texto") or "") for x in self.eventos()))
+        avisos = [x.get("texto") or "" for x in self.eventos()]
+        self.assertTrue(any("No se pudo arrancar Claude" in t and "/no/existe/claude" in t for t in avisos), avisos)
+
+
+class TestClaudeQueSeActualiza(ConServidor):
+    """C-0547 del hub. Al actualizarse, Claude Code quita su archivo un rato
+    (con npm, `install -g` reinstala la carpeta entera) y el turno que
+    arrancaba justo entonces moría con «No such file or directory». Ahora
+    espera a que vuelva, y si la ruta de la instalación ya no existe, usa el
+    `claude` del PATH."""
+    EXTRA = {**SIN_OTRO_CLAUDE, "ESTUDIO_ESPERA_CLAUDE_S": "20"}
+
+    def setUp(self):
+        self.carpeta_claude = Path(tempfile.mkdtemp(prefix="estudio-claude-"))
+        self.CLAUDE = self.carpeta_claude / "claude"  # aún no existe
+        super().setUp()
+
+    def test_si_claude_falta_un_momento_el_turno_espera_y_sigue(self):
+        threading.Timer(2.5, lambda: os.symlink(FALSO, self.CLAUDE)).start()
+        self.mandar("hola mientras se actualiza")
+        self.esperar_fin_de_turno()
+        self.assertFalse(self.estado()["interrumpido"])
+        textos = [e.get("texto", "") for e in self.eventos() if e["tipo"] == "texto" and e["quien"] == "claude"]
+        self.assertTrue(any("Listo" in t for t in textos), textos)
+
+    def test_si_la_ruta_instalada_ya_no_existe_usa_el_claude_del_path(self):
+        en_path = Path(tempfile.mkdtemp(prefix="estudio-path-"))
+        os.symlink(FALSO, en_path / "claude")
+        self.srv.matar()
+        self.srv.extra = {**self.EXTRA, "PATH": f"{en_path}:{SIN_OTRO_CLAUDE['PATH']}", "ESTUDIO_ESPERA_CLAUDE_S": "1"}
+        self.srv.arrancar()
+        self.mandar("hola con el claude nuevo")
+        self.esperar_fin_de_turno()
+        self.assertFalse(self.estado()["interrumpido"])
+        self.assertEqual(len(self.srv.llamadas()), 1)
 
 
 class TestSeguridad(ConServidor):

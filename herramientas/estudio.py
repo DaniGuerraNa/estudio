@@ -55,7 +55,7 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 import repo
 import servidores
 
-VERSION = "0.17"
+VERSION = "0.18"
 ESTE = Path(__file__).resolve()
 KIT = ESTE.parent.parent
 ESTATICOS = ESTE.parent / "estudio"
@@ -1365,8 +1365,27 @@ def encolar(p: Proyecto, mensaje: dict) -> None:
 
 # ── hablar con Claude Code ─────────────────────────────────────────────────
 
-def binario_claude() -> str:
-    return os.environ.get("ESTUDIO_CLAUDE") or shutil.which("claude") or "claude"
+def binario_claude(path: str | None = None, otro: bool = False) -> str:
+    """El `claude` de este turno, buscado otra vez en cada uno.
+
+    `install.sh` fija en `ESTUDIO_CLAUDE` la ruta que encontró, pero esa ruta
+    puede faltar: Claude Code se actualiza solo y, con npm, se reinstala
+    entero (un rato sin archivo), o se pasa al instalador propio y deja otra
+    ruta. Con `otro`, si la fijada no está, vale el `claude` del PATH del
+    turno; sólo se pide tras esperarla, porque en el PATH puede haber uno
+    viejo del sistema (C-0547 del hub).
+    """
+    fijo = os.environ.get("ESTUDIO_CLAUDE")
+    if fijo and os.access(fijo, os.X_OK):
+        return fijo
+    if otro or not fijo:
+        return shutil.which("claude", path=path) or fijo or "claude"
+    return fijo
+
+
+#: Lo que se espera a que `claude` vuelva antes de cortar el turno. Una
+#: actualización por npm quita su carpeta mientras descarga ~300 MB.
+ESPERA_CLAUDE_S = 120
 
 
 def orden_estudio() -> list[str]:
@@ -1637,10 +1656,49 @@ class Atendedor:
             return None
         return tomado["texto"], tomado["especial"], tomado["marca"]
 
+    def _lanzar(self, p: Proyecto, args: list[str], entorno: dict, marca: str):
+        """Arranca `claude`, o deja el turno interrumpido y devuelve None.
+
+        Si falta el archivo, espera a que vuelva: es lo que pasa mientras
+        Claude Code se actualiza (C-0547 del hub). El mensaje nunca se pierde:
+        lo que no arranca queda para «Retomar», que lo reenvía.
+        """
+        try:
+            espera = max(0.0, float(os.environ.get("ESTUDIO_ESPERA_CLAUDE_S", ESPERA_CLAUDE_S)))
+        except ValueError:
+            espera = ESPERA_CLAUDE_S
+        fin = time.monotonic() + espera
+        avisado = False
+        while True:
+            args[0] = binario_claude(entorno["PATH"], otro=time.monotonic() >= fin)
+            try:
+                return subprocess.Popen(args, cwd=p.ruta, env=entorno, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                        stderr=subprocess.PIPE, start_new_session=True)
+            except FileNotFoundError as exc:
+                if not p.ruta.is_dir():
+                    interrumpir(p, f"No se pudo arrancar Claude: no encuentro la carpeta del proyecto ({p.ruta}). "
+                                   "Tu mensaje no se perdió: «Retomar» lo vuelve a mandar.")
+                    return None
+                if self.parando or (time.monotonic() >= fin and avisado == "otro"):
+                    interrumpir(p, f"No se pudo arrancar Claude: no está en {args[0]} ({exc.strerror or exc}). "
+                                   f"Lo esperé {round(espera)} s por si se estaba actualizando. "
+                                   "Tu mensaje no se perdió: «Retomar» lo vuelve a mandar.")
+                    return None
+                if time.monotonic() >= fin:
+                    avisado = "otro"  # ya se probó el del PATH: no hay más que esperar
+                    continue
+                if not avisado:
+                    avisado = True
+                    p.evento("claude", "trabajando", turno=marca, texto="Esperando a Claude, que se está actualizando")
+                time.sleep(min(1.0, max(0.0, fin - time.monotonic())))
+            except OSError as exc:
+                interrumpir(p, f"No se pudo arrancar Claude ({exc.strerror or exc}). Tu mensaje no se perdió: «Retomar» lo vuelve a mandar.")
+                return None
+
     def _turno(self, p: Proyecto, texto: str, especial: str | None, marca: str) -> None:
         e = p.leer_estado()
         cli = orden_estudio()
-        args = [binario_claude(), "-p", "--output-format", "stream-json", "--verbose", "--model", e["modelo"]]
+        args = ["claude", "-p", "--output-format", "stream-json", "--verbose", "--model", e["modelo"]]
         if e.get("session_id"):
             args += ["--resume", e["session_id"]]
         # «Sin pedir permiso» (decisión 484): lo encendió ella, con su aviso.
@@ -1654,6 +1712,11 @@ class Atendedor:
         # en cada llamada (`permiso-servidor`), y así «Cerrar ahora» vale ya,
         # a mitad de turno.
         entorno["PATH"] = os.pathsep.join([str(Path.home() / ".local/bin"), entorno.get("PATH", "/usr/bin:/bin")])
+        # Que un turno no actualice Claude por su cuenta: la actualización le
+        # quita el archivo al turno siguiente, que moría con «No such file or
+        # directory» cada pocos mensajes (C-0547 del hub). Claude se sigue
+        # actualizando cuando ella lo abre en la terminal.
+        entorno["DISABLE_AUTOUPDATER"] = "1"
         entorno["ESTUDIO_CLI"] = " ".join(shlex.quote(x) for x in cli)
         entorno["ESTUDIO_PROYECTO"] = str(p.ruta)
         entorno["ESTUDIO_TURNO"] = marca
@@ -1666,12 +1729,8 @@ class Atendedor:
         turno_n = p._ultimo_n() + 1
         p.evento("claude", "trabajando", turno=marca,
                  texto="Compactando la conversación" if especial == "compactar" else "Pensando")
-        try:
-            proc = subprocess.Popen(args, cwd=p.ruta, env=entorno, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                    stderr=subprocess.PIPE, start_new_session=True)
-        except OSError as exc:
-            # El mensaje no se pierde: queda para «Retomar», que lo reenvía.
-            interrumpir(p, f"No se pudo arrancar Claude ({exc.strerror or exc}). Tu mensaje no se perdió: «Retomar» lo vuelve a mandar.")
+        proc = self._lanzar(p, args, entorno, marca)
+        if proc is None:
             return "cortado"
         clave = str(p.ruta)
         self._cortes.pop(clave, None)
