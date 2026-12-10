@@ -98,6 +98,14 @@ TIPOS_DE_MONTAJE = {"bind", "volume", "tmpfs"}
 #: el 9-dic), y Caddy llegaba a la app equivocada. `dns`, `dns_search` y
 #: `extra_hosts` se quedan: sólo cambian lo que resuelve él mismo.
 NOMBRES_DE_OTRO = ("container_name", "hostname", "domainname", "links", "external_links", "mac_address")
+#: Una imagen, sólo como referencia de registro con nombre:
+#: `[registro/]nombre[:etiqueta][@sha256:…]`. Un id (`671d035f5f25`, o sólo
+#: `671d`) o `sha256:…` arrancaban la imagen de OTRA app del servidor, con
+#: su .env dentro si se lo llevó (sexta revisión).
+_TROZO = r"[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*"
+REFERENCIA = re.compile(r"^(?:(?P<registro>[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9-]+)*(?::[0-9]+)?)/)?"
+                        rf"(?P<nombre>{_TROZO}(?:/{_TROZO})*)"
+                        r"(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(?:@sha256:[0-9a-f]{64})?$")
 #: Lo que nunca va dentro de una imagen: el .env (sus llaves) y datos/.
 FUERA_DE_LA_IMAGEN = (".env", "datos")
 #: Lo que se admite de una red en el compose resuelto: su nombre y un `ipam`
@@ -215,6 +223,10 @@ def _revisar_redes(config: dict, red: str | None, app: str | None, servicio_publ
     `config`) y, si se le configuró, la del proxy como `external` con su
     nombre. Los servicios, sólo esas, sin IP ni alias; el público, sólo la suya."""
     errores: list[str] = []
+    if red and red.startswith("estudio-"):
+        # La red de una app (`estudio-<app>_default`) no es la del proxy: con
+        # ella, web entraba en la red de OTRA app (sexta revisión).
+        errores.append(f"la red del proxy «{red}» es la de una app del estudio: el proxy va en una red suya")
     redes = config.get("networks") or {}
     if not isinstance(redes, dict):
         return ["no se entienden las redes del compose"]
@@ -228,23 +240,40 @@ def _revisar_redes(config: dict, red: str | None, app: str | None, servicio_publ
             continue
         else:
             errores.append(f"red «{nombre}»: la app sólo usa su red y, si va detrás de un proxy en contenedor, la de ése")
-    admitidas = {"default"} | ({k for k, n in redes.items() if red and n == {"external": True, "name": red}})
+    # Los servicios, sólo la suya. A la del proxy conecta construir.sh el web,
+    # con un alias propio: si la pone el compose, le añade el alias «web»,
+    # que en esa red compartida tendrían todas las apps (sexta revisión).
+    admitidas = {"default"}
     for nombre, s in (config.get("services") or {}).items():
         if not isinstance(s, dict):
             continue
         suyas = s.get("networks")
         pares = suyas.items() if isinstance(suyas, dict) else ((k, None) for k in suyas) if isinstance(suyas, list) else ()
         for clave, opciones in pares:
-            if clave != "default" and clave in admitidas and nombre != "web":
-                # Por regla, no por casualidad: la red del proxy la comparten
-                # las apps del servidor, y en ella sólo está el `web` de cada una.
-                errores.append(f"{nombre}: en la red del proxy sólo entra «web»")
+            if red and isinstance(redes.get(clave), dict) and redes[clave].get("name") == red:
+                errores.append(f"{nombre}: a la red del proxy no se entra desde el compose: el servidor conecta "
+                               "«web» con su propio nombre")
             elif clave not in admitidas or (nombre == servicio_publico and clave != "default"):
                 errores.append(f"{nombre}: la red «{clave}» no es de esta app" + (" (el público, sólo la suya)"
                                                                                if nombre == servicio_publico else ""))
             elif opciones:
                 errores.append(f"{nombre}: en la red «{clave}», ni IP fija ni alias")
     return errores
+
+
+def referencia_invalida(imagen: str) -> str | None:
+    """Por qué `imagen` no es una referencia de registro con nombre, o None.
+    El nombre lleva al menos una letra que no es hexadecimal: si no, Docker
+    puede tomarlo por el id de una imagen que ya está en el servidor."""
+    texto = str(imagen)
+    if texto.startswith("sha256:"):
+        return "es el id de una imagen del servidor"
+    m = REFERENCIA.match(texto)
+    if not m:
+        return "no es una referencia de registro ([registro/]nombre[:versión][@sha256:…], en minúsculas)"
+    if not re.search(r"[g-z]", m.group("nombre")):
+        return "su nombre podría ser el id de una imagen del servidor (sólo 0-9 y a-f)"
+    return None
 
 
 def imagen_del_estudio(imagen: str) -> bool:
@@ -680,6 +709,14 @@ def revisar(config: dict, carpeta: str, puerto: int, red: str | None = None,
         elif s.get("image") and imagen_del_estudio(str(s["image"])):
             errores.append(f"{nombre}: `image: {s['image']}` es un nombre de las apps del estudio; usa una de un "
                            "registro (o constrúyela con `build`)")
+        elif s.get("image") and referencia_invalida(str(s["image"])):
+            errores.append(f"{nombre}: `image: {s['image']}` {referencia_invalida(str(s['image']))}")
+        elif not s.get("image"):
+            errores.append(f"{nombre}: sin `image:` ni `build`, no se sabe qué levantar")
+        if "pull_policy" in s:
+            # Con `never`, `pull` se lo saltaba y `up` tomaba lo que hubiera
+            # en el servidor con ese nombre (o ese id): la imagen de otra app.
+            errores.append(f"{nombre}: `pull_policy` lo pone el servidor (lo que no se construye, siempre del registro)")
         errores += _revisar_claves_del_servidor(nombre, s)
         construir = s.get("build")
         contexto = construir.get("context") if isinstance(construir, dict) else construir
@@ -807,14 +844,13 @@ def limites(config: dict, app: str, memoria: str, cpus: str, red: str | None = N
         if isinstance(s, dict) and s.get("build"):
             # Un nombre que sólo esta app puede producir (quinta revisión).
             servicios[nombre]["image"] = f"estudio-{app}_{nombre}"
+        else:
+            # Siempre del registro, nunca lo que haya en el servidor (sexta).
+            servicios[nombre]["pull_policy"] = "always"
         if publico and nombre == publico[0]:
             servicios[nombre].update(json.loads(json.dumps(LIMITES_PUBLICO)))
-    salida: dict = {"services": servicios}
-    # El público nunca entra en la red del proxy (y no puede llamarse web).
-    if red and "web" in servicios and not (publico and publico[0] == "web"):
-        servicios["web"]["networks"] = {"default": {}, red: {"aliases": [f"estudio-{app}"]}}
-        salida["networks"] = {red: {"external": True, "name": red}}
-    return salida
+    # La red del proxy ya no va aquí: la conecta construir.sh (sexta revisión).
+    return {"services": servicios}
 
 
 def revisar_volumenes_existentes(config: dict, carpeta: str, app: str, existentes: list) -> list[str]:

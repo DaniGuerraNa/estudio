@@ -47,7 +47,10 @@ sobre ese alias **sin volver a preguntarle**. Su clic es su sí. `ssh`, `scp`,
   puerto, la swap, la hora de las copias, cómo se llama la app.
 - **La excepción: lo que pisa sus datos o para algo suyo** —restaurar una
   copia, pasar al estudio la app que ya tenía— no cuesta dinero, pero pide su
-  sí con `estudio confirmar --que restaurar|adoptar --texto "<qué y por qué>"`.
+  sí con `estudio confirmar --que restaurar --texto "<qué y por qué>"` o
+  `estudio confirmar --que adoptar --compose <su proyecto de compose> --texto "<qué y por qué>"`
+  (su sí vale para ESE proyecto de compose, nunca uno `estudio-*`). Desde un
+  proyecto sólo se toca su propia app del servidor.
   Hasta que diga que sí, `servidor.sh` no te deja hacerlo.
 - **Abrir un puerto a internet** para un servicio también pide su sí, a esa
   puerta exacta: `estudio confirmar --que puerto --servicio <S> --puerto <N>
@@ -92,15 +95,16 @@ sobre ese alias **sin volver a preguntarle**. Su clic es su sí. `ssh`, `scp`,
        pone el servidor (`estudio-<app>_<servicio>`). Se construye en un
        constructor sólo suyo, que no ve las imágenes de este servidor: el
        `FROM` (y `COPY --from=`), siempre de un registro. Lo que no se
-       construye, `image:` de un registro (nunca una que empiece por
-       `estudio-`); se baja del registro en cada publicación;
+       construye, `image:` de un registro con su nombre (`postgres:16`,
+       `ghcr.io/…`; nunca un id ni `sha256:…`, ni una que empiece por
+       `estudio-`), sin `pull_policy`: se baja del registro en cada publicación;
      - **un `.dockerignore`** junto al `Dockerfile` con, al menos, las líneas
        `.env` y `datos` (si no, `COPY . .` se llevaría las llaves y los datos
        a la imagen, y el servidor no la construye);
      - nada de `container_name`, `hostname`, `domainname`, `links`,
        `external_links` ni `mac_address` (en la red del proxy le darían el
-       nombre de otra app), ni montajes de tipo `image`. En la red del proxy
-       sólo entra `web`, y la pone el servidor;
+       nombre de otra app), ni montajes de tipo `image`. Ninguna red en el
+       compose: a la del proxy el servidor conecta `web` con su propio nombre;
      - **en el repositorio, ningún enlace** (symlink), y ni `certs/` ni
        `datos/` ni `.env` en la raíz: van en el `.gitignore` (son del
        servidor; si llegan, el push se rechaza y no se publica);
@@ -166,7 +170,7 @@ Al empezar: `estudio publicacion --estado preparando`.
 | `respaldo <app> programar` | **Siempre, al publicarla la primera vez.** Una copia cada noche (las 3:30 de su hora) en su servidor, las 14 últimas; si conectó su Google Drive, cada una sube también allí. |
 | `respaldo <app> ahora` / `estado` / `lista` | Una copia ya; cómo van (la última, si falló, si va a Drive); cuáles hay. |
 | `respaldo <app> restaurar <copia>` | Sólo si ella lo pide (perdió datos, o un servidor nuevo), y tras su sí en `estudio confirmar --que restaurar`. Antes guarda lo de ahora («antes-de-restaurar», que no se borra sola), para la app, pone la copia y la arranca. La app tiene que estar publicada en ese servidor. |
-| `respaldo <app> adoptar --proyecto <compose>` | Tras su sí en `estudio confirmar --que adoptar`: la app que ya corría en otro compose (ver «convivir»). Si sus datos están fuera de su carpeta, no la toca y lo dice: eso se pasa a mano. |
+| `respaldo <app> adoptar --proyecto <compose>` | Tras su sí en `estudio confirmar --que adoptar --compose <compose>` (el mismo): la app que ya corría en otro compose (ver «convivir»). Si sus datos están fuera de su carpeta, no la toca y lo dice: eso se pasa a mano. |
 | `instalar rclone` | Antes de que ella conecte su Google Drive. |
 | `dns <dominio>` | El registro exacto que tiene que poner en el panel de su dominio (tipo, nombre, la IP de su servidor) y si ya apunta. No hace falta que ella sepa su IP. |
 | `puerto <app> lista` | Si la app tiene una puerta pública, y cuál. |
@@ -228,7 +232,8 @@ iba, con el mismo permiso mientras dure.
   queda en su carpeta y en su puerto de 127.0.0.1. Si ese proxy es un Caddy
   en un contenedor que importa una carpeta de sitios, `sitio <app> <dominio>
   --contenedor <nombre> --dir <carpeta> --red <su red>` lo enchufa sin tocar
-  su Caddyfile. Si no, dile en llano qué hay y lo único que habría que
+  su Caddyfile (el contenedor tiene que estar en marcha y en esa red, y ni él
+  ni la red pueden ser de una app del estudio). Si no, dile en llano qué hay y lo único que habría que
   añadir, y espera.
 - **Lo que montó otro (o un Claude de antes):** `mirar` enseña
   `otro-compose` (otra app con su compose, y su carpeta), `otro-git` (un
@@ -237,7 +242,7 @@ iba, con el mismo permiso mientras dure.
   - Si es **otra app**, se queda como está.
   - Si es **esta misma app** (la que su Claude de antes publicó, a veces
     bajándola de GitHub con un cron), pídele su sí para pasarla al esquema
-    del estudio: `estudio confirmar --que adoptar --texto "…"`, diciendo que
+    del estudio: `estudio confirmar --que adoptar --compose <su proyecto> --texto "…"`, diciendo que
     así tiene copias cada noche y se publica con un clic, y que la vieja se
     para sin borrarse. Con su sí:
     `respaldo <app> adoptar --proyecto <su compose>` (copia sus datos y la

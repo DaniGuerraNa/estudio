@@ -93,8 +93,12 @@ def carpeta(app: str) -> Path:
 
 
 def carpeta_copias(app: str) -> Path:
+    # Sólo dentro de una app preparada: crear <raíz>/<app> aquí (como root)
+    # dejaba una carpeta de app a medias que nadie preparó (sexta revisión).
+    if carpeta(app).is_symlink() or not carpeta(app).is_dir():
+        raise Fallo(f"la app «{app}» no está preparada en este servidor")
     d = carpeta(app) / "respaldos"
-    d.mkdir(mode=0o700, parents=True, exist_ok=True)
+    d.mkdir(mode=0o700, exist_ok=True)
     os.chmod(d, 0o700)
     return d
 
@@ -340,9 +344,8 @@ def cerrojo_de_la_app(app: str):
         yield
         return
     d = carpeta(app)
-    if d.is_symlink():
-        raise Fallo(f"{d} es un enlace: no se toca")
-    d.mkdir(parents=True, exist_ok=True)
+    if d.is_symlink() or not d.is_dir():
+        raise Fallo(f"la app «{app}» no está preparada en este servidor")
     fd = os.open(d / ".cerrojo", os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
@@ -659,6 +662,9 @@ def orden_adoptar(app: str, proyecto: str) -> int:
         raise Fallo("--proyecto: el nombre de su proyecto de compose (lo enseña mirar)")
     if proyecto == f"estudio-{app}":
         raise Fallo("ése ya es el de esta app")
+    if proyecto.startswith("estudio-"):
+        # Otra app del estudio: adoptarla la pararía y le copiaría los datos.
+        raise Fallo(f"«{proyecto}» es una app del estudio, no la que ya tenía: ésa no se adopta")
     lista = contenedores(proyecto)
     if not lista:
         raise Fallo(f"no hay ningún proyecto de compose «{proyecto}» en este servidor")

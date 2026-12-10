@@ -1102,7 +1102,10 @@ class TestPublicarEnElChat(ConServidor):
             self.assertIn(regla, ajustes["deny"])
         # servidor.sh lo pregunta: sí para su alias y publicar; no para otro ni para quitar.
         pregunta = lambda *a: self.srv.orden("permiso-servidor", "--proyecto", str(self.tmp / "app"), *a).returncode  # noqa: E731
-        self.assertEqual(pregunta("estudio-mi-vps", "publicar"), 0)
+        app = "--app=" + e["permiso_servidor"]["app"]   # el permiso guarda su app desde que se abre
+        self.assertEqual(pregunta("estudio-mi-vps", "publicar", app), 0)
+        self.assertEqual(pregunta("estudio-mi-vps", "publicar"), 1)        # sin decir su app, no
+        self.assertEqual(pregunta("estudio-mi-vps", "publicar", "--app=otra"), 1)
         self.assertEqual(pregunta("estudio-otro", "mirar"), 1)
         self.assertEqual(pregunta("estudio-mi-vps", "quitar"), 1)
         # «Cerrar ahora», y ya no entra.

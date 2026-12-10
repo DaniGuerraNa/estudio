@@ -57,17 +57,22 @@ if [[ ! -t 0 || -n "${ESTUDIO_TURNO:-}" ]]; then
   # su sí a ESO (estudio.py confirmar), no les basta el de publicar.
   que_pide="$orden"; detalle=()
   [[ "$orden" == respaldo && "${2:-}" =~ ^(restaurar|adoptar)$ ]] && que_pide="respaldo-$2"
+  # 🔴 La app de la orden, SIEMPRE que la lleve (sexta revisión): el permiso
+  # es de un servidor, y con el de un proyecto se entraba en la app de otro.
+  # Sólo mirar, instalar y dns no son de una app.
+  case "$orden" in
+    mirar|instalar|dns) ;;
+    *) detalle=(--app="${1:-}") ;;
+  esac
+  # Adoptar, atado al proyecto de compose de su sí.
+  [[ "$que_pide" == respaldo-adoptar ]] && detalle+=(--compose="${4:-}")
   # La puerta pública: abrirla pide su sí a ESA puerta, así que al estudio
   # se le dice cuál (la app, el servicio y el puerto, tal cual van a ir).
   # Con `=`: un valor que empieza por «-» (las opciones de certificado) no
   # se toma por otra opción.
   if [[ "$orden" == puerto ]]; then
     que_pide="puerto-${2:-}"
-    if [[ "${2:-}" == certificado ]]; then
-      detalle=(--app="${1:-}")
-    else
-      detalle=(--app="${1:-}" --servicio="${3:-}" --puerto="${4:-}")
-    fi
+    [[ "${2:-}" == certificado ]] || detalle+=(--servicio="${3:-}" --puerto="${4:-}")
   fi
   "${ESTUDIO_PYTHON:-python3}" "$KIT/herramientas/estudio.py" permiso-servidor "$alias_" "$que_pide" \
     ${detalle[@]+"${detalle[@]}"} || exit 1

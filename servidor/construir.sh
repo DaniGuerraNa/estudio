@@ -118,18 +118,33 @@ revisar_lo_de_ahora
 # caché (`RUN --mount=type=cache` con el mismo id). Éste sólo ve los
 # registros y su propia caché; al acabar se para (servidores de 1 GB).
 constructor="estudio-$app"
+# 🔴 El BuildKit de ese constructor, fijado por su digest: corre privilegiado
+# en el servidor, y una etiqueta (`buildx-stable-1`) puede cambiar de dueño
+# o de contenido. Es el que daba moby/buildkit:buildx-stable-1 el 9-dic-2026
+# (creado el 19-nov-2026). Para subirlo: el digest nuevo aquí, y los
+# constructores con otro se rehacen solos.
+IMAGEN_CONSTRUCTOR="moby/buildkit@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c"
 construye=$(printf '%s' "$revisado" | python3 -c 'import json, sys
 c = json.load(sys.stdin)
 print("si" if any(isinstance(s, dict) and s.get("build") for s in (c.get("services") or {}).values()) else "")')
 if [[ -n "$construye" ]]; then
   nota "construyendo con su constructor (puede tardar unos minutos la primera vez)…"
-  if ! como=$(docker buildx inspect "$constructor" 2>/dev/null); then
-    docker buildx create --name "$constructor" --driver docker-container >>"$registro" 2>&1 \
-      || fallo "no pude crear su constructor (docker buildx create)"
-  elif ! grep -qE '^Driver:[[:space:]]+docker-container$' <<<"$como"; then
-    # Uno con ese nombre y otro driver (el `docker` de siempre) vería las
-    # imágenes de las demás apps: no se usa.
-    fallo "ya hay un constructor «$constructor» que no es sólo suyo: quítalo a mano (docker buildx rm $constructor)"
+  crear=si
+  if como=$(docker buildx inspect "$constructor" 2>/dev/null); then
+    if ! grep -qE '^Driver:[[:space:]]+docker-container$' <<<"$como"; then
+      # Uno con ese nombre y otro driver (el `docker` de siempre) vería las
+      # imágenes de las demás apps: no se usa.
+      fallo "ya hay un constructor «$constructor» que no es sólo suyo: quítalo a mano (docker buildx rm $constructor)"
+    elif grep -qF "image=\"$IMAGEN_CONSTRUCTOR\"" <<<"$como"; then
+      crear=""
+    else
+      # Suyo, pero con otro BuildKit (el de una versión anterior): se rehace.
+      docker buildx rm "$constructor" >>"$registro" 2>&1 || fallo "no pude rehacer su constructor"
+    fi
+  fi
+  if [[ -n "$crear" ]]; then
+    docker buildx create --name "$constructor" --driver docker-container \
+      --driver-opt "image=$IMAGEN_CONSTRUCTOR" >>"$registro" 2>&1 || fallo "no pude crear su constructor (docker buildx create)"
   fi
   compose_app build --builder "$constructor"; hecho=$?
   docker buildx stop "$constructor" >>"$registro" 2>&1 || nota "su constructor no se paró solo (docker buildx stop $constructor)"
@@ -154,6 +169,18 @@ for id in $ids; do
   { docker stop "$id" && docker rm "$id"; } >>"$registro" 2>&1 || fallo "no pude parar y quitar su contenedor $id"
 done
 [[ -z "$(docker ps -aq --filter "$de_la_app" 2>/dev/null)" ]] || fallo "le queda algún contenedor vivo: no se levanta"
+# Sus imágenes de antes de la 0.19 (`estudio-<app>-<servicio>`, el nombre
+# que ponía compose): pueden llevar dentro su .env, y otra app podía
+# arrancarlas por su nombre o su id. Por nombre exacto y de SU app; sin -f, así
+# una que siga en uso no se toca.
+for servicio in $(printf '%s' "$revisado" | python3 -c 'import json, sys
+print("\n".join(json.load(sys.stdin).get("services") or {}))'); do
+  vieja="estudio-$app-$servicio"
+  if docker image inspect "$vieja" >/dev/null 2>&1; then
+    docker image rm "$vieja" >>"$registro" 2>&1 && nota "borrada su imagen de antes $vieja" \
+      || nota "su imagen de antes $vieja sigue: la usa otro contenedor"
+  fi
+done
 revisar_lo_de_ahora
 if [[ -n "$publicos" ]]; then
   # Ya revisada por revisar_compose.py: una línea «servicio N/tcp».
@@ -166,6 +193,17 @@ nota "levantando…"
 if ! compose_app up -d --no-build --pull never --remove-orphans; then
   tail -n 25 "$registro" >&2
   fallo "no se pudo levantar: lo de arriba es lo último que dijo Docker"
+fi
+# 🔴 A la red del proxy la conecta esto, no el compose: compose le añade a
+# web el alias «web», y en esa red compartida lo tendrían todas las apps.
+# Aquí, sólo su alias `app.<app>.estudio` (con puntos: ningún contenedor de
+# compose se llama así) y su nombre de contenedor (sexta revisión).
+if [[ -n "$red" ]]; then
+  [[ "$red" != estudio-* ]] || fallo "la red del proxy «$red» es la de una app del estudio"
+  web=$(docker ps -q --filter "$de_la_app" --filter "label=com.docker.compose.service=web" 2>>"$registro")
+  [[ "$web" =~ ^[0-9a-f]{6,64}$ ]] || fallo "no encuentro su servicio «web» (uno solo) para conectarlo al proxy"
+  docker network connect --alias "app.$app.estudio" "$red" "$web" >>"$registro" 2>&1 \
+    || fallo "no pude conectar «web» a la red del proxy «$red»"
 fi
 bien "contenedores de estudio-$app en marcha"
 

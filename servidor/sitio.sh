@@ -51,11 +51,40 @@ else
   [[ "$contenedor" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || { mal "--contenedor: su nombre exacto"; exit 2; }
   [[ "$red" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || { mal "--red: el nombre exacto de la red del proxy"; exit 2; }
   [[ "$carpeta" == /* && -d "$carpeta" ]] || { mal "--dir: la carpeta de sitios que ya lee ese Caddy"; exit 2; }
+  # 🔴 Antes de escribir nada (sexta revisión): con `--red` sin mirar, web
+  # entraba en la red de OTRA app, y un `--contenedor` de una app se volvía
+  # «el proxy». La red existe, no es de una app; el contenedor existe, está
+  # en marcha, está en esa red y no es de ninguna app del estudio.
+  [[ "$red" != estudio-* ]] || { mal "«$red» es la red de una app del estudio, no la del proxy"; exit 2; }
+  command -v docker >/dev/null || { mal "no hay Docker en el servidor"; exit 1; }
+  red_json=$(docker network inspect "$red" 2>/dev/null) || { mal "no hay ninguna red «$red» en el servidor"; exit 1; }
+  cont_json=$(docker inspect --type container "$contenedor" 2>/dev/null) || {
+    mal "no hay ningún contenedor «$contenedor» en el servidor"; exit 1; }
+  if ! motivo=$(python3 - "$red" "$contenedor" "$red_json" "$cont_json" <<'MIRA'
+import json, sys
+red, nombre, red_json, cont_json = sys.argv[1:5]
+try:
+    r, c = json.loads(red_json)[0], json.loads(cont_json)[0]
+except (ValueError, IndexError, KeyError):
+    print("docker no dijo lo que se esperaba"); sys.exit(1)
+if r.get("Name") != red:
+    print(f"«{red}» no es el nombre exacto de una red"); sys.exit(1)
+if c.get("Name") != "/" + nombre:
+    print(f"«{nombre}» no es el nombre exacto de un contenedor"); sys.exit(1)
+if not (c.get("State") or {}).get("Running"):
+    print(f"el contenedor «{nombre}» está parado"); sys.exit(1)
+proyecto = ((c.get("Config") or {}).get("Labels") or {}).get("com.docker.compose.project") or ""
+if proyecto.startswith("estudio-"):
+    print(f"«{nombre}» es de una app del estudio ({proyecto}), no el proxy"); sys.exit(1)
+if red not in ((c.get("NetworkSettings") or {}).get("Networks") or {}):
+    print(f"el contenedor «{nombre}» no está en la red «{red}»"); sys.exit(1)
+MIRA
+  ); then
+    mal "${motivo:-no se pudo comprobar el proxy}: no se toca nada"; exit 1
+  fi
   archivo="$carpeta/estudio-$app.caddy"
-  destino="estudio-$app:8000"
-  # El proxy alcanza la app por su red: se apunta y se reconstruye con ella.
-  echo "$red" > "$d/red-proxy"
-  bash "$KIT_SERVIDOR/construir.sh" "$app"
+  # Su alias en la red del proxy, que pone construir.sh: nadie más lo tiene.
+  destino="app.$app.estudio:8000"
   validar() { docker exec "$contenedor" caddy validate --config /etc/caddy/Caddyfile >/dev/null 2>&1; }
   recargar() { docker exec "$contenedor" caddy reload --config /etc/caddy/Caddyfile; }
   como="contenedor:$contenedor"
@@ -65,10 +94,23 @@ previo=""
 [[ -f "$archivo" ]] && previo=$(cat "$archivo")
 printf '# Lo escribe sitio.sh del kit estudio para la app «%s». No editar a mano.\n%s {\n\treverse_proxy %s\n\tencode gzip\n}\n' \
   "$app" "$dominio" "$destino" > "$archivo"
+deshacer_sitio() { if [[ -n "$previo" ]]; then printf '%s\n' "$previo" > "$archivo"; else rm -f -- "$archivo"; fi; }
 if ! validar; then
-  if [[ -n "$previo" ]]; then printf '%s\n' "$previo" > "$archivo"; else rm -f -- "$archivo"; fi
+  deshacer_sitio
   mal "el proxy no acepta el sitio nuevo: se deja como estaba"
   exit 1
+fi
+if [[ -n "$contenedor" ]]; then
+  # La red del proxy, sólo con el sitio ya validado; y si la app no se
+  # levanta con ella, todo vuelve a como estaba de verdad.
+  red_antes=""; [[ -f "$d/red-proxy" ]] && red_antes=$(cat "$d/red-proxy")
+  echo "$red" > "$d/red-proxy"
+  if ! bash "$KIT_SERVIDOR/construir.sh" "$app"; then
+    if [[ -n "$red_antes" ]]; then printf '%s\n' "$red_antes" > "$d/red-proxy"; else rm -f -- "$d/red-proxy"; fi
+    deshacer_sitio
+    mal "la app no se levantó en la red del proxy: el sitio y la red quedan como estaban"
+    exit 1
+  fi
 fi
 recargar
 printf 'archivo=%s\nrecargar=%s\ndominio=%s\n' "$archivo" "$como" "$dominio" > "$d/sitio"

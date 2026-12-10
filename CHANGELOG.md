@@ -93,7 +93,16 @@
   no se construyen se bajan del registro en cada publicación (antes de
   parar nada). Ni `container_name`, `hostname`, `links` y parecidos, ni
   montajes de imagen; ningún contenedor tiene `NET_RAW`, y en la red del
-  proxy sólo entra `web`. Las copias esperan al mismo cerrojo. Publicar,
+  proxy sólo entra `web`, conectado por el servidor con su propio nombre
+  (`app.<app>.estudio`; el sitio apunta ahí, sin el alias `web` que
+  compartían todas). `sitio --contenedor` comprueba que el proxy y su red
+  existen y no son de ninguna app. Una imagen va siempre por su nombre de
+  registro (nunca un id) y sin `pull_policy`. Las imágenes de antes
+  (`estudio-<app>-<servicio>`, que podían llevar el `.env` dentro) se borran
+  solas al publicar. Desde un proyecto sólo se toca SU app del servidor, y
+  pasar al estudio una app vieja va atado al proyecto de compose de su sí.
+  Las copias esperan al mismo cerrojo y no crean la carpeta de una app que no
+  está preparada. Publicar,
   reconstruir, la puerta y quitar ya no corren a la vez para la misma app.
   Del compose, sólo `.env` como `env_file`, sin `include`, `extends` ni
   `label_file` (donde compose los lee; un `environment` con ese nombre
