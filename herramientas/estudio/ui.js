@@ -762,13 +762,20 @@
     $('#vista-pagina').classList.toggle('activa', !enConv);
     if (!enConv) {
       focoPendiente = foco || null;
-      $('#marco').src = BASE + '/paginas/' + encodeURIComponent(id) + '.html?v=' + Date.now();
+      cargarMarco(id);
     }
     $$('nav.lado button').forEach((b) => { if (b.dataset.ir === id) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
     requestAnimationFrame(alFinal);
     window.scrollTo({ top: 0 });
   }
   $('#menu').addEventListener('click', (e) => { const b = e.target.closest('[data-ir]'); if (b) ir(b.dataset.ir); });
+  // La página del marco no ve lo elegido en este aparato (origen opaco, sin
+  // `localStorage`): se lo dice su dirección, y al cambiarlo se vuelve a cargar.
+  function cargarMarco(id) {
+    $('#marco').src = BASE + '/paginas/' + encodeURIComponent(id) + '.html?v=' + Date.now()
+      + '&colores=' + encodeURIComponent(document.documentElement.dataset.colores || '');
+  }
+  window.addEventListener('estudio-colores', () => { if (vista !== 'conversacion') cargarMarco(vista); });
 
   // La página vive en un origen opaco: no se la toca, se le escribe.
   $('#marco').addEventListener('load', async () => {

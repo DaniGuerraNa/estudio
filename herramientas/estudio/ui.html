@@ -1,9 +1,12 @@
 <!doctype html>
-<html lang="es">
+<html lang="es"@COLORES@>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>@NOMBRE@ · Estudio</title>
+<!-- Los colores (decisión 498 del hub): los del hub, o los de este aparato. Antes de pintar. -->
+<script src="/static/colores.js"></script>
+<link rel="stylesheet" href="/colores.css">
 <link rel="stylesheet" href="/static/ui.css">
 </head>
 <!-- La estructura sale del prototipo aprobado; lo que allí era de ejemplo aquí
@@ -17,6 +20,7 @@
     <div class="sub" id="sub-proy">Estudio del proyecto · aún sin definir</div>
   </div>
   <div class="derecha">
+    <label class="colores-elegir">Colores <select data-colores-elegir>@OPCIONES_COLORES@</select></label>
     <span class="pildora gris" id="pildora-toca"><span class="punto"></span><span id="cuenta-toca">Nada te espera</span></span>
     <button class="boton" id="abrir-cajon">📝 Lo que Claude leerá <b id="cuenta-resp">0</b></button>
   </div>

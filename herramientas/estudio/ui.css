@@ -1,25 +1,54 @@
 /* La interfaz del estudio. Sale del prototipo aprobado (mismo aspecto, misma
    estructura, mismos estados); lo que se quitó es sólo lo que allí simulaba.
    Los colores son tokens: el tema oscuro sólo los redefine. */
+/* Los colores son los del hub (decisión 498 del hub): llegan antes, en
+   /colores.css, con sus nombres de token (--lienzo, --superficie,
+   --superficie2, --borde, --texto…, --acento, --acento-suave, --ok,
+   --espera, --riesgo). Aquí sólo los del estudio, escritos en función de
+   ésos: con cualquier juego del hub, y con los que vengan, salen a juego.
+   Los azules, lilas y ámbar guardan su tono (es lo que significan) y toman
+   la luz y la viveza del acento del juego. */
 :root {
-  --lienzo: #f5f3ee; --superficie: #ffffff; --hundido: #efece5; --borde: #e2ddd2;
-  --texto: #1f2430; --texto-2: #5b6170; --texto-3: #8a8f9b;
-  --acento: #0f7a6c; --acento-suave: #d8efe9; --acento-texto: #ffffff;
-  --toca: #c2410c; --toca-suave: #fdebdc; --ok: #15803d; --ok-suave: #dcf3e2;
+  --hundido: var(--superficie2);
+  --acento-texto: var(--acento-tinta);
+  --toca: var(--espera);
+  --malo: var(--riesgo);
+  --azul: var(--acento);
+  --lila: var(--acento);
+  --ambar: var(--espera);
+  --toca-suave: color-mix(in srgb, var(--toca) 16%, var(--superficie));
+  --ok-suave: color-mix(in srgb, var(--ok) 16%, var(--superficie));
+  --malo-suave: color-mix(in srgb, var(--malo) 16%, var(--superficie));
+  --azul-suave: color-mix(in srgb, var(--azul) 16%, var(--superficie));
+  --lila-suave: color-mix(in srgb, var(--lila) 16%, var(--superficie));
+  --ambar-suave: color-mix(in srgb, var(--ambar) 16%, var(--superficie));
+  /* El texto sobre un relleno de color (lo que toca, una elección): con los
+     juegos del hub los rellenos son claros y el texto, oscuro. */
+  --blanco: var(--lienzo-hondo);
+  --r: 14px; --r-chico: 9px;
+}
+@supports (color: oklch(from red l c h)) {
+  :root {
+    --azul: oklch(from var(--acento) l c 255);
+    --lila: oklch(from var(--acento) l c 305);
+    --ambar: oklch(from var(--espera) calc(l - .05) c calc(h - 22));
+  }
+}
+/* «Claro», del estudio: el claro de siempre, para quien lo prefiera. El hub
+   no tiene juegos claros (decisión 39 del hub). Va después: a igual peso,
+   gana a los del hub y a lo de arriba. */
+[data-colores="claro"] {
+  --lienzo: #f5f3ee; --superficie: #ffffff; --superficie2: #efece5; --lienzo-hondo: #e9e6df;
+  --elevado: #ffffff; --borde: #e2ddd2; --velo: rgba(31,36,48,.35);
+  --texto: #1f2430; --texto-2: #5b6170; --texto-3: #8a8f9b; --texto-4: #8a8f9b;
+  --acento: #0f7a6c; --acento-suave: #d8efe9; --acento-tinta: #ffffff; --acento-hover: #0c6559;
+  --ok: #15803d; --espera: #c2410c; --riesgo: #b42318; --alerta: #b42318; --neutro: #8a8f9b;
+  --hundido: #efece5; --acento-texto: #ffffff;
+  --toca: #c2410c; --toca-suave: #fdebdc; --ok-suave: #dcf3e2;
   --malo: #b42318; --malo-suave: #fbe3e0; --azul: #2f5fd0; --azul-suave: #e1e9fb;
   --lila: #7c4dce; --lila-suave: #eee6fb; --ambar: #b7791f; --ambar-suave: #fbf0d9;
   --blanco: #ffffff;
-  --r: 14px; --r-chico: 9px;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --lienzo: #15171c; --superficie: #1e2128; --hundido: #262a33; --borde: #333845;
-    --texto: #eceef2; --texto-2: #a9afbc; --texto-3: #7d8390;
-    --acento: #3fb8a6; --acento-suave: #173a35; --acento-texto: #0d1b19;
-    --toca: #f08a4b; --toca-suave: #3d2617; --ok: #4ccb7a; --ok-suave: #173323;
-    --malo: #f07167; --malo-suave: #3b1d1b; --azul: #7b9ff0; --azul-suave: #1c2742;
-    --lila: #b394ee; --lila-suave: #2a2140; --ambar: #e0b45c; --ambar-suave: #352b17;
-  }
+  color-scheme: light;
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -449,3 +478,13 @@ form.tarjeta button { justify-self: start; }
 .repo-panel pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; margin: 6px 0 0; max-height: 12em; overflow: auto; background: var(--hundido); padding: 8px; border-radius: 6px; }
 .repo-panel .codigo-gh { font: 700 22px ui-monospace, Menlo, Consolas, monospace; letter-spacing: .08em; user-select: all; }
 .repo-panel .enlace { color: var(--acento); font-weight: 600; text-decoration: none; justify-self: start; }
+
+/* El selector de colores de la cabecera (decisión 498 del hub). En el
+   teléfono, sólo en la portada: en la de un proyecto la cabecera ya va llena
+   y su alto cuenta para la página del marco; lo elegido vale igual para todo
+   el estudio en ese aparato. */
+@media (max-width: 560px) {
+  body:not(.portada) .colores-elegir { display: none; }
+}
+.colores-elegir { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--texto-2); }
+.colores-elegir select { font: inherit; color: var(--texto); background: var(--superficie); border: 1px solid var(--borde); border-radius: var(--r-chico); padding: 4px 8px; }

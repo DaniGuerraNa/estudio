@@ -154,8 +154,9 @@ lista de plantillas, de pasos o de datos va en `.tarjeta`, `.chip` o tu propio
 estilo). Todo lo demás lo puedes estilar con un `<style>` propio en la página,
 **siempre con los tokens** (`var(--superficie)`, `var(--hundido)`,
 `var(--texto)`, `var(--texto-2)`, `var(--borde)`…), nunca con colores fijos
-como `#fff` o `white`: el estudio tiene tema oscuro y un fondo blanco fijo con
-el texto del tema deja blanco sobre blanco.
+como `#fff` o `white`: el estudio se pinta con los colores del hub (oscuros) o
+con «Claro», según elija quien mira, y un fondo blanco fijo con el texto del
+tema deja blanco sobre blanco.
 
 ### Diagramas: SVG en línea
 

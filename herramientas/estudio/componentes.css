@@ -1,28 +1,57 @@
 /* Los componentes de las páginas que escribe Claude (skill `estudio`). Salen
    del prototipo aprobado. El estudio los incrusta en cada página al servirla:
    la página corre en un origen opaco y no puede pedir nada aparte. */
+/* Los colores son los del hub (decisión 498 del hub): el estudio los
+   incrusta antes que esta hoja, con sus nombres de token (--lienzo, --superficie,
+   --superficie2, --borde, --texto…, --acento, --acento-suave, --ok,
+   --espera, --riesgo). Aquí sólo los del estudio, escritos en función de
+   ésos: con cualquier juego del hub, y con los que vengan, salen a juego.
+   Los azules, lilas y ámbar guardan su tono (es lo que significan) y toman
+   la luz y la viveza del acento del juego. */
 :root {
-  --lienzo: #f5f3ee; --superficie: #ffffff; --hundido: #efece5; --borde: #e2ddd2;
-  --texto: #1f2430; --texto-2: #5b6170; --texto-3: #8a8f9b;
-  --acento: #0f7a6c; --acento-suave: #d8efe9; --acento-texto: #ffffff;
-  --toca: #c2410c; --toca-suave: #fdebdc; --ok: #15803d; --ok-suave: #dcf3e2;
-  --malo: #b42318; --malo-suave: #fbe3e0; --azul: #2f5fd0; --azul-suave: #e1e9fb;
-  --lila: #7c4dce; --lila-suave: #eee6fb; --ambar: #b7791f; --ambar-suave: #fbf0d9;
-  --blanco: #ffffff;
+  --hundido: var(--superficie2);
+  --acento-texto: var(--acento-tinta);
+  --toca: var(--espera);
+  --malo: var(--riesgo);
+  --azul: var(--acento);
+  --lila: var(--acento);
+  --ambar: var(--espera);
+  --toca-suave: color-mix(in srgb, var(--toca) 16%, var(--superficie));
+  --ok-suave: color-mix(in srgb, var(--ok) 16%, var(--superficie));
+  --malo-suave: color-mix(in srgb, var(--malo) 16%, var(--superficie));
+  --azul-suave: color-mix(in srgb, var(--azul) 16%, var(--superficie));
+  --lila-suave: color-mix(in srgb, var(--lila) 16%, var(--superficie));
+  --ambar-suave: color-mix(in srgb, var(--ambar) 16%, var(--superficie));
+  /* El texto sobre un relleno de color (lo que toca, una elección): con los
+     juegos del hub los rellenos son claros y el texto, oscuro. */
+  --blanco: var(--lienzo-hondo);
   /* La maqueta es la app de ella, no el estudio: lleva su propia paleta clara
      también en tema oscuro, como se verá en el teléfono de quien la use. */
   --app-fondo: #fbfaf7; --app-texto: #1d2230; --app-borde: #e3e0d8; --app-gris: #8a8f9b; --app-acento: #0f7a6c; --marco: #101217;
   --r: 14px; --r-chico: 9px;
 }
-@media (prefers-color-scheme: dark) {
+@supports (color: oklch(from red l c h)) {
   :root {
-    --lienzo: #15171c; --superficie: #1e2128; --hundido: #262a33; --borde: #333845;
-    --texto: #eceef2; --texto-2: #a9afbc; --texto-3: #7d8390;
-    --acento: #3fb8a6; --acento-suave: #173a35; --acento-texto: #0d1b19;
-    --toca: #f08a4b; --toca-suave: #3d2617; --ok: #4ccb7a; --ok-suave: #173323;
-    --malo: #f07167; --malo-suave: #3b1d1b; --azul: #7b9ff0; --azul-suave: #1c2742;
-    --lila: #b394ee; --lila-suave: #2a2140; --ambar: #e0b45c; --ambar-suave: #352b17;
+    --azul: oklch(from var(--acento) l c 255);
+    --lila: oklch(from var(--acento) l c 305);
+    --ambar: oklch(from var(--espera) calc(l - .05) c calc(h - 22));
   }
+}
+/* «Claro», del estudio: el claro de siempre, para quien lo prefiera. El hub
+   no tiene juegos claros (decisión 39 del hub). Va después: a igual peso,
+   gana a los del hub y a lo de arriba. */
+[data-colores="claro"] {
+  --lienzo: #f5f3ee; --superficie: #ffffff; --superficie2: #efece5; --lienzo-hondo: #e9e6df;
+  --elevado: #ffffff; --borde: #e2ddd2; --velo: rgba(31,36,48,.35);
+  --texto: #1f2430; --texto-2: #5b6170; --texto-3: #8a8f9b; --texto-4: #8a8f9b;
+  --acento: #0f7a6c; --acento-suave: #d8efe9; --acento-tinta: #ffffff; --acento-hover: #0c6559;
+  --ok: #15803d; --espera: #c2410c; --riesgo: #b42318; --alerta: #b42318; --neutro: #8a8f9b;
+  --hundido: #efece5; --acento-texto: #ffffff;
+  --toca: #c2410c; --toca-suave: #fdebdc; --ok-suave: #dcf3e2;
+  --malo: #b42318; --malo-suave: #fbe3e0; --azul: #2f5fd0; --azul-suave: #e1e9fb;
+  --lila: #7c4dce; --lila-suave: #eee6fb; --ambar: #b7791f; --ambar-suave: #fbf0d9;
+  --blanco: #ffffff;
+  color-scheme: light;
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -63,7 +92,7 @@ textarea:focus { outline: 2px solid var(--acento); outline-offset: -1px; }
 /* Lo que el chat manda a mirar: late tres veces. */
 .resalta { animation: resalta 1.2s ease 3; border-radius: 12px; }
 @keyframes resalta { 0%, 100% { box-shadow: 0 0 0 0 transparent; } 40% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--toca) 45%, transparent); } }
-.nuevo { display: inline-block; margin-top: 2px; font-size: 11.5px; font-weight: 650; color: #c2410c; background: #fdebdc; padding: 1px 7px; border-radius: 999px; }
+.nuevo { display: inline-block; margin-top: 2px; font-size: 11.5px; font-weight: 650; color: var(--toca); background: var(--toca-suave); padding: 1px 7px; border-radius: 999px; }
 
 /* ── recorrido ── */
 .camino { position: relative; display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 12px; padding-top: 8px; }
@@ -161,11 +190,11 @@ textarea:focus { outline: 2px solid var(--acento); outline-offset: -1px; }
 /* ── comentar con alfileres ── */
 [data-comentable] { position: relative; }
 [data-comentable].comentando { cursor: crosshair; outline: 3px solid var(--toca); outline-offset: -3px; }
-.pin { position: absolute; width: 26px; height: 26px; margin: -13px 0 0 -13px; border-radius: 50% 50% 50% 0; transform: rotate(-45deg); background: var(--toca); color: #fff; display: grid; place-items: center; font-size: 12px; font-weight: 700; z-index: 5; box-shadow: 0 2px 6px rgba(0,0,0,.3); pointer-events: none; }
+.pin { position: absolute; width: 26px; height: 26px; margin: -13px 0 0 -13px; border-radius: 50% 50% 50% 0; transform: rotate(-45deg); background: var(--toca); color: var(--blanco); display: grid; place-items: center; font-size: 12px; font-weight: 700; z-index: 5; box-shadow: 0 2px 6px rgba(0,0,0,.3); pointer-events: none; }
 .pin span { transform: rotate(45deg); }
 .comentarios-lista { display: grid; gap: 10px; margin-top: 12px; }
 .coment { display: grid; grid-template-columns: 28px 1fr; gap: 10px; align-items: start; }
-.coment .num { width: 26px; height: 26px; border-radius: 50%; background: var(--toca); color: #fff; display: grid; place-items: center; font-weight: 700; font-size: 12px; }
+.coment .num { width: 26px; height: 26px; border-radius: 50%; background: var(--toca); color: var(--blanco); display: grid; place-items: center; font-weight: 700; font-size: 12px; }
 .coment textarea { min-height: 52px; }
 
 /* ── cierre: qué funciona y cómo se ve ── */

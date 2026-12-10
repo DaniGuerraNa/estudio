@@ -1,0 +1,49 @@
+/* Los juegos de colores del hub, para sus módulos.
+   Lo escribe hub-web al arrancar y al elegir colores «para todo»: no lo
+   edites, se rehace. El que eligió el hub está en elegido.json. */
+:root, [data-colores="pizarra"] {
+  --lienzo: #11161d;
+  --lienzo-hondo: #0c1016;
+  --superficie: #171e27;
+  --superficie2: #1f2832;
+  --elevado: #2a3441;
+  --velo: rgba(6,9,13,.62);
+  --borde: #27313d;
+  --texto: #e1e7ef;
+  --texto-2: #b4c0d0;
+  --texto-3: #8997ab;
+  --texto-4: #717f95;
+  --acento: #4fbcd4;
+  --acento-tinta: #05222a;
+  --acento-hover: #6fcde2;
+  --acento-suave: rgba(79,188,212,.10);
+  --alerta: #f09a9a;
+  --ok: #7fcf9c;
+  --espera: #f0b062;
+  --riesgo: #f09a9a;
+  --neutro: #8592a5;
+  color-scheme: dark;
+}
+[data-colores="brasa"] {
+  --lienzo: #141318;
+  --lienzo-hondo: #0f0e12;
+  --superficie: #1c1b21;
+  --superficie2: #25242b;
+  --elevado: #302e37;
+  --velo: rgba(9,8,12,.62);
+  --borde: #2f2e36;
+  --texto: #f0ebe5;
+  --texto-2: #c6c0b9;
+  --texto-3: #9a939c;
+  --texto-4: #807a83;
+  --acento: #f2b880;
+  --acento-tinta: #2b1907;
+  --acento-hover: #f7c999;
+  --acento-suave: rgba(242,184,128,.10);
+  --alerta: #ee9d9d;
+  --ok: #93cfa5;
+  --espera: #e6c84f;
+  --riesgo: #ee9d9d;
+  --neutro: #8e8994;
+  color-scheme: dark;
+}

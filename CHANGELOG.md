@@ -1,5 +1,19 @@
 # Cambios del kit estudio
 
+## Sin publicar
+
+### Qué tienes que hacer
+
+- Actualizar el estudio desde el hub (pantalla Estudio, «Preparar con
+  Claude»).
+
+### Qué cambia en lo que ya usabas
+
+- **El estudio se pinta con los colores del hub** (los que eliges en su
+  Guía, «Usar para todo»), y pasa a oscuro como él. En la cabecera,
+  «Colores» deja elegir otros sólo para el estudio y sólo en ese aparato,
+  o «Claro», el de antes. Las maquetas de tu app conservan sus colores.
+
 ## 0.20 — 2026-12-10
 
 ### Qué tienes que hacer

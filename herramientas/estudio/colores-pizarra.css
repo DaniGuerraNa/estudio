@@ -1,0 +1,27 @@
+/* La copia de Pizarra, el juego de fábrica del hub (decisión 498 del hub): se
+   sirve en /colores.css cuando el hub no ha dejado los suyos en
+   HUB_HOME/colores/juegos.css. Sólo los tokens de color, con los mismos
+   nombres que en el hub; si el hub cambia Pizarra, esta copia se pone igual. */
+:root, [data-colores="pizarra"] {
+  --lienzo: #11161d;
+  --lienzo-hondo: #0c1016;
+  --superficie: #171e27;
+  --superficie2: #1f2832;
+  --elevado: #2a3441;
+  --velo: rgba(6,9,13,.62);
+  --borde: #27313d;
+  --texto: #e1e7ef;
+  --texto-2: #b4c0d0;
+  --texto-3: #8997ab;
+  --texto-4: #717f95;
+  --acento: #4fbcd4;
+  --acento-tinta: #05222a;
+  --acento-hover: #6fcde2;
+  --acento-suave: rgba(79,188,212,.10);
+  --alerta: #f09a9a;
+  --ok: #7fcf9c;
+  --espera: #f0b062;
+  --riesgo: #f09a9a;
+  --neutro: #8592a5;
+  color-scheme: dark;
+}

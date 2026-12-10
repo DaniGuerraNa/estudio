@@ -68,8 +68,9 @@ class Servidor:
 
     def entorno(self):
         e = dict(os.environ)
+        # Y sin el hub de quien las corre: los colores se leen de su `HUB_HOME/colores/`.
         e.update(ESTUDIO_HOME=str(self.base / "home"), ESTUDIO_CLAUDE=str(self.claude), FALSO_LOG=str(self.log),
-                 ESTUDIO_USO=str(self.base / "uso.json"))
+                 ESTUDIO_USO=str(self.base / "uso.json"), ESTUDIO_HUB_HOME=str(self.base / "hub"))
         e.update(self.extra)
         e.pop("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", None)
         return e
@@ -1526,6 +1527,95 @@ class TestTarjetaConfirmarEnElNavegador(unittest.TestCase):
         self.assertNotIn("aviso-puerta", [c for c, _ in r["salida"][1]["partes"]])
         self.assertEqual(r["salida"][1]["botones"], ["Sí, restáurala", "No"])
         self.assertEqual(r["llamadas"], [["/api/servidor", {"accion": "confirmar", "tarjeta": 7, "si": True}]])
+
+class TestColores(ConServidor):
+    """Los colores del estudio son los del hub (decisión 498 del hub, C-0561).
+
+    El hub deja su catálogo en `HUB_HOME/colores/`; el estudio lo lee desde su
+    servidor y lo sirve en su origen. Sin él, su copia de Pizarra. Lo que se
+    ve se mide en `tests/navegador_colores.py`."""
+
+    JUEGOS = """:root, [data-colores="pizarra"] {
+  --lienzo: #11161d;
+}
+[data-colores="brasa"] {
+  --lienzo: #141318;
+}
+"""
+
+    def hub(self, juegos=JUEGOS, elegido=None):
+        carpeta = self.tmp / "hub" / "colores"
+        carpeta.mkdir(parents=True, exist_ok=True)
+        if juegos is not None:
+            (carpeta / "juegos.css").write_text(juegos, encoding="utf-8")
+        if elegido is not None:
+            (carpeta / "elegido.json").write_text(json.dumps({"juego": elegido}), encoding="utf-8")
+
+    def html_de(self, ruta):
+        codigo, cuerpo = self.srv.get(ruta)
+        self.assertEqual(codigo, 200)
+        return cuerpo.decode()
+
+    def test_sin_el_hub_sirve_su_copia_de_pizarra_y_la_pagina_sale_con_ella(self):
+        codigo, cuerpo = self.srv.get("/colores.css")
+        self.assertEqual(codigo, 200)
+        self.assertEqual(cuerpo.decode(), estudio.COLORES_COPIA.read_text(encoding="utf-8"))
+        for ruta in ("/", f"/p/{self.pid}/"):
+            html_ = self.html_de(ruta)
+            self.assertIn('<html lang="es" data-colores="pizarra" data-colores-hub="pizarra" '
+                          'data-juegos="pizarra claro">', html_)
+            self.assertLess(html_.index('src="/static/colores.js"'), html_.index('href="/colores.css"'))
+            self.assertLess(html_.index('href="/colores.css"'), html_.index('href="/static/ui.css"'))
+            self.assertIn('<option value="hub">Los del hub (Pizarra)</option><option value="pizarra">Pizarra</option>'
+                          '<option value="claro">Claro</option>', html_)
+
+    def test_con_el_hub_sirve_su_catalogo_y_el_que_eligio(self):
+        self.hub(elegido="brasa")
+        self.assertEqual(self.srv.get("/colores.css")[1].decode(), self.JUEGOS)
+        html_ = self.html_de(f"/p/{self.pid}/")
+        self.assertIn('data-colores="brasa" data-colores-hub="brasa" data-juegos="pizarra brasa claro"', html_)
+        self.assertIn('<option value="hub">Los del hub (Brasa)</option>', html_)
+
+    def test_un_elegido_desconocido_o_una_hoja_rara_no_cuelan(self):
+        self.hub(elegido="fosforito")
+        self.assertIn('data-colores-hub="pizarra"', self.html_de("/"))
+        self.hub(juegos="body { color: red }")
+        self.assertEqual(self.srv.get("/colores.css")[1].decode(), estudio.COLORES_COPIA.read_text(encoding="utf-8"))
+
+    def test_la_pagina_del_marco_lleva_los_colores_dentro_y_solo_un_juego_que_existe(self):
+        self.hub(elegido="brasa")
+        (self.proyecto.paginas / "definicion.html").write_text("<!doctype html><html><head></head><body>x</body></html>")
+        base = f"/p/{self.pid}/paginas/definicion.html"
+        for pedido, sale in (("", "brasa"), ("?colores=pizarra", "pizarra"), ("?colores=claro", "claro"),
+                             ("?colores=fosforito", "brasa"), ("?colores=%27%29%3Balert(1)%2F%2F", "brasa")):
+            cuerpo = self.html_de(base + pedido)
+            self.assertIn(f"document.documentElement.setAttribute('data-colores', \"{sale}\");", cuerpo, pedido)
+            self.assertIn(self.JUEGOS, cuerpo)
+            self.assertLess(cuerpo.index(self.JUEGOS), cuerpo.index("--app-fondo"))
+
+    def test_el_estudio_no_escribe_en_la_carpeta_del_hub(self):
+        self.html_de("/")
+        self.srv.get("/colores.css")
+        self.assertFalse((self.tmp / "hub").exists())
+
+    def test_sus_hojas_no_traen_un_color_suelto_fuera_de_su_claro(self):
+        """Con los juegos del hub, un color escrito no cambiaría con el juego.
+        Fuera: el bloque de «Claro» (es un juego propio), la sombra de lo que
+        flota y la maqueta de la app (`--app-*`, el teléfono y el navegador de
+        mentira), que es de quien la hace."""
+        import re
+        for nombre in ("ui.css", "componentes.css"):
+            css = re.sub(r"/\*.*?\*/", "", (estudio.ESTATICOS / nombre).read_text(encoding="utf-8"), flags=re.S)
+            css = re.sub(r'\[data-colores="claro"\]\s*\{[^}]*\}', "", css)
+            culpables = []
+            for selector, cuerpo in re.findall(r"([^{}]+)\{([^{}]*)\}", css):
+                if re.search(r"\.telefono|\.navegador|\.app\b", selector):
+                    continue
+                for decl in cuerpo.split(";"):
+                    if (re.search(r"#[0-9a-fA-F]{3,8}\b|rgba?\(", decl) and not decl.strip().startswith(("box-shadow", "--app-", "--marco"))):
+                        culpables.append(f"{nombre}: {selector.strip()[:40]} {decl.strip()}")
+            self.assertEqual(culpables, [])
+
 
 class TestSesionPerdida(ConServidor):
     """Claude Code borra las conversaciones viejas: `--resume` fallaba en cada

@@ -3113,20 +3113,100 @@ CSP_PAGINA = ("sandbox allow-scripts; default-src 'none'; style-src 'unsafe-inli
 CSP_UI = ("default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; "
           "frame-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 ESTATICOS_PERMITIDOS = {"ui.css": "text/css", "ui.js": "text/javascript", "grabar.js": "text/javascript",
-                        "componentes.css": "text/css", "componentes.js": "text/javascript"}
+                        "componentes.css": "text/css", "componentes.js": "text/javascript",
+                        "colores.js": "text/javascript"}
 
 
-def incrustar(pagina_html: str, pagina_id: str) -> str:
-    """Mete `componentes.css` y `componentes.js` dentro de la página.
+# ── los colores del hub (decisión 498 del hub, C-0561) ─────────────────────
+#
+# El hub y sus módulos tienen un solo catálogo de juegos de colores, que el
+# hub deja en `HUB_HOME/colores/`: `juegos.css` (un bloque
+# `[data-colores="<clave>"]` por juego, con los tokens de siempre: `--lienzo`,
+# `--superficie`, `--texto`, `--acento`…) y `elegido.json` (`{"juego": …}`, el
+# que eligió quien usa el hub para todo). El estudio los lee desde aquí —nunca
+# el navegador de la carpeta del hub, ni pidiéndoselos al hub— y los sirve en
+# su origen (`/colores.css`); sin ellos, su copia de Pizarra. Aquí nunca se
+# escribe en esa carpeta.
+#
+# Cada aparato elige en la cabecera: «Los del hub» (de fábrica), uno del
+# catálogo o «Claro», que es del estudio (los del hub son oscuros). Lo elegido
+# vive en el navegador (`localStorage`, `estudio-colores`), no aquí. Los
+# `--app-*` de `componentes.css` no siguen nada de esto: son la paleta de la
+# app que se está haciendo.
+COLORES_COPIA = ESTATICOS / "colores-pizarra.css"
+COLORES_DE_FABRICA = "pizarra"
+#: Un catálogo de colores no pasa de unas decenas de KB: más es otro archivo.
+COLORES_TOPE = 256 * 1024
+_JUEGO = re.compile(r'\[data-colores="([a-z0-9][a-z0-9-]{0,30})"\]')
+#: Los del estudio, que no están en el hub; un juego del hub con su clave no los pisa.
+COLORES_PROPIOS = {"claro": "Claro"}
+
+
+def colores_carpeta() -> Path:
+    hub = os.environ.get("ESTUDIO_HUB_HOME") or str(Path.home() / ".local/share/hub")
+    return Path(hub).expanduser() / "colores"
+
+
+def colores_hoja() -> str:
+    """La hoja de juegos del hub si se lee y trae al menos uno; si no, la copia."""
+    try:
+        archivo = colores_carpeta() / "juegos.css"
+        if archivo.stat().st_size <= COLORES_TOPE:
+            texto = archivo.read_text(encoding="utf-8")
+            if _JUEGO.search(texto):
+                return texto
+    except (OSError, UnicodeDecodeError):
+        pass
+    return COLORES_COPIA.read_text(encoding="utf-8")
+
+
+def colores_de_la_pagina(hoja: str | None = None) -> dict:
+    """El juego del hub y los que se pueden elegir aquí (los del hub y los propios)."""
+    claves = [c for c in dict.fromkeys(_JUEGO.findall(hoja if hoja is not None else colores_hoja()))
+              if c not in COLORES_PROPIOS]
+    hub = COLORES_DE_FABRICA if COLORES_DE_FABRICA in claves or not claves else claves[0]
+    try:
+        datos = json.loads((colores_carpeta() / "elegido.json").read_text(encoding="utf-8"))
+        if isinstance(datos, dict) and datos.get("juego") in claves:
+            hub = datos["juego"]
+    except (OSError, ValueError):
+        pass
+    juegos = [{"clave": c, "nombre": c.replace("-", " ").capitalize()} for c in claves]
+    juegos += [{"clave": c, "nombre": n} for c, n in COLORES_PROPIOS.items()]
+    return {"hub": hub, "juegos": juegos, "claves": [j["clave"] for j in juegos]}
+
+
+def colores_en_html(plantilla: str, datos: dict | None = None) -> str:
+    """Rellena `@COLORES@` (los atributos de `<html>`) y `@OPCIONES_COLORES@`
+    (las del selector de la cabecera)."""
+    d = datos or colores_de_la_pagina()
+    attrs = (f' data-colores="{html.escape(d["hub"])}" data-colores-hub="{html.escape(d["hub"])}"'
+             f' data-juegos="{html.escape(" ".join(d["claves"]))}"')
+    del_hub = next((j["nombre"] for j in d["juegos"] if j["clave"] == d["hub"]), "Pizarra")
+    opciones = f'<option value="hub">Los del hub ({html.escape(del_hub)})</option>' + "".join(
+        f'<option value="{html.escape(j["clave"])}">{html.escape(j["nombre"])}</option>' for j in d["juegos"])
+    # Una sola vez cada una, y son lo primero de la página: un nombre de
+    # proyecto que dijera «@COLORES@» se queda como está.
+    return plantilla.replace("@COLORES@", attrs, 1).replace("@OPCIONES_COLORES@", opciones, 1)
+
+
+def incrustar(pagina_html: str, pagina_id: str, colores: str | None = None) -> str:
+    """Mete los colores, `componentes.css` y `componentes.js` dentro de la página.
 
     La página corre en un origen opaco (sandbox sin allow-same-origin): para
     ella el estudio es otro sitio y la CSP no la deja pedir nada. Así que sus
-    componentes viajan dentro, como hace el hub con sus maquetas.
+    componentes viajan dentro, como hace el hub con sus maquetas. Tampoco ve
+    lo elegido en el aparato (no tiene `localStorage`): se lo dice la
+    interfaz en `?colores=`, y aquí sólo vale un juego que exista.
     """
+    hoja = colores_hoja()
+    datos = colores_de_la_pagina(hoja)
+    juego = colores if colores in datos["claves"] else datos["hub"]
     css = (ESTATICOS / "componentes.css").read_text(encoding="utf-8")
     js = (ESTATICOS / "componentes.js").read_text(encoding="utf-8")
     cabeza = (f'<meta name="viewport" content="width=device-width, initial-scale=1">'
-              f"<style>{css}</style>")
+              f"<script>document.documentElement.setAttribute('data-colores', {json.dumps(juego)});</script>"
+              f"<style>{hoja}</style><style>{css}</style>")
     js = js.replace("</script", "<\\/script")  # que el guion no cierre su propia etiqueta
     pie = (f"<script>window.ESTUDIO_PAGINA = {json.dumps(pagina_id)};</script>"
            f"<script>{js}</script>")
@@ -3251,6 +3331,9 @@ class Manejador(BaseHTTPRequestHandler):
         if ruta == "/":
             return self._enviar(200, pagina_inicio(parse_qs(url.query).get("error", [""])[0]).encode(),
                                 "text/html; charset=utf-8", {"Content-Security-Policy": CSP_UI})
+        if ruta == "/colores.css":
+            # Se revalida siempre: si el hub cambia de juego, se ve en la carga siguiente.
+            return self._enviar(200, colores_hoja().encode(), "text/css; charset=utf-8", {"Cache-Control": "no-cache"})
         if ruta == "/api/salud":
             return self._json({"vivo": True, "version": VERSION})
         if ruta == "/api/proyectos":
@@ -3273,7 +3356,8 @@ class Manejador(BaseHTTPRequestHandler):
             return self._redirigir(f"/p/{p.id}/")
         if resto == "/":
             plantilla = (ESTATICOS / "ui.html").read_text(encoding="utf-8")
-            cuerpo = plantilla.replace("@PROYECTO@", html.escape(p.id)).replace("@NOMBRE@", html.escape(p.nombre))
+            cuerpo = colores_en_html(plantilla).replace("@PROYECTO@", html.escape(p.id)).replace(
+                "@NOMBRE@", html.escape(p.nombre))
             return self._enviar(200, cuerpo.encode(), "text/html; charset=utf-8", {"Content-Security-Policy": CSP_UI})
         if resto == "/api/estado":
             return self._json(vista_estado(p))
@@ -3293,7 +3377,9 @@ class Manejador(BaseHTTPRequestHandler):
                 return self._error(404, "No existe esa página")
             pid = archivo.stem
             padres = " ".join(f"http://{h}" for h in self._hosts())
-            return self._enviar(200, incrustar(archivo.read_text(encoding="utf-8", errors="replace"), pid).encode(),
+            colores = parse_qs(url.query).get("colores", [None])[0]
+            return self._enviar(200, incrustar(archivo.read_text(encoding="utf-8", errors="replace"), pid,
+                                               colores).encode(),
                                 "text/html; charset=utf-8", {"Content-Security-Policy": CSP_PAGINA.format(padres=padres)})
         if resto.startswith("/capturas/"):
             archivo = p.ruta_captura(resto[len("/capturas/"):])
@@ -3545,9 +3631,10 @@ def pagina_inicio(error: str = "") -> str:
                      f'<span class="t">{html.escape(pr["nombre"])}</span><span class="pildora {clase}">{html.escape(estado)}</span></a>')
     lista = "".join(filas) or '<div class="vacio">Todavía no hay proyectos. Crea uno nuevo o añade una carpeta que ya tengas.</div>'
     aviso = f'<p class="error">{html.escape(error)}</p>' if error else ""
-    return f"""<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Estudio</title><link rel="stylesheet" href="/static/ui.css"></head>
-<body class="portada"><header class="cabeza"><div class="logo">✦</div><div><div class="nombre">Estudio</div><div class="sub">Tus proyectos con Claude</div></div></header>
+    return colores_en_html(f"""<!doctype html><html lang="es"@COLORES@><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Estudio</title><script src="/static/colores.js"></script><link rel="stylesheet" href="/colores.css"><link rel="stylesheet" href="/static/ui.css"></head>
+<body class="portada"><header class="cabeza"><div class="logo">✦</div><div><div class="nombre">Estudio</div><div class="sub">Tus proyectos con Claude</div></div>
+<div class="derecha"><label class="colores-elegir">Colores <select data-colores-elegir>@OPCIONES_COLORES@</select></label></div></header>
 <main class="portada-dentro">{aviso}
 <h2>Proyectos</h2><div class="proyectos">{lista}</div>
 <div class="rejilla r2" style="margin-top:22px">
@@ -3559,7 +3646,7 @@ def pagina_inicio(error: str = "") -> str:
 <label>Ruta<input name="ruta" required placeholder="~/proyectos/mi-app"></label>
 <label>Nombre (opcional)<input name="nombre" maxlength="80"></label>
 <button class="boton">Añadir</button></form>
-</div></main></body></html>"""
+</div></main></body></html>""")
 
 
 def iniciales(nombre: str) -> str:
