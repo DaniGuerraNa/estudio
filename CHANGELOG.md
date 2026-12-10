@@ -7,10 +7,13 @@
 - Actualizar el estudio desde el hub (pantalla Estudio, «Preparar con
   Claude»), o reiniciarlo si ya tienes la versión nueva
   (`systemctl --user restart estudio`).
-- Si tu app ya está publicada, nada más: la próxima vez que Claude publique
-  sube las órdenes nuevas a tu servidor solo. Si su `compose.yaml` monta
-  algo de fuera de la carpeta del proyecto, o su `.env` es un enlace, esa
-  publicación lo dirá y no la levantará (abajo).
+- Si tu app ya está publicada: la próxima vez que Claude la publique, el
+  servidor revisa su `compose.yaml` con las reglas nuevas (abajo). Lo más
+  habitual que pedirá: un `.dockerignore` que deje fuera `.env` y `datos`
+  si la app se construye en el servidor, y quitar el `image:` o el
+  `container_name` de lo que se construye. Si algo no cumple, tu app sigue
+  funcionando con la versión que ya tenía, el servidor dice qué falta y
+  Claude lo arregla en el mismo chat antes de volver a publicar.
 
 ### Nuevo
 

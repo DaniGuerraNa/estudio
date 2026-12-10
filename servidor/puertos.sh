@@ -134,7 +134,7 @@ case "$sub" in
     if [[ -n "$suya" ]]; then
       rm -f -- "$archivo"
       bien "puerta de «$servicio» cerrada: $n/tcp ya no está abierto y «$servicio» está parado"
-      nota "para volver a levantar la app, quita antes ese puerto de su compose.yaml: sin la puerta, no pasa la revisión"
+      nota "para volver a levantar la app, quita antes de su compose.yaml el servicio público (o su puerto y su montaje de certs): sin la puerta, no pasa la revisión"
     else
       bien "$n/tcp ya no está abierto"
       if [[ -n "$linea" ]]; then nota "la puerta apuntada de esta app es otra ($linea): ésa sigue como estaba"

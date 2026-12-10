@@ -3,7 +3,7 @@ name: publicar-en-vps
 description: Publicar la aplicación en su propio VPS (Ubuntu o Debian, con root por SSH) dentro del chat del estudio — guiarla para tener servidor, dar de alta su llave con la tarjeta del servidor y, con su clic en «Publicar», hacer los pasos con las órdenes del kit, diciéndole qué haces en cada uno. Úsala cuando pida publicarla («quiero publicarla», «súbela», «despliégala») o al preparar la última iteración.
 ---
 
-<!-- Del kit estudio v0.10 — no editar aquí: se cambia en el kit. -->
+<!-- Del kit estudio v0.19 — no editar aquí: se cambia en el kit. -->
 
 # Publicar en su servidor
 
@@ -44,7 +44,8 @@ sobre ese alias **sin volver a preguntarle**. Su clic es su sí. `ssh`, `scp`,
   `estudio tarjeta --tipo elige --clave dominio|copias|codigo --titulo … --opcion "… (Recomendada)" --opcion …`.
   Con `--clave` no se le vuelve a preguntar nunca.
 - **Lo demás lo decides tú**, y se lo dices en una línea: qué instalar, qué
-  puerto, la swap, la hora de las copias, cómo se llama la app.
+  puerto, la swap, la hora de las copias. El nombre de la app en el servidor
+  no lo eliges: es el que te dice el estudio al abrir el permiso.
 - **La excepción: lo que pisa sus datos o para algo suyo** —restaurar una
   copia, pasar al estudio la app que ya tenía— no cuesta dinero, pero pide su
   sí con `estudio confirmar --que restaurar --texto "<qué y por qué>"` o
@@ -88,7 +89,7 @@ sobre ese alias **sin volver a preguntarle**. Su clic es su sí. `ssh`, `scp`,
        nombres no molestan). Sin etiquetas de yaml (`!!binary`, `!reset`…)
        y toda clave, texto (`"on":` entre comillas). En el `.env` y el
        `.env.ejemplo`, ninguna `COMPOSE_*` ni `DOCKER_*`; sin `networks:` propias (la suya basta);
-       del `build`, sólo `context`, `dockerfile`, `args`, `target`,
+       del `build`, sólo `context`, `dockerfile`, `dockerfile_inline`, `args`, `target`,
        `labels`, `platforms`, `pull`, `no_cache` y una caché que no
        sea una carpeta (`type=registry` o `inline`);
      - **lo que se construye, sin `image:` ni `build.tags`**: su nombre lo
@@ -154,7 +155,7 @@ Al empezar: `estudio publicacion --estado preparando`.
 
 | Orden | Qué hace |
 |---|---|
-| `mirar` | Qué hay: sistema, si se entra como root, Docker, quién ocupa el 80 y el 443, Caddy, ufw, Tailscale, memoria, otras apps. **No cambia nada.** Siempre lo primero. Si la línea `usuario` dice que NO es root, para y dile que el servidor tiene que dejar entrar a root (en su panel, al crearlo). |
+| `mirar` | Qué hay: sistema, si se entra como root, Docker, quién ocupa el 80 y el 443, Caddy, ufw, Tailscale, memoria, otras apps, la puerta pública de cada app (`puerta-publica`) y si está `python3-yaml` (lo necesita el revisor del compose). **No cambia nada.** Siempre lo primero. Si la línea `usuario` dice que NO es root, para y dile que el servidor tiene que dejar entrar a root (en su panel, al crearlo). |
 | `instalar docker\|caddy\|cortafuegos\|swap` | Sólo lo que falte. Si una instalación anterior se cortó (se cayó la conexión, se reinició el servidor), la termina sola: vuelve a lanzar la misma orden. `swap` da memoria de reserva a un servidor de 2 GB o menos que no tiene. Del cortafuegos sólo **añade** SSH, 80 y 443: nunca lo apaga ni borra una regla. Si está apagado y hay otros puertos escuchando hacia fuera, se para y pide `--abrir <puertos>` o `--cerrar-los-demas`. |
 | `preparar <app>` | Su carpeta `/srv/estudio/<app>/`, el repositorio al que se sube y su puerto propio. |
 | `publicar <app>` | Sube lo guardado en git; el servidor lo construye y lo levanta. |
@@ -321,7 +322,8 @@ pública: **un servicio, un puerto TCP**, decidido por ella.
   por encima de él.
 - Para cerrarla, cuando ella lo pida o ya no haga falta: hace falta el
   permiso de «Publicar» o de «Quitar del servidor» (que lo pulse); entonces
-  `puerto <app> cerrar <S> <N>` y quita ese puerto del `compose.yaml`. El
+  `puerto <app> cerrar <S> <N>` y quita del `compose.yaml` el servicio
+  público (o, si sigue, su puerto y su montaje de `certs`). El
   servidor comprueba que el puerto ya no escucha antes de darla por cerrada.
   Quitar la app también la cierra.
 
@@ -360,8 +362,9 @@ certs
 ### Publicar los cambios
 
 Ella pulsa «🚀 Publicar los cambios». Con el código guardado (commit),
-`publicar <app>`: el `.env` y los datos no se tocan. Después `estado <app>`
-y `publicacion --estado publicada --url …`.
+`publicar <app>`: el `.env` y los datos no se tocan. Dile antes, en una
+línea, que la app se corta unos segundos mientras se cambia de versión. Después
+`estado <app>` y `publicacion --estado publicada --url …`.
 
 ### Quitar del servidor
 
