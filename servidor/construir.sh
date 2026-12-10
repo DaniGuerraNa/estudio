@@ -129,6 +129,8 @@ c = json.load(sys.stdin)
 print("si" if any(isinstance(s, dict) and s.get("build") for s in (c.get("services") or {}).values()) else "")')
 if [[ -n "$construye" ]]; then
   nota "construyendo con su constructor (puede tardar unos minutos la primera vez)…"
+  docker buildx version >/dev/null 2>&1 \
+    || fallo "falta docker buildx en el servidor: «instalar docker» lo pone (y la versión que corre sigue arriba)"
   # 🔴 Su propia red (séptima revisión): una bridge sólo de su constructor,
   # con salida a internet para bajar paquetes y sin ningún otro contenedor.
   # En la de siempre (docker0) el build veía lo que hubiera allí.

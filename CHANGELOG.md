@@ -1,5 +1,27 @@
 # Cambios del kit estudio
 
+## 0.20 — 2026-12-10
+
+### Qué tienes que hacer
+
+- Actualizar el estudio desde el hub (pantalla Estudio, «Preparar con
+  Claude»).
+- Si tu servidor tiene el Docker de Ubuntu y al publicar sale «falta docker
+  buildx en el servidor», Claude corre `instalar docker`, que ahora lo pone,
+  y vuelve a publicar. Tu app sigue funcionando con la versión que ya tenía.
+
+### Qué cambia en lo que ya usabas
+
+- **`instalar docker` pone también `buildx`.** Desde la 0.19 cada app se
+  construye con su propio constructor de buildx, y el Docker de Ubuntu
+  (`docker.io`) no lo trae: decía «Docker y compose ya están» y la
+  publicación fallaba con «no pude crear su constructor». Ahora instala el
+  paquete de buildx del mismo origen que tu Docker (`docker-buildx` en
+  Ubuntu, `docker-buildx-plugin` con el de docker.com), comprueba que es la
+  0.17 o más nueva, y no toca un Docker de origen desconocido: lo dice.
+- `mirar` enseña una línea `buildx`, y al publicar, si falta, el servidor lo
+  dice con esas palabras en vez de un error de Docker.
+
 ## 0.19 — 2026-12-09
 
 ### Qué tienes que hacer

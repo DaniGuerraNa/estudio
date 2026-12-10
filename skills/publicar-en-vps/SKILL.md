@@ -3,7 +3,7 @@ name: publicar-en-vps
 description: Publicar la aplicación en su propio VPS (Ubuntu o Debian, con root por SSH) dentro del chat del estudio — guiarla para tener servidor, dar de alta su llave con la tarjeta del servidor y, con su clic en «Publicar», hacer los pasos con las órdenes del kit, diciéndole qué haces en cada uno. Úsala cuando pida publicarla («quiero publicarla», «súbela», «despliégala») o al preparar la última iteración.
 ---
 
-<!-- Del kit estudio v0.19 — no editar aquí: se cambia en el kit. -->
+<!-- Del kit estudio v0.20 — no editar aquí: se cambia en el kit. -->
 
 # Publicar en su servidor
 
@@ -156,7 +156,7 @@ Al empezar: `estudio publicacion --estado preparando`.
 | Orden | Qué hace |
 |---|---|
 | `mirar` | Qué hay: sistema, si se entra como root, Docker, quién ocupa el 80 y el 443, Caddy, ufw, Tailscale, memoria, otras apps, la puerta pública de cada app (`puerta-publica`) y si está `python3-yaml` (lo necesita el revisor del compose). **No cambia nada.** Siempre lo primero. Si la línea `usuario` dice que NO es root, para y dile que el servidor tiene que dejar entrar a root (en su panel, al crearlo). |
-| `instalar docker\|caddy\|cortafuegos\|swap` | Sólo lo que falte. Si una instalación anterior se cortó (se cayó la conexión, se reinició el servidor), la termina sola: vuelve a lanzar la misma orden. `swap` da memoria de reserva a un servidor de 2 GB o menos que no tiene. Del cortafuegos sólo **añade** SSH, 80 y 443: nunca lo apaga ni borra una regla. Si está apagado y hay otros puertos escuchando hacia fuera, se para y pide `--abrir <puertos>` o `--cerrar-los-demas`. |
+| `instalar docker\|caddy\|cortafuegos\|swap` | Sólo lo que falte. `docker` también pone `buildx` (con el que se construye cada app) si su Docker no lo trae, como el de Ubuntu. Si una instalación anterior se cortó (se cayó la conexión, se reinició el servidor), la termina sola: vuelve a lanzar la misma orden. `swap` da memoria de reserva a un servidor de 2 GB o menos que no tiene. Del cortafuegos sólo **añade** SSH, 80 y 443: nunca lo apaga ni borra una regla. Si está apagado y hay otros puertos escuchando hacia fuera, se para y pide `--abrir <puertos>` o `--cerrar-los-demas`. |
 | `preparar <app>` | Su carpeta `/srv/estudio/<app>/`, el repositorio al que se sube y su puerto propio. |
 | `publicar <app>` | Sube lo guardado en git; el servidor lo construye y lo levanta. |
 | `publicar <app> --desde-cero` | Sólo si `publicar` dice que allí hay otra versión que no sale de este proyecto. Si ella quitó la app y rehízo el proyecto, la reemplaza (su `.env` y sus datos siguen). Si puede ser otra app suya con el mismo nombre, pregúntale antes en una línea. |
@@ -187,7 +187,7 @@ Después, `reconstruir`.
 
 ### El camino de un VPS vacío
 
-1. `mirar`. Si `swap` dice 0 MB y la memoria es de 2 GB o menos, `instalar swap`. Si falta Docker, `instalar docker`. Si el 80 y el 443 están
+1. `mirar`. Si `swap` dice 0 MB y la memoria es de 2 GB o menos, `instalar swap`. Si falta Docker, o la línea `buildx` dice «no», `instalar docker`. Si el 80 y el 443 están
    libres y no hay Caddy, `instalar caddy`. Si ufw no está o no tiene 80 y
    443, `instalar cortafuegos`. Si ufw está apagado y `mirar` enseña en
    `escuchando` otros puertos que el 22, el 80 y el 443, encenderlo los

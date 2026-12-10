@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Lo que le falta a un VPS vacío, de una pieza en una pieza y sólo si falta.
 #
-#   bash instalar.sh docker        Docker y su compose
+#   bash instalar.sh docker        Docker, su compose y buildx
 #   bash instalar.sh caddy         el proxy con HTTPS, si el 80 y el 443 están libres
 #   bash instalar.sh cortafuegos   ufw con SSH, 80 y 443 abiertos [--abrir 8080,9000 | --cerrar-los-demas]
 #   bash instalar.sh swap          1 o 2 GB de swap, sólo si el servidor tiene 2 GB o menos y ninguna
@@ -125,9 +125,42 @@ case "$pieza" in
       python3 -c 'import yaml' 2>/dev/null || { mal "no se pudo instalar python3-yaml: sin él no se revisa ningún compose"; exit 1; }
       bien "python3-yaml instalado (para revisar los compose)"
     }
+    # Cada app se construye con su propio constructor de buildx. El Docker de
+    # Ubuntu (docker.io) trae compose pero no buildx, que va aparte: medido en
+    # un Ubuntu 24.04 con docker.io 29.1.3 (10-dic), el build fallaba con
+    # «unknown flag: --name». Se pone el paquete de buildx del mismo origen que
+    # su Docker —añadir un complemento, no cambiar su Docker—; de un origen que
+    # no se conoce, no se toca y se dice.
+    poner_buildx() {
+      if ! docker buildx version >/dev/null 2>&1; then
+        local paquete
+        if dpkg -s docker-ce >/dev/null 2>&1 || dpkg -s docker-ce-cli >/dev/null 2>&1; then
+          paquete=docker-buildx-plugin
+        elif dpkg -s docker.io >/dev/null 2>&1; then
+          paquete=docker-buildx
+        else
+          mal "a este Docker le falta buildx y no sé de dónde viene: instálalo a mano hasta que «docker buildx version» responda"
+          exit 1
+        fi
+        preparar_apt
+        "${APT[@]}" install -y "$paquete" || { "${APT[@]}" update && "${APT[@]}" install -y "$paquete"; } \
+          || { mal "no se pudo instalar $paquete: sin buildx no se construye ninguna app"; exit 1; }
+        docker buildx version >/dev/null 2>&1 \
+          || { mal "instalé $paquete pero «docker buildx version» no responde"; exit 1; }
+        bien "buildx instalado ($paquete), para construir cada app con su constructor"
+      fi
+      # compose construye a través de buildx y pide la 0.17 o una más nueva.
+      local v
+      v=$(docker buildx version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+' | head -1 || true)
+      if [[ -n "$v" ]] && (( ${v%%.*} == 0 && ${v#*.} < 17 )); then
+        mal "buildx $v es demasiado viejo: compose necesita la 0.17 o una más nueva"
+        exit 1
+      fi
+    }
     if docker compose version >/dev/null 2>&1; then
       poner_yaml
-      bien "Docker y compose ya están: $(docker --version)"; exit 0
+      poner_buildx
+      bien "Docker, compose y buildx ya están: $(docker --version)"; exit 0
     fi
     if command -v docker >/dev/null && ! es_del_kit docker; then
       mal "hay Docker pero sin compose: no se toca un Docker que ya estaba; instala su compose a mano"
@@ -139,7 +172,7 @@ case "$pieza" in
     "${APT[@]}" update
     if [[ "$ID" == ubuntu ]]; then
       # Los paquetes de Ubuntu: sin repositorios de fuera que añadir.
-      "${APT[@]}" install -y docker.io docker-compose-v2
+      "${APT[@]}" install -y docker.io docker-compose-v2 docker-buildx
     else
       # Debian 12 no trae compose v2: el repositorio oficial de Docker.
       "${APT[@]}" install -y ca-certificates curl
@@ -153,6 +186,7 @@ case "$pieza" in
     fi
     systemctl enable --now docker >/dev/null 2>&1 || true
     poner_yaml
+    poner_buildx
     docker compose version >/dev/null && bien "Docker instalado: $(docker --version)" ;;
 
   caddy)

@@ -17,6 +17,7 @@ else linea usuario "$(id -un) — NO es root: instalar y sitio no podrán; el al
 if hay docker; then
   linea docker "$(docker --version 2>/dev/null | head -1)"
   if docker compose version >/dev/null 2>&1; then linea compose "$(docker compose version --short 2>/dev/null)"; else linea compose "no"; fi
+  if docker buildx version >/dev/null 2>&1; then linea buildx "$(docker buildx version 2>/dev/null | awk '{print $2}')"; else linea buildx "no (instalar docker lo pone)"; fi
   contenedores=$(docker ps --format '{{.Names}} ({{.Image}})' 2>/dev/null | tr '\n' ';' | sed 's/;$//; s/;/; /g')
   linea contenedores "${contenedores:-ninguno}"
   proxys=$(docker ps --format '{{.Names}} {{.Image}} {{.Ports}}' 2>/dev/null | grep -Ei 'caddy|nginx|traefik|haproxy' | tr '\n' ';' | sed 's/;$//')

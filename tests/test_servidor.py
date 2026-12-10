@@ -1823,6 +1823,58 @@ exit 0""",
         self.assertEqual(self.orden("instalar.sh", "docker").returncode, 0)
         self.assertNotIn("python3-yaml", self.apt())
 
+    def _docker_sin_buildx(self, origen):
+        """El Docker de Ubuntu (docker.io) trae compose pero no buildx, que va
+        en el paquete «docker-buildx»; el de docker.com, en «docker-buildx-plugin».
+        Medido en el servidor de una usuaria, Ubuntu 24.04 con docker.io 29.1.3
+        (10-dic): `instalar docker` decía «ya están» y el build fallaba."""
+        (self.bin / "docker").write_text(
+            f'#!/bin/sh\nif [ "$1" = buildx ]; then [ -f {self.tmp}/buildx ] || {{ echo "unknown flag: --name" >&2; exit 1; }}; '
+            f'cat {self.tmp}/buildx; exit 0; fi\necho "Docker version 29.1.3"\nexit 0\n')
+        (self.bin / "docker").chmod(0o755)
+        (self.bin / "dpkg").write_text(f'#!/bin/sh\n[ "$1" = -s ] && [ "$2" = {origen} ] && exit 0\n[ "$1" = -s ] && exit 1\nexit 0\n')
+        (self.bin / "dpkg").chmod(0o755)
+        (self.bin / "apt-get").write_text(
+            f'#!/bin/sh\necho "apt-get $*" >> {self.apt_log}\n'
+            f'case "$*" in *"install -y docker-buildx"*) echo "github.com/docker/buildx 0.21.3" > {self.tmp}/buildx ;; esac\nexit 0\n')
+
+    def test_con_el_docker_de_ubuntu_sin_buildx_instalar_docker_lo_pone(self):
+        self._docker_sin_buildx("docker.io")
+        r = self.orden("instalar.sh", "docker")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("install -y docker-buildx", self.apt())
+        self.assertNotIn("docker-buildx-plugin", self.apt())
+        self.assertIn("buildx", r.stdout)
+        # Y la siguiente vez ya no instala nada.
+        self.apt_log.unlink()
+        self.assertEqual(self.orden("instalar.sh", "docker").returncode, 0)
+        self.assertNotIn("buildx", self.apt())
+
+    def test_con_el_docker_de_docker_com_sin_buildx_pone_su_plugin(self):
+        self._docker_sin_buildx("docker-ce")
+        (self.bin / "apt-get").write_text(
+            f'#!/bin/sh\necho "apt-get $*" >> {self.apt_log}\n'
+            f'case "$*" in *docker-buildx-plugin*) echo "github.com/docker/buildx v0.30.1" > {self.tmp}/buildx ;; esac\nexit 0\n')
+        r = self.orden("instalar.sh", "docker")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("install -y docker-buildx-plugin", self.apt())
+
+    def test_un_buildx_demasiado_viejo_para_compose_se_dice(self):
+        self._docker_sin_buildx("docker.io")
+        (self.bin / "apt-get").write_text(
+            f'#!/bin/sh\necho "apt-get $*" >> {self.apt_log}\n'
+            f'case "$*" in *"install -y docker-buildx"*) echo "github.com/docker/buildx 0.12.1" > {self.tmp}/buildx ;; esac\nexit 0\n')
+        r = self.orden("instalar.sh", "docker")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("0.17", r.stderr)
+
+    def test_un_docker_de_origen_desconocido_sin_buildx_no_se_toca(self):
+        self._docker_sin_buildx("nada-de-esto")
+        r = self.orden("instalar.sh", "docker")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("docker buildx version", r.stderr)
+        self.assertNotIn("install -y docker", self.apt())
+
     def test_un_docker_suyo_sin_compose_no_se_toca(self):
         (self.bin / "docker").write_text('#!/bin/sh\n[ "$1" = compose ] && exit 1\necho "Docker version 1-suyo"\n')
         (self.bin / "docker").chmod(0o755)
