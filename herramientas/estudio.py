@@ -38,6 +38,7 @@ import shlex
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -3147,16 +3148,56 @@ def colores_carpeta() -> Path:
     return Path(hub).expanduser() / "colores"
 
 
-def colores_hoja() -> str:
-    """La hoja de juegos del hub si se lee y trae al menos uno; si no, la copia."""
+#: Lo único que puede traer la hoja: bloques de tokens con su selector, y
+#: comentarios. Ni `<` (va dentro de `<style>` en la página del marco, que deja
+#: correr guiones en línea), ni `@import`, ni `url(`, ni otra regla.
+_COLORES_COMENTARIO = re.compile(r"/\*.*?\*/", re.S)
+_COLORES_HOJA_VALIDA = re.compile(
+    r'\s*(?:(?::root\s*,\s*)?\[data-colores="[a-z0-9][a-z0-9-]{0,30}"\]\s*\{'
+    r"(?:\s*(?:--[a-z0-9-]+\s*:\s*[#a-zA-Z0-9(),.%\s-]+|color-scheme\s*:\s*(?:dark|light))\s*;)*"
+    r"\s*\}\s*)+")
+
+
+def colores_leer(ruta: Path, tope: int) -> str | None:
+    """El texto de `ruta` si es un archivo normal de como mucho `tope` bytes.
+
+    Sin seguir un enlace (uno a otro archivo lo serviría entero) y sin
+    quedarse colgado en una tubería: se abre sin bloquear, se mira el MISMO
+    descriptor que se lee y no se lee más de lo que cabe.
+    """
     try:
-        archivo = colores_carpeta() / "juegos.css"
-        if archivo.stat().st_size <= COLORES_TOPE:
-            texto = archivo.read_text(encoding="utf-8")
-            if _JUEGO.search(texto):
-                return texto
+        fd = os.open(ruta, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        datos = b""
+        while len(datos) <= tope:
+            trozo = os.read(fd, tope + 1 - len(datos))
+            if not trozo:
+                break
+            datos += trozo
+        return None if len(datos) > tope else datos.decode("utf-8")
     except (OSError, UnicodeDecodeError):
-        pass
+        return None
+    finally:
+        os.close(fd)
+
+
+def colores_hoja_valida(texto: str) -> bool:
+    """¿Es sólo bloques `[data-colores="clave"] { --token: valor; … }`?"""
+    if "<" in texto or "@" in texto or "url(" in texto.lower() or "\\" in texto:
+        return False
+    return bool(_COLORES_HOJA_VALIDA.fullmatch(_COLORES_COMENTARIO.sub("", texto)))
+
+
+def colores_hoja() -> str:
+    """La hoja de juegos del hub si es un archivo normal, cabe y sólo trae
+    bloques de tokens; si no, la copia."""
+    texto = colores_leer(colores_carpeta() / "juegos.css", COLORES_TOPE)
+    if texto is not None and colores_hoja_valida(texto):
+        return texto
     return COLORES_COPIA.read_text(encoding="utf-8")
 
 
@@ -3166,10 +3207,10 @@ def colores_de_la_pagina(hoja: str | None = None) -> dict:
               if c not in COLORES_PROPIOS]
     hub = COLORES_DE_FABRICA if COLORES_DE_FABRICA in claves or not claves else claves[0]
     try:
-        datos = json.loads((colores_carpeta() / "elegido.json").read_text(encoding="utf-8"))
+        datos = json.loads(colores_leer(colores_carpeta() / "elegido.json", 4096) or "null")
         if isinstance(datos, dict) and datos.get("juego") in claves:
             hub = datos["juego"]
-    except (OSError, ValueError):
+    except ValueError:
         pass
     juegos = [{"clave": c, "nombre": c.replace("-", " ").capitalize()} for c in claves]
     juegos += [{"clave": c, "nombre": n} for c, n in COLORES_PROPIOS.items()]

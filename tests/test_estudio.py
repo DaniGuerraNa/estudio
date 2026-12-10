@@ -1593,6 +1593,44 @@ class TestColores(ConServidor):
             self.assertIn(self.JUEGOS, cuerpo)
             self.assertLess(cuerpo.index(self.JUEGOS), cuerpo.index("--app-fondo"))
 
+    def test_una_hoja_con_html_no_llega_a_la_pagina_del_marco(self):
+        """Va dentro de `<style>` y la página deja correr guiones en línea: un
+        `</style><script>` en la hoja sería un guion en la página."""
+        self.hub(juegos='[data-colores="x"] {\n  --lienzo: #000;\n}\n</style><script>alert(1)</script><style>\n')
+        (self.proyecto.paginas / "definicion.html").write_text("<!doctype html><html><head></head><body>x</body></html>")
+        cuerpo = self.html_de(f"/p/{self.pid}/paginas/definicion.html")
+        self.assertNotIn("alert(1)", cuerpo)
+        self.assertIn(estudio.COLORES_COPIA.read_text(encoding="utf-8"), cuerpo)
+        self.assertEqual(self.srv.get("/colores.css")[1].decode(), estudio.COLORES_COPIA.read_text(encoding="utf-8"))
+
+    def test_una_hoja_que_no_es_solo_bloques_de_tokens_no_se_sirve(self):
+        copia = estudio.COLORES_COPIA.read_text(encoding="utf-8")
+        for raro in ('@import "https://otro.example/x.css";\n[data-colores="x"] {\n  --lienzo: #000;\n}\n',
+                     '[data-colores="x"] {\n  --lienzo: url(https://otro.example/x.png);\n}\n',
+                     '[data-colores="x"] {\n  --lienzo: #000;\n}\nbody { display: none }\n',
+                     '# [data-colores="x"]\nclave=secreta\n'):
+            self.hub(juegos=raro)
+            self.assertEqual(self.srv.get("/colores.css")[1].decode(), copia, raro[:30])
+
+    def test_un_enlace_o_una_tuberia_en_lugar_de_la_hoja_no_se_sirven_ni_cuelgan(self):
+        copia = estudio.COLORES_COPIA.read_text(encoding="utf-8")
+        ajeno = self.tmp / "ajeno.css"
+        ajeno.write_text(self.JUEGOS, encoding="utf-8")
+        self.hub(juegos=None)
+        hoja = self.tmp / "hub" / "colores" / "juegos.css"
+        hoja.symlink_to(ajeno)
+        self.assertEqual(self.srv.get("/colores.css")[1].decode(), copia)
+        hoja.unlink()
+        os.mkfifo(hoja)
+        os.mkfifo(self.tmp / "hub" / "colores" / "elegido.json")
+        self.assertEqual(self.srv.get("/colores.css")[1].decode(), copia)   # el tiempo lo pone `peticion`
+        self.assertIn('data-colores-hub="pizarra"', self.html_de("/"))
+
+    def test_la_hoja_que_deja_el_hub_si_se_sirve(self):
+        texto = (Path(__file__).parent / "colores_del_hub.css").read_text(encoding="utf-8")
+        self.hub(juegos=texto)
+        self.assertEqual(self.srv.get("/colores.css")[1].decode(), texto)
+
     def test_el_estudio_no_escribe_en_la_carpeta_del_hub(self):
         self.html_de("/")
         self.srv.get("/colores.css")
