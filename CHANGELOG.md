@@ -99,8 +99,14 @@
   existen y no son de ninguna app. Una imagen va siempre por su nombre de
   registro (nunca un id) y sin `pull_policy`. Las imágenes de antes
   (`estudio-<app>-<servicio>`, que podían llevar el `.env` dentro) se borran
-  solas al publicar. Desde un proyecto sólo se toca SU app del servidor, y
-  pasar al estudio una app vieja va atado al proyecto de compose de su sí.
+  solas al publicar, sólo las que compose hizo para esa app. Desde un proyecto sólo se toca SU app del servidor, y
+  pasar al estudio una app vieja va atado al proyecto de compose de su sí,
+  y el nombre de la app en el servidor es siempre el id del proyecto en el
+  estudio (si dos proyectos largos darían el mismo, el segundo no publica y
+  lo dice). Con un proxy en contenedor, el servidor comprueba que es un Caddy,
+  que su red no tiene nada más que él y las apps, y que la carpeta de sitios
+  es la que él monta; la app entra en esa red sólo cuando ya contesta. El
+  constructor de cada app va en su propia red.
   Las copias esperan al mismo cerrojo y no crean la carpeta de una app que no
   está preparada. Publicar,
   reconstruir, la puerta y quitar ya no corren a la vez para la misma app.

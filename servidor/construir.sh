@@ -129,22 +129,40 @@ c = json.load(sys.stdin)
 print("si" if any(isinstance(s, dict) and s.get("build") for s in (c.get("services") or {}).values()) else "")')
 if [[ -n "$construye" ]]; then
   nota "construyendo con su constructor (puede tardar unos minutos la primera vez)…"
+  # 🔴 Su propia red (séptima revisión): una bridge sólo de su constructor,
+  # con salida a internet para bajar paquetes y sin ningún otro contenedor.
+  # En la de siempre (docker0) el build veía lo que hubiera allí.
+  red_constructor="estudio-$app-constructor"
+  if red_json=$(docker network inspect "$red_constructor" 2>/dev/null); then
+    motivo=$(python3 -c 'import json, sys
+r = json.loads(sys.argv[1])[0]
+fuera = [c.get("Name") for c in (r.get("Containers") or {}).values() if c.get("Name") != "buildx_buildkit_" + sys.argv[2] + "0"]
+if r.get("Driver") != "bridge" or r.get("Internal"):
+    print("no es una red bridge con salida")
+elif fuera:
+    print("tiene otros contenedores: " + ", ".join(map(str, fuera)))' "$red_json" "$constructor") \
+      || motivo="docker no dijo lo que se esperaba de ella"
+    [[ -z "$motivo" ]] || fallo "la red de su constructor «$red_constructor» $motivo: quítala a mano (docker network rm $red_constructor)"
+  else
+    docker network create --driver bridge --label "estudio.constructor=$app" "$red_constructor" >>"$registro" 2>&1 \
+      || fallo "no pude crear la red de su constructor"
+  fi
   crear=si
   if como=$(docker buildx inspect "$constructor" 2>/dev/null); then
     if ! grep -qE '^Driver:[[:space:]]+docker-container$' <<<"$como"; then
       # Uno con ese nombre y otro driver (el `docker` de siempre) vería las
       # imágenes de las demás apps: no se usa.
       fallo "ya hay un constructor «$constructor» que no es sólo suyo: quítalo a mano (docker buildx rm $constructor)"
-    elif grep -qF "image=\"$IMAGEN_CONSTRUCTOR\"" <<<"$como"; then
+    elif grep -qF "image=\"$IMAGEN_CONSTRUCTOR\"" <<<"$como" && grep -qF "network=\"$red_constructor\"" <<<"$como"; then
       crear=""
     else
-      # Suyo, pero con otro BuildKit (el de una versión anterior): se rehace.
+      # Suyo, pero con otro BuildKit o en otra red (de una versión anterior): se rehace.
       docker buildx rm "$constructor" >>"$registro" 2>&1 || fallo "no pude rehacer su constructor"
     fi
   fi
   if [[ -n "$crear" ]]; then
-    docker buildx create --name "$constructor" --driver docker-container \
-      --driver-opt "image=$IMAGEN_CONSTRUCTOR" >>"$registro" 2>&1 || fallo "no pude crear su constructor (docker buildx create)"
+    docker buildx create --name "$constructor" --driver docker-container --driver-opt "image=$IMAGEN_CONSTRUCTOR" \
+      --driver-opt "network=$red_constructor" >>"$registro" 2>&1 || fallo "no pude crear su constructor (docker buildx create)"
   fi
   compose_app build --builder "$constructor"; hecho=$?
   docker buildx stop "$constructor" >>"$registro" 2>&1 || nota "su constructor no se paró solo (docker buildx stop $constructor)"
@@ -171,12 +189,15 @@ done
 [[ -z "$(docker ps -aq --filter "$de_la_app" 2>/dev/null)" ]] || fallo "le queda algún contenedor vivo: no se levanta"
 # Sus imágenes de antes de la 0.19 (`estudio-<app>-<servicio>`, el nombre
 # que ponía compose): pueden llevar dentro su .env, y otra app podía
-# arrancarlas por su nombre o su id. Por nombre exacto y de SU app; sin -f, así
-# una que siga en uso no se toca.
+# arrancarlas por su nombre o su id. Sólo si su etiqueta de proyecto de
+# compose es la de ESTA app: con guiones, `estudio-a-b-web` puede ser de la
+# app `a-b` (servicio web) o de la `a` (servicio b-web). Sin -f: una que siga
+# en uso no se toca.
 for servicio in $(printf '%s' "$revisado" | python3 -c 'import json, sys
 print("\n".join(json.load(sys.stdin).get("services") or {}))'); do
   vieja="estudio-$app-$servicio"
-  if docker image inspect "$vieja" >/dev/null 2>&1; then
+  suya=$(docker image inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$vieja" 2>/dev/null || true)
+  if [[ "$suya" == "estudio-$app" ]]; then
     docker image rm "$vieja" >>"$registro" 2>&1 && nota "borrada su imagen de antes $vieja" \
       || nota "su imagen de antes $vieja sigue: la usa otro contenedor"
   fi
@@ -193,17 +214,6 @@ nota "levantando…"
 if ! compose_app up -d --no-build --pull never --remove-orphans; then
   tail -n 25 "$registro" >&2
   fallo "no se pudo levantar: lo de arriba es lo último que dijo Docker"
-fi
-# 🔴 A la red del proxy la conecta esto, no el compose: compose le añade a
-# web el alias «web», y en esa red compartida lo tendrían todas las apps.
-# Aquí, sólo su alias `app.<app>.estudio` (con puntos: ningún contenedor de
-# compose se llama así) y su nombre de contenedor (sexta revisión).
-if [[ -n "$red" ]]; then
-  [[ "$red" != estudio-* ]] || fallo "la red del proxy «$red» es la de una app del estudio"
-  web=$(docker ps -q --filter "$de_la_app" --filter "label=com.docker.compose.service=web" 2>>"$registro")
-  [[ "$web" =~ ^[0-9a-f]{6,64}$ ]] || fallo "no encuentro su servicio «web» (uno solo) para conectarlo al proxy"
-  docker network connect --alias "app.$app.estudio" "$red" "$web" >>"$registro" 2>&1 \
-    || fallo "no pude conectar «web» a la red del proxy «$red»"
 fi
 bien "contenedores de estudio-$app en marcha"
 
@@ -226,6 +236,18 @@ while True:
 SONDA
 then
   bien "la app contesta en 127.0.0.1:$PUERTO"
+  # 🔴 A la red del proxy la conecta esto, no el compose: compose le añade a
+  # web el alias «web», y en esa red compartida lo tendrían todas las apps.
+  # Aquí, sólo su alias `app.<app>.estudio` (con puntos: ningún contenedor de
+  # compose se llama así) y su nombre de contenedor (sexta revisión). Y sólo
+  # cuando ya contesta (séptima): el proxy no le manda a nadie una app a medias.
+  if [[ -n "$red" ]]; then
+    [[ "$red" != estudio-* ]] || fallo "la red del proxy «$red» es la de una app del estudio"
+    web=$(docker ps -q --filter "$de_la_app" --filter "label=com.docker.compose.service=web" 2>>"$registro")
+    [[ "$web" =~ ^[0-9a-f]{6,64}$ ]] || fallo "no encuentro su servicio «web» (uno solo) para conectarlo al proxy"
+    docker network connect --alias "app.$app.estudio" "$red" "$web" >>"$registro" 2>&1 \
+      || fallo "no pude conectar «web» a la red del proxy «$red»"
+  fi
   apuntar_estado "$d" "publicada"
 else
   fallo "la app no contesta en 127.0.0.1:$PUERTO tras ${espera}s (mira: estado $app)"

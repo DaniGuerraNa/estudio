@@ -2307,6 +2307,10 @@ def abrir_permiso(p: Proyecto, alias: str, que: str, detalle: dict | None = None
     ruta = _ruta_permiso(p)
     if ruta is None:
         raise ValueError("Este proyecto no está registrado en el estudio")
+    otro = choque_de_nombre(p)
+    if otro:
+        raise ValueError(f"En el servidor, este proyecto y «{otro}» se llamarían igual («{nombre_app(p)}»: sólo caben "
+                         "40 letras), y publicar éste tocaría la app de aquél: no se abre el permiso.")
     hasta = datetime.fromtimestamp(time.time() + PERMISO_SERVIDOR_HORAS * 3600).astimezone().isoformat(timespec="seconds")
     # La app va en el permiso desde que se abre (sexta revisión): el permiso
     # es de un servidor, y en él viven otras apps.
@@ -2467,10 +2471,35 @@ def _mismo_compose(a: dict | None, b: dict | None) -> bool:
         return False
 
 
+def _recortado(pid: str) -> str:
+    """Lo que cabe del id en el servidor (`servidor.sh` admite hasta 40)."""
+    return pid[:40].strip("-") or "app"
+
+
 def nombre_app(p: Proyecto) -> str:
-    """El nombre de la app en el servidor: el id del proyecto, en lo que cabe
-    (`servidor.sh` admite hasta 40, minúsculas, números y guiones)."""
-    return (p.id or a_id(p.nombre))[:40].strip("-") or "app"
+    """El nombre de la app en el servidor: el id del proyecto en el REGISTRO,
+    en lo que cabe. Igual en la web (que lo abre por su id) y en la orden de
+    Claude (que lo abre por su carpeta): antes ésta usaba el nombre de
+    estado.json, que Claude puede cambiar, y daba otra app (séptima revisión)."""
+    pid = pid_de(p)
+    if not pid or not ID_VALIDO.match(pid):
+        raise ValueError("Este proyecto no está registrado en el estudio")
+    return _recortado(pid)
+
+
+def choque_de_nombre(p: Proyecto) -> str | None:
+    """El proyecto registrado ANTES que éste cuyo id recortado da la misma app
+    en el servidor (dos proyectos largos que sólo se distinguen al final), o
+    None. Con el mismo nombre, uno publicaría y quitaría la app del otro."""
+    pid = pid_de(p)
+    if not pid:
+        return None
+    for otro in registro():
+        if otro == pid:
+            return None
+        if _recortado(otro) == _recortado(pid):
+            return otro
+    return None
 
 
 def poner_tarjeta_servidor(p: Proyecto, texto: str | None = None, origen: str | None = None) -> dict:

@@ -232,8 +232,11 @@ iba, con el mismo permiso mientras dure.
   queda en su carpeta y en su puerto de 127.0.0.1. Si ese proxy es un Caddy
   en un contenedor que importa una carpeta de sitios, `sitio <app> <dominio>
   --contenedor <nombre> --dir <carpeta> --red <su red>` lo enchufa sin tocar
-  su Caddyfile (el contenedor tiene que estar en marcha y en esa red, y ni él
-  ni la red pueden ser de una app del estudio). Si no, dile en llano qué hay y lo único que habría que
+  su Caddyfile. El servidor comprueba que el contenedor es un Caddy en
+  marcha y en esa red, que ni él ni la red son de una app del estudio, que en
+  esa red no hay nada más que él y las apps (si hay, por ejemplo, una base de
+  otro compose, no lo enchufa y lo dice), y que `--dir` es la carpeta que ese
+  Caddy monta, fuera de `/srv/estudio` y sin enlaces. Si no, dile en llano qué hay y lo único que habría que
   añadir, y espera.
 - **Lo que montó otro (o un Claude de antes):** `mirar` enseña
   `otro-compose` (otra app con su compose, y su carpeta), `otro-git` (un

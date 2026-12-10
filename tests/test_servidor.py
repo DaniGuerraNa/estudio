@@ -57,20 +57,26 @@ if args[:1] == ["--version"]:
 mundo = os.path.join(os.path.dirname(@LOG@), "mundo.json")
 if os.path.exists(mundo):
     m = json.load(open(mundo))
-    if args[:2] == ["network", "inspect"]:
-        if args[-1] in m["redes"]:
-            print(json.dumps([{"Name": args[-1]}])); sys.exit(0)
+    if args[:2] == ["network", "inspect"] and args[-1] in m["redes"]:
+        miembros = {n: {"Name": n} for n, c in m["contenedores"].items() if args[-1] in c["redes"]}
+        print(json.dumps([{"Name": args[-1], "Containers": miembros}])); sys.exit(0)
+    if args[:2] == ["network", "inspect"] and not args[-1].endswith("-constructor"):
         sys.exit(1)
     if args[:1] == ["inspect"]:
         c = m["contenedores"].get(args[-1])
         if c is None:
             sys.exit(1)
-        print(json.dumps([{"Name": "/" + args[-1], "State": {"Running": c["en_marcha"]},
-                           "Config": {"Labels": {"com.docker.compose.project": c.get("proyecto", "")}},
+        etiquetas = {"com.docker.compose.project": c.get("proyecto", ""), "com.docker.compose.service": c.get("servicio", "")}
+        print(json.dumps([{"Id": args[-1], "Name": "/" + args[-1], "State": {"Running": c["en_marcha"]},
+                           "Path": c.get("programa", "caddy"),
+                           "Config": {"Image": c.get("imagen", "caddy:2"), "Labels": etiquetas},
+                           "Mounts": [{"Source": o} for o in c.get("montajes", [])],
                            "NetworkSettings": {"Networks": {r: {} for r in c["redes"]}}}]))
         sys.exit(0)
-    if args[:1] == ["exec"]:
+    if args[:1] == ["exec"] and "validate" in args:
         sys.exit(0 if m.get("valida", True) else 1)
+    if args[:1] == ["exec"] and "reload" in args:
+        sys.exit(0 if m.get("recarga", True) else 1)
 if args[:1] == ["ps"] and "label=com.docker.compose.service=web" in args:
     print("abc123def456"); sys.exit(0)
 if args[:1] == ["ps"]:
@@ -78,6 +84,20 @@ if args[:1] == ["ps"]:
     if os.path.exists(falsos):
         print(open(falsos).read().strip())
     sys.exit(0)
+marca_red = os.path.join(os.path.dirname(@LOG@), "red-constructor")
+if args[:2] == ["network", "create"]:
+    open(marca_red, "w").close(); sys.exit(0)
+if args[:2] == ["network", "inspect"] and args[-1].endswith("-constructor"):
+    if not os.path.exists(marca_red):
+        sys.exit(1)
+    print(json.dumps([{"Name": args[-1], "Driver": "bridge", "Internal": False, "Containers": {}}])); sys.exit(0)
+if args[:3] == ["image", "inspect", "--format"]:
+    # Las de antes: la etiqueta de proyecto que diga imagenes-falsas.json.
+    falsas = os.path.join(os.path.dirname(@LOG@), "imagenes-falsas.json")
+    etiquetas = json.load(open(falsas)) if os.path.exists(falsas) else {}
+    if args[-1] not in etiquetas:
+        sys.exit(1)
+    print(etiquetas[args[-1]]); sys.exit(0)
 if args[:2] == ["buildx", "inspect"]:
     if os.environ.get("CONSTRUCTOR_FALSO") == "ninguno":
         sys.exit(1)
@@ -1022,6 +1042,7 @@ class TestConstruirSextaRevision(ConRaiz):
     def test_borra_sus_imagenes_de_antes_por_nombre_exacto_y_fija_su_constructor(self):
         d = self.lista()
         self.entorno["CONSTRUCTOR_FALSO"] = "ninguno"
+        (self.tmp / "imagenes-falsas.json").write_text(json.dumps({"estudio-demo-web": "estudio-demo"}))
         r = self.construir(d)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         log = [l for l in self.log.read_text().splitlines() if l]
@@ -1032,6 +1053,22 @@ class TestConstruirSextaRevision(ConRaiz):
         self.assertTrue(log.index(quitar[0]) < up)
         crear = next(l for l in log if l.startswith("buildx create"))
         self.assertIn("image=moby/buildkit@sha256:", crear)
+        # Su propia red: una bridge sólo suya (séptima revisión).
+        self.assertIn("network=estudio-demo-constructor", crear)
+        self.assertTrue(any(l.startswith("network create") and l.endswith("estudio-demo-constructor") for l in log))
+
+    def test_una_imagen_de_antes_con_el_nombre_pero_de_otro_proyecto_no_se_borra(self):
+        d = self.lista()
+        (self.tmp / "imagenes-falsas.json").write_text(json.dumps({"estudio-demo-web": "estudio-demo-web-otra"}))
+        self.assertEqual(self.construir(d).returncode, 0)
+        self.assertFalse([l for l in self.log.read_text().splitlines() if l.startswith("image rm")])
+
+    def test_web_se_conecta_al_proxy_solo_si_contesta(self):
+        d = self.lista()
+        (d / "red-proxy").write_text("proxy\n")
+        r = self.orden("construir.sh", "demo")          # nadie contesta en su puerto
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotIn("network connect", self.log.read_text())
 
     def test_conecta_web_a_la_red_del_proxy_con_un_alias_que_no_es_de_nadie(self):
         d = self.lista()
@@ -1044,11 +1081,21 @@ class TestConstruirSextaRevision(ConRaiz):
         self.assertNotEqual(self.construir(d).returncode, 0)
 
     def mundo(self, **cambios):
-        m = {"redes": ["proxy", "estudio-otra_default"], "valida": True,
-             "contenedores": {"caddy": {"en_marcha": True, "redes": ["proxy"]},
-                              "parado": {"en_marcha": False, "redes": ["proxy"]},
-                              "suelto": {"en_marcha": True, "redes": ["bridge"]},
-                              "de-una-app": {"en_marcha": True, "redes": ["proxy"], "proyecto": "estudio-otra"}}}
+        sitios = str(self.tmp / "sitios")
+        # En «proxy», sólo el Caddy y el web de una app; los que fallan por
+        # otra cosa, en «proxy2», para que lo que se mire sea eso.
+        m = {"redes": ["proxy", "proxy2", "estudio-otra_default", "otra-red"], "valida": True,
+             "contenedores": {"caddy": {"en_marcha": True, "redes": ["proxy", "otra-red"], "montajes": [sitios]},
+                              "parado": {"en_marcha": False, "redes": ["proxy2"], "montajes": [sitios]},
+                              "suelto": {"en_marcha": True, "redes": ["bridge"], "montajes": [sitios]},
+                              "de-una-app": {"en_marcha": True, "redes": ["proxy2"], "proyecto": "estudio-otra",
+                                             "montajes": [sitios]},
+                              "no-es-caddy": {"en_marcha": True, "redes": ["proxy2"], "imagen": "nginx:1",
+                                              "programa": "nginx", "montajes": [sitios]},
+                              "web-de-otra": {"en_marcha": True, "redes": ["proxy"], "imagen": "estudio-otra_web",
+                                              "programa": "httpd", "proyecto": "estudio-otra", "servicio": "web"},
+                              "base-a-mano": {"en_marcha": True, "redes": ["otra-red"], "imagen": "postgres:16",
+                                              "programa": "postgres", "proyecto": "mi-compose", "servicio": "db"}}}
         m.update(cambios)
         (self.tmp / "mundo.json").write_text(json.dumps(m))
 
@@ -1061,9 +1108,11 @@ class TestConstruirSextaRevision(ConRaiz):
         for nombre, (contenedor, red) in {"red de una app": ("caddy", "estudio-otra_default"),
                                           "red que no existe": ("caddy", "no-existe"),
                                           "contenedor que no existe": ("nadie", "proxy"),
-                                          "contenedor parado": ("parado", "proxy"),
+                                          "contenedor parado": ("parado", "proxy2"),
                                           "contenedor fuera de la red": ("suelto", "proxy"),
-                                          "contenedor de una app": ("de-una-app", "proxy")}.items():
+                                          "contenedor de una app": ("de-una-app", "proxy2"),
+                                          "contenedor que no es un Caddy": ("no-es-caddy", "proxy2"),
+                                          "red con más que el proxy y los web": ("caddy", "otra-red")}.items():
             with self.subTest(nombre):
                 r = self.orden("sitio.sh", "demo", "demo.ejemplo.com", "--contenedor", contenedor, "--dir", str(sitios),
                                "--red", red)
@@ -1088,6 +1137,59 @@ class TestConstruirSextaRevision(ConRaiz):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual((d / "red-proxy").read_text(), "proxy\n")
         self.assertIn("reverse_proxy app.demo.estudio:8000", (sitios / "estudio-demo.caddy").read_text())
+
+    def test_sitio_solo_escribe_en_la_carpeta_que_monta_ese_caddy_y_sin_seguir_enlaces(self):
+        d = self.lista()
+        (d / "red-proxy").write_text("la-de-antes\n")
+        sitios = self.tmp / "sitios"
+        sitios.mkdir()
+        self.mundo()
+        def sitio(carpeta):
+            return self.orden("sitio.sh", "demo", "demo.ejemplo.com", "--contenedor", "caddy", "--dir", str(carpeta),
+                              "--red", "proxy")
+        otra = self.tmp / "otra"
+        otra.mkdir()
+        (self.tmp / "atajo").symlink_to(sitios)
+        dentro = self.raiz / "demo" / "app"
+        for nombre, carpeta in {"que no monta": otra, "por un enlace": self.tmp / "atajo", "de una app": dentro}.items():
+            with self.subTest(nombre):
+                if nombre == "de una app":
+                    self.mundo(contenedores={**json.loads((self.tmp / "mundo.json").read_text())["contenedores"],
+                                             "caddy": {"en_marcha": True, "redes": ["proxy"], "montajes": [str(dentro)]}})
+                r = sitio(carpeta)
+                self.assertNotEqual(r.returncode, 0, nombre)
+                self.assertNotIn("compose", self.log.read_text() if self.log.exists() else "")
+                self.assertEqual((d / "red-proxy").read_text(), "la-de-antes\n")
+                self.assertFalse((carpeta / "estudio-demo.caddy").exists())
+        # Si el de antes es un enlace, ni se lee ni se pisa lo de su destino.
+        self.mundo()
+        destino = self.tmp / "importante"
+        destino.write_text("no tocar\n")
+        (sitios / "estudio-demo.caddy").symlink_to(destino)
+        r = sitio(sitios)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("enlace", r.stderr)
+        self.assertNotIn("compose", self.log.read_text() if self.log.exists() else "")
+        self.assertEqual(destino.read_text(), "no tocar\n")
+        self.assertTrue((sitios / "estudio-demo.caddy").is_symlink())
+
+    def test_sitio_deshace_la_red_y_el_sitio_si_el_proxy_no_recarga(self):
+        d = self.lista()
+        (d / "red-proxy").write_text("la-de-antes\n")
+        sitios = self.tmp / "sitios"
+        sitios.mkdir()
+        (sitios / "estudio-demo.caddy").write_text("lo de antes\n")
+        self.mundo(recarga=False)
+        app_c = AppContestando(int((d / "puerto").read_text()))
+        try:
+            r = self.orden("sitio.sh", "demo", "demo.ejemplo.com", "--contenedor", "caddy", "--dir", str(sitios),
+                           "--red", "proxy")
+        finally:
+            app_c.parar()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual((d / "red-proxy").read_text(), "la-de-antes\n")
+        self.assertEqual((sitios / "estudio-demo.caddy").read_text(), "lo de antes\n")
+        self.assertIn("network disconnect proxy abc123def456", self.log.read_text())
 
 
 class TestRespaldoSextaRevision(ConRaiz):
@@ -1140,6 +1242,7 @@ class TestConDockerDeVerdad(unittest.TestCase):
             correr(["docker", "network", "rm", red])
         # Su constructor y sus imágenes, por nombre exacto.
         correr(["docker", "buildx", "rm", f"estudio-{self.app}"])
+        correr(["docker", "network", "rm", f"estudio-{self.app}-constructor"])
         for imagen in (f"estudio-{self.app}_web", f"estudio-{self.app}-web"):
             correr(["docker", "rmi", "-f", imagen])
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -1455,6 +1558,7 @@ class TestConDosApps(unittest.TestCase):
         for red in correr(["docker", "network", "ls", "-q", "--filter", proyecto]).stdout.split():
             correr(["docker", "network", "rm", red])
         correr(["docker", "buildx", "rm", f"estudio-{app}"])
+        correr(["docker", "network", "rm", f"estudio-{app}-constructor"])
         for imagen in (f"estudio-{app}_web", f"estudio-{app}-web"):
             correr(["docker", "rmi", "-f", imagen])
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -1573,8 +1677,11 @@ class TestConDosAppsSextaRevision(TestConDosApps):
                                          f"label=com.docker.compose.project=estudio-{self.b}"]).stdout.split(), [])
 
     def test_sus_imagenes_de_antes_se_borran_por_nombre_exacto_y_las_de_otra_no(self):
+        # Como las dejaba compose: con su etiqueta de proyecto.
         for app in self.apps:
-            correr(["docker", "tag", "busybox:latest", f"estudio-{app}-web"])
+            r = correr(["docker", "build", "-q", "-t", f"estudio-{app}-web", "--label",
+                        f"com.docker.compose.project=estudio-{app}", "-"], entrada="FROM busybox:latest\n")
+            self.assertEqual(r.returncode, 0, r.stderr)
         self.la_a_con_su_secreto()
         hay = lambda nombre: correr(["docker", "image", "inspect", nombre]).returncode == 0  # noqa: E731
         self.assertFalse(hay(f"estudio-{self.a}-web"))
@@ -3348,6 +3455,46 @@ class TestElPermisoEsDeSuApp(TestPuertaPorElEnvoltorio):
                 # Y sin decir la app, ni la suya: ninguna orden con app entra.
                 self.assertFalse(estudio.puede_entrar(p, "estudio-mi-vps", "estado")[0])
                 self.assertTrue(estudio.puede_entrar(p, "estudio-mi-vps", "mirar")[0])
+
+
+class TestElNombreDeLaAppEsElDelRegistro(unittest.TestCase):
+    """Séptima revisión: la web y la orden de Claude daban otro nombre de app
+    (una el id, la otra el nombre de estado.json), y el recorte a 40 podía
+    darles el mismo a dos proyectos."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="estudio-nombre-"))
+        self.parche = unittest.mock.patch.dict(os.environ, {"ESTUDIO_HOME": str(self.tmp / "casa")})
+        self.parche.start()
+        import estudio
+        self.e = estudio
+
+    def tearDown(self):
+        self.parche.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def nuevo(self, carpeta, nombre):
+        (self.tmp / carpeta).mkdir()
+        return self.e.registrar(str(self.tmp / carpeta), nombre)
+
+    def test_la_web_y_la_orden_dan_el_mismo_nombre_aunque_cambie_el_de_estado(self):
+        pid = self.nuevo("tienda", "Tienda")
+        web = self.e.proyecto_por_id(pid)
+        web.cambiar(lambda st: st.update(nombre="Otro nombre muy distinto"))
+        orden = self.e.proyecto_desde(str(self.tmp / "tienda"))
+        self.assertEqual(self.e.nombre_app(web), pid)
+        self.assertEqual(self.e.nombre_app(orden), pid)
+
+    def test_dos_proyectos_con_el_mismo_nombre_recortado_el_segundo_no_abre_permiso(self):
+        largo = "Una tienda de bicicletas de montaña muy larga de verdad"
+        uno, dos = self.nuevo("uno", largo), self.nuevo("dos", largo)
+        self.assertNotEqual(uno, dos)
+        p1, p2 = self.e.proyecto_por_id(uno), self.e.proyecto_por_id(dos)
+        self.assertEqual(self.e.nombre_app(p1), self.e.nombre_app(p2))
+        self.e.abrir_permiso(p1, "estudio-x", "publicar")
+        with self.assertRaises(ValueError) as error:
+            self.e.abrir_permiso(p2, "estudio-x", "publicar")
+        self.assertIn(uno, str(error.exception))
 
 class TestPuertaPublicaEnElEstudio(unittest.TestCase):
     """La tarjeta «confirmar --que puerto»: su sí abre esa puerta y ninguna otra."""
