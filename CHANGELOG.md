@@ -1,6 +1,6 @@
 # Cambios del kit estudio
 
-## Sin publicar
+## 0.21 — 2026-12-10
 
 ### Qué tienes que hacer
 

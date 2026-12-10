@@ -3,7 +3,7 @@ name: publicar-en-vps
 description: Publicar la aplicación en su propio VPS (Ubuntu o Debian, con root por SSH) dentro del chat del estudio — guiarla para tener servidor, dar de alta su llave con la tarjeta del servidor y, con su clic en «Publicar», hacer los pasos con las órdenes del kit, diciéndole qué haces en cada uno. Úsala cuando pida publicarla («quiero publicarla», «súbela», «despliégala») o al preparar la última iteración.
 ---
 
-<!-- Del kit estudio v0.20 — no editar aquí: se cambia en el kit. -->
+<!-- Del kit estudio v0.21 — no editar aquí: se cambia en el kit. -->
 
 # Publicar en su servidor
 
